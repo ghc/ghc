@@ -134,7 +134,7 @@ test('linker_error3', [extra_files(['linker_error.c']),
                        ignore_stderr], makefile_test, ['linker_error3'])
 
 ######################################
-test('rdynamic', [ unless(opsys('linux') or opsys('mingw32'), skip)
+test('rdynamic', [ unless(opsys('linux') or opsys('mingw32') or opsys('openbsd'), skip)
                  , unless(have_dynamic(), skip)
                  # this needs runtime infrastructure to do in ghci:
                  #  '-rdynamic' ghc, load modules only via dlopen(RTLD_BLOBAL) and more.
