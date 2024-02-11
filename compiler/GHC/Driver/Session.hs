@@ -1159,7 +1159,7 @@ dynamic_flags_deps = [
   , make_ord_flag defGhcFlag "static"         (NoArg (removeWayDynP WayDyn))
   , make_ord_flag defGhcFlag "dynamic"        (NoArg (addWayDynP WayDyn))
   , make_ord_flag defGhcFlag "rdynamic" $ noArg $
-#if defined(linux_HOST_OS)
+#if defined(linux_HOST_OS) || defined(openbsd_HOST_OS)
                               addOptl "-rdynamic"
 #elif defined(mingw32_HOST_OS)
                               addOptl "-Wl,--export-all-symbols"
