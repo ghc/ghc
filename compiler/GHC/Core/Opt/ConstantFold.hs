@@ -448,19 +448,16 @@ primOpRules nm = \case
 
                                       -- timesInt2# 1# other
                                       -- ~~~>
-                                      -- (# 0#, 0# -# (other >># (WORD_SIZE_IN_BITS-1)), other #)
+                                      -- (# 0#, other `uncheckedIShiftRA#` (WORD_SIZE_IN_BITS-1), other #)
                                       -- The second element is the sign bit
                                       -- repeated to fill a word.
                                     , identityPlatform onei >>= \other -> do
                                         platform <- getPlatform
                                         pure $ mkCoreUnboxedTuple
                                           [ Lit (zeroi platform)
-                                          , mkCoreApps (Var (primOpId IntSubOp))
-                                              [ Lit (zeroi platform)
-                                              , mkCoreApps (Var (primOpId IntSrlOp))
-                                                [ other
-                                                , mkIntLit platform (fromIntegral (platformWordSizeInBits platform - 1))
-                                                ]
+                                          , mkCoreApps (Var (primOpId IntSraOp))
+                                              [ other
+                                              , mkIntLit platform (toInteger (platformWordSizeInBits platform - 1))
                                               ]
                                           , other
                                           ]
