@@ -655,7 +655,7 @@ void osCommitMemory(void *at, W_ size)
     if (r == NULL) {
         errorBelch("Unable to commit %" FMT_Word " bytes of memory", size);
         errorBelch("Exiting. The system might be out of memory.");
-        stg_exit(EXIT_FAILURE);
+        stg_exit(EXIT_HEAPOVERFLOW);
     }
 }
 
