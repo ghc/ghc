@@ -1,0 +1,11 @@
+section: wasm-backend
+synopsis: The wasm RTS no longer builds the C sources that it does not use
+issues: #28258
+mrs: !14061
+
+description: {
+  The RTS for the wasm backend no longer builds the adjustors, the RTS
+  linker, the RTS symbol table and the memory map report. The wasm backend
+  does not use them, and they break some configurations, for example LLVM
+  LTO.
+}
