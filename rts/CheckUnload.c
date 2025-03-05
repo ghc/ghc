@@ -497,7 +497,10 @@ void checkUnload(void)
 
             if (oc->unloadable) {
                 removeOCSectionIndices(s_indices, oc);
+#if !defined(wasm32_HOST_ARCH)
+                // Wasm has no RTS linker, so no object is ever loaded.
                 freeObjectCode(oc);
+#endif
                 n_unloaded_objects -= 1;
             } else {
                 // If we don't have enough information to

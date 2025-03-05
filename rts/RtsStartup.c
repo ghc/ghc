@@ -655,8 +655,10 @@ hs_exit_(bool wait_foreign)
     /* free shared Typeable store */
     exitGlobalStore();
 
+#if !defined(wasm32_HOST_ARCH)
     /* free linker data */
     exitLinker();
+#endif
 
     /* free file locking tables, if necessary */
     freeFileLocking();
