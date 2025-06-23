@@ -1,0 +1,20 @@
+section: language
+synopsis: With LinearTypes, record selectors are multiplicity-polymorphic when possible
+issues: #18570
+mrs: !13689
+
+description:
+  With :extension:`LinearTypes`, a total record selector can consume its argument
+  with any multiplicity when every other field in each constructor can be
+  discarded. For example::
+
+      data Record = Rec { x %'Many :: Int, y :: Char }
+
+  Because ``x`` can be discarded, ``y`` can now be used at type
+  ``Record %1 -> Char`` as well as ``Record -> Char``. This also applies to the
+  selector of a newtype wrapper.
+
+  The selector's type now has an inferred multiplicity binder. For example,
+  with ``-fprint-explicit-foralls``, GHCi's ``:type y`` shows
+  ``y :: forall {m :: Multiplicity}. Record %m -> Char``. Partial record selectors still
+  consume their argument with multiplicity ``Many`` (see :ghc-ticket:`23380`).
