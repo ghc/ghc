@@ -1,0 +1,4 @@
+section: compiler
+synopsis: Avoid a redundant error from the generated selector when constructors disagree on a record field's type
+issues: #26149
+mrs: !13689
