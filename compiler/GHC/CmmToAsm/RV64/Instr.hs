@@ -100,7 +100,7 @@ regUsageOfInstr platform instr = runUsage platform $ case instr of
   J t                       -> readTarget t
   B t                       -> readTarget t
   BCOND _ l r t             -> readTarget t <.> readOp l <.> readOp r
-  BL t ps                   -> readR t <.> foldMapUsage readR ps <.> clobbered
+  BL t ps                   -> readR t <.> foldMapUsage (\(r, fmt) -> readReg fmt r) ps <.> clobbered
   CSET dst l r _            -> readOp l <.> readOp r <.> writeOp dst
   STR _ src dst             -> readOp src <.> readOp dst
   LDR _ dst src             -> readOp src <.> writeOp dst
@@ -110,8 +110,39 @@ regUsageOfInstr platform instr = runUsage platform $ case instr of
   FABS dst src              -> readOp src <.> writeOp dst
   FMIN dst src1 src2        -> readOp src1 <.> readOp src2 <.> writeOp dst
   FMAX dst src1 src2        -> readOp src1 <.> readOp src2 <.> writeOp dst
+  VMV dst src1              -> readOp src1 <.> writeOp dst
+  VID dst                   -> writeOp dst
+  VMSEQ dst src op          -> readOp src <.> readOp op <.> writeOp dst
+  VMERGE dst op1 op2 opm    -> readOp op1 <.> readOp op2 <.> readOp opm <.> writeOp dst
+  VSLIDEDOWN dst op1 op2    -> readOp op1 <.> readOp op2 <.> writeOp dst
+  -- WARNING: VSETIVLI is a special case. It changes the interpretation of all vector registers!
+  VSETIVLI (OpReg fmt reg) _ _ _ _ _ -> writeReg fmt reg
+  VNEG dst src1             -> readOp src1 <.> writeOp dst
+  VFABS dst src1            -> readOp src1 <.> writeOp dst
+  VFSQRT dst src1           -> readOp src1 <.> writeOp dst
+  VAND dst src1 src2        -> readOp src1 <.> readOp src2 <.> writeOp dst
+  VOR dst src1 src2         -> readOp src1 <.> readOp src2 <.> writeOp dst
+  VXOR dst src1 src2        -> readOp src1 <.> readOp src2 <.> writeOp dst
+  VADD dst src1 src2        -> readOp src1 <.> readOp src2 <.> writeOp dst
+  VSUB dst src1 src2        -> readOp src1 <.> readOp src2 <.> writeOp dst
+  VMUL dst src1 src2        -> readOp src1 <.> readOp src2 <.> writeOp dst
+  VQUOT _mbS dst src1 src2  -> readOp src1 <.> readOp src2 <.> writeOp dst
+  VREM _s dst src1 src2     -> readOp src1 <.> readOp src2 <.> writeOp dst
+  VSMIN dst src1 src2       -> readOp src1 <.> readOp src2 <.> writeOp dst
+  VSMAX dst src1 src2       -> readOp src1 <.> readOp src2 <.> writeOp dst
+  VUMIN dst src1 src2       -> readOp src1 <.> readOp src2 <.> writeOp dst
+  VUMAX dst src1 src2       -> readOp src1 <.> readOp src2 <.> writeOp dst
+  VFMIN dst src1 src2       -> readOp src1 <.> readOp src2 <.> writeOp dst
+  VFMAX dst src1 src2       -> readOp src1 <.> readOp src2 <.> writeOp dst
+  -- VRGATHER doesn't write to src1. But, we need to ensure the register
+  -- allocator doesn't use the src* registers as dst. (Otherwise, we end up
+  -- with an illegal instruction.)
+  VRGATHER dst src1 src2 ->
+    readOp src1 <.> readOp src2 <.> writeOp dst <.> writeOp src1 <.> writeOp src2
   FMA _ dst src1 src2 src3 ->
     readOp src1 <.> readOp src2 <.> readOp src3 <.> writeOp dst
+  VFMA _ op1 op2 op3 ->
+    readOp op1 <.> readOp op2 <.> readOp op3 <.> writeOp op1
   _                         -> panic $ "regUsageOfInstr: " ++ instrCon instr
 
 -- Helpers for regUsageOfInstr. See Note [Register usage DSL] in
@@ -141,20 +172,20 @@ writeR  r = withPlatform $ \platform -> writeReg  (regFormat platform r) r
 {-# INLINE writeR #-}
 
 -- | The registers of an operand.
-op :: (Reg -> Usage) -> Operand -> Usage
-op k (OpReg _ r) = k r
-op k (OpAddr a)  = addr k a
-op _ (OpImm _)   = mempty
+op :: (Format -> Reg -> Usage) -> Operand -> Usage
+op k (OpReg fmt r) = k fmt r
+op k (OpAddr a)    = addr k a
+op _ (OpImm _)     = mempty
 {-# INLINE op #-}
 
-addr :: (Reg -> Usage) -> AddrMode -> Usage
-addr k (AddrRegImm r _) = k r
-addr k (AddrReg r)      = k r
+addr :: (Format -> Reg -> Usage) -> AddrMode -> Usage
+addr k (AddrRegImm r _) = k II64 r
+addr k (AddrReg r)      = k II64 r
 {-# INLINE addr #-}
 
 readOp, writeOp :: Operand -> Usage
-readOp   o = op readR o
-writeOp  o = op writeR o
+readOp   o = op readReg o
+writeOp  o = op writeReg o
 {-# NOINLINE readOp #-}
 {-# NOINLINE writeOp #-}
 
@@ -164,21 +195,32 @@ readTarget (TReg r)   = readR r
 
 -- | Registers clobbered by a call.
 clobbered :: Usage
-clobbered = foldMapUsage writeR callerSavedRegisters
+clobbered = foldMapUsage (\(r, fmt) -> writeReg fmt r) callerSavedRegisters
 {-# NOINLINE clobbered #-}
 
 -- | Caller-saved registers (according to calling convention)
 --
 -- These registers may be clobbered after a jump.
-callerSavedRegisters :: [Reg]
+callerSavedRegisters :: [(Reg, Format)]
 callerSavedRegisters =
-  [regSingle raRegNo]
-    ++ map regSingle [t0RegNo .. t2RegNo]
-    ++ map regSingle [a0RegNo .. a7RegNo]
-    ++ map regSingle [t3RegNo .. t6RegNo]
-    ++ map regSingle [ft0RegNo .. ft7RegNo]
-    ++ map regSingle [fa0RegNo .. fa7RegNo]
-    ++ map regSingle [ft8RegNo .. ft11RegNo]
+  [(toTuple . regSingle) raRegNo]
+    ++ map (toTuple . regSingle) [t0RegNo .. t2RegNo]
+    ++ map (toTuple . regSingle) [a0RegNo .. a7RegNo]
+    ++ map (toTuple . regSingle) [t3RegNo .. t6RegNo]
+    ++ map (toTuple . regSingle) [ft0RegNo .. ft7RegNo]
+    ++ map (toTuple . regSingle) [fa0RegNo .. fa7RegNo]
+    ++ map (toTuple . regSingle) [ft8RegNo .. ft11RegNo]
+    -- The RISC-V vector calling convention makes vector registers call-clobbered
+    -- from GHC's perspective: be conservative and spill live vector values
+    -- around C calls.
+    ++ [ (r, VecFormat 2 FmtInt64) | r <- allVecRegs ]
+  where
+    toTuple :: Reg -> (Reg, Format)
+    toTuple r = (r, format r)
+    format r
+      | isIntReg r = II64
+      | isFloatReg r = FF64
+      | otherwise = panic $ "Unexpected register: " ++ show r
 
 -- | Apply a given mapping to all the register references in this instruction.
 patchRegsOfInstr :: Instr -> (Reg -> Reg) -> Instr
@@ -212,7 +254,7 @@ patchRegsOfInstr instr env = case instr of
   J_TBL ids mbLbl t -> J_TBL ids mbLbl (env t)
   J t -> J (patchTarget t)
   B t -> B (patchTarget t)
-  BL t ps -> BL (patchReg t) ps
+  BL t ps -> BL (patchReg t) (map (\(r, fmt) -> (patchReg r, fmt)) ps)
   BCOND c o1 o2 t -> BCOND c (patchOp o1) (patchOp o2) (patchTarget t)
   CSET o l r c -> CSET (patchOp o) (patchOp l) (patchOp r) c
   STR f o1 o2 -> STR f (patchOp o1) (patchOp o2)
@@ -223,8 +265,34 @@ patchRegsOfInstr instr env = case instr of
   FABS o1 o2 -> FABS (patchOp o1) (patchOp o2)
   FMIN o1 o2 o3 -> FMIN (patchOp o1) (patchOp o2) (patchOp o3)
   FMAX o1 o2 o3 -> FMAX (patchOp o1) (patchOp o2) (patchOp o3)
+  VMV o1 o2 -> VMV (patchOp o1) (patchOp o2)
+  VID o1 -> VID (patchOp o1)
+  VMSEQ o1 o2 o3 -> VMSEQ (patchOp o1) (patchOp o2) (patchOp o3)
+  VMERGE o1 o2 o3 o4 -> VMERGE (patchOp o1) (patchOp o2) (patchOp o3) (patchOp o4)
+  VSLIDEDOWN o1 o2 o3 -> VSLIDEDOWN (patchOp o1) (patchOp o2) (patchOp o3)
+  VSETIVLI o1 o2 o3 o4 o5 o6 -> VSETIVLI (patchOp o1) o2 o3 o4 o5 o6
+  VNEG o1 o2 -> VNEG (patchOp o1) (patchOp o2)
+  VFABS o1 o2 -> VFABS (patchOp o1) (patchOp o2)
+  VFSQRT o1 o2 -> VFSQRT (patchOp o1) (patchOp o2)
+  VAND o1 o2 o3 -> VAND (patchOp o1) (patchOp o2) (patchOp o3)
+  VOR o1 o2 o3 -> VOR (patchOp o1) (patchOp o2) (patchOp o3)
+  VXOR o1 o2 o3 -> VXOR (patchOp o1) (patchOp o2) (patchOp o3)
+  VADD o1 o2 o3 -> VADD (patchOp o1) (patchOp o2) (patchOp o3)
+  VSUB o1 o2 o3 -> VSUB (patchOp o1) (patchOp o2) (patchOp o3)
+  VMUL o1 o2 o3 -> VMUL (patchOp o1) (patchOp o2) (patchOp o3)
+  VQUOT mbS o1 o2 o3 -> VQUOT mbS (patchOp o1) (patchOp o2) (patchOp o3)
+  VREM s o1 o2 o3 -> VREM s (patchOp o1) (patchOp o2) (patchOp o3)
+  VSMIN o1 o2 o3 -> VSMIN (patchOp o1) (patchOp o2) (patchOp o3)
+  VSMAX o1 o2 o3 -> VSMAX (patchOp o1) (patchOp o2) (patchOp o3)
+  VUMIN o1 o2 o3 -> VUMIN (patchOp o1) (patchOp o2) (patchOp o3)
+  VUMAX o1 o2 o3 -> VUMAX (patchOp o1) (patchOp o2) (patchOp o3)
+  VFMIN o1 o2 o3 -> VFMIN (patchOp o1) (patchOp o2) (patchOp o3)
+  VFMAX o1 o2 o3 -> VFMAX (patchOp o1) (patchOp o2) (patchOp o3)
+  VRGATHER o1 o2 o3 -> VRGATHER (patchOp o1) (patchOp o2) (patchOp o3)
   FMA s o1 o2 o3 o4 ->
     FMA s (patchOp o1) (patchOp o2) (patchOp o3) (patchOp o4)
+  VFMA s o1 o2 o3 ->
+    VFMA s (patchOp o1) (patchOp o2) (patchOp o3)
   _ -> panic $ "patchRegsOfInstr: " ++ instrCon instr
   where
     patchOp :: Operand -> Operand
@@ -324,21 +392,24 @@ mkSpillInstr ::
   -- | spill slot to use
   Int ->
   [Instr]
-mkSpillInstr _config (RegWithFormat reg _fmt) delta slot =
-  case off - delta of
-    imm | fitsIn12bitImm imm -> [mkStrSpImm imm]
-    imm ->
-      [ movImmToTmp imm,
-        addSpToTmp,
-        mkStrTmp
-      ]
+mkSpillInstr _config (RegWithFormat reg fmt) delta slot =
+  assertFmtReg fmt reg
+    $ case off - delta of
+      imm | fitsIn12bitImm imm && not (isVecFormat fmt) -> [mkStrSpImm imm]
+      imm ->
+        [ movImmToTmp imm,
+          addSpToTmp,
+          mkStrTmp
+        ]
   where
-    fmt = case reg of
-      RegReal (RealRegSingle n) | n < d0RegNo -> II64
-      _ -> FF64
+    fmt'
+      | isVecFormat fmt =
+          fmt
+      | otherwise =
+          scalarMoveFormat fmt
     mkStrSpImm imm =
       ANN (text "Spill@" <> int (off - delta))
-        $ STR fmt (OpReg W64 reg) (OpAddr (AddrRegImm spMachReg (ImmInt imm)))
+        $ (STR fmt' (OpReg fmt reg) (OpAddr (AddrRegImm spMachReg (ImmInt imm))))
     movImmToTmp imm =
       ANN (text "Spill: TMP <- " <> int imm)
         $ MOV tmp (OpImm (ImmInt imm))
@@ -347,8 +418,7 @@ mkSpillInstr _config (RegWithFormat reg _fmt) delta slot =
         $ ADD tmp tmp sp
     mkStrTmp =
       ANN (text "Spill@" <> int (off - delta))
-        $ STR fmt (OpReg W64 reg) (OpAddr (AddrReg tmpReg))
-
+        $ (STR fmt' (OpReg fmt reg) (OpAddr (AddrReg tmpReg)))
     off = spillSlotToOffset slot
 
 -- | Generate instructions to load a register from a spill slot.
@@ -361,21 +431,23 @@ mkLoadInstr ::
   -- | spill slot to use
   Int ->
   [Instr]
-mkLoadInstr _config (RegWithFormat reg _fmt) delta slot =
+mkLoadInstr _config (RegWithFormat reg fmt) delta slot =
   case off - delta of
-    imm | fitsIn12bitImm imm -> [mkLdrSpImm imm]
+    imm | fitsIn12bitImm imm && not (isVecFormat fmt) -> [mkLdrSpImm imm]
     imm ->
       [ movImmToTmp imm,
         addSpToTmp,
         mkLdrTmp
       ]
   where
-    fmt = case reg of
-      RegReal (RealRegSingle n) | n < d0RegNo -> II64
-      _ -> FF64
+    fmt'
+      | isVecFormat fmt =
+          fmt
+      | otherwise =
+          scalarMoveFormat fmt
     mkLdrSpImm imm =
       ANN (text "Reload@" <> int (off - delta))
-        $ LDR fmt (OpReg W64 reg) (OpAddr (AddrRegImm spMachReg (ImmInt imm)))
+        $ LDR fmt' (OpReg fmt' reg) (OpAddr (AddrRegImm spMachReg (ImmInt imm)))
     movImmToTmp imm =
       ANN (text "Reload: TMP <- " <> int imm)
         $ MOV tmp (OpImm (ImmInt imm))
@@ -384,9 +456,14 @@ mkLoadInstr _config (RegWithFormat reg _fmt) delta slot =
         $ ADD tmp tmp sp
     mkLdrTmp =
       ANN (text "Reload@" <> int (off - delta))
-        $ LDR fmt (OpReg W64 reg) (OpAddr (AddrReg tmpReg))
+        $ LDR fmt' (OpReg fmt' reg) (OpAddr (AddrReg tmpReg))
 
     off = spillSlotToOffset slot
+
+scalarMoveFormat :: Format -> Format
+scalarMoveFormat fmt
+  | isFloatFormat fmt = FF64
+  | otherwise = II64
 
 -- | See if this instruction is telling us the current C stack delta
 takeDeltaInstr :: Instr -> Maybe Int
@@ -412,11 +489,11 @@ isMetaInstr instr =
 -- | Copy the value in a register to another one.
 --
 -- Must work for all register classes.
-mkRegRegMoveInstr :: Reg -> Reg -> Instr
-mkRegRegMoveInstr src dst = ANN desc instr
+mkRegRegMoveInstr :: Format -> Reg -> Reg -> Instr
+mkRegRegMoveInstr fmt src dst = ANN desc instr
   where
     desc = text "Reg->Reg Move: " <> ppr src <> text " -> " <> ppr dst
-    instr = MOV (operandFromReg dst) (operandFromReg src)
+    instr = MOV (OpReg fmt dst) (OpReg fmt src)
 
 -- | Take the source and destination from this (potential) reg -> reg move instruction
 --
@@ -425,6 +502,7 @@ mkRegRegMoveInstr src dst = ANN desc instr
 takeRegRegMoveInstr :: Instr -> Maybe (Reg, Reg)
 takeRegRegMoveInstr (MOV (OpReg width dst) (OpReg width' src))
   | width == width' && (isFloatReg dst == isFloatReg src) = pure (src, dst)
+-- TODO: Add VMV case
 takeRegRegMoveInstr _ = Nothing
 
 -- | Make an unconditional jump instruction.
@@ -618,7 +696,7 @@ data Instr
   | -- | Unconditional jump (no linking)
     B Target
   | -- | Unconditional jump, links return address (sets @ra@/@x1@)
-    BL Reg [Reg]
+    BL Reg [(Reg, Format)]
   | -- | branch with condition (integer only)
     BCOND Cond Operand Operand Target
   | -- | Fence instruction
@@ -629,13 +707,11 @@ data Instr
     FCVT FcvtVariant Operand Operand RoundingMode
   | -- | Floating point ABSolute value
     FABS Operand Operand
-
   | -- | Min
     -- dest = min(r1)
     FMIN Operand Operand Operand
   | -- | Max
     FMAX Operand Operand Operand
-
   | -- | Floating-point fused multiply-add instructions
     --
     -- - fmadd : d =   r1 * r2 + r3
@@ -643,6 +719,34 @@ data Instr
     -- - fmsub : d = - r1 * r2 + r3
     -- - fnmadd: d = - r1 * r2 - r3
     FMA FMASign Operand Operand Operand Operand
+  | VMV Operand Operand
+  | VID Operand
+  | VMSEQ Operand Operand Operand
+  | VMERGE Operand Operand Operand Operand
+  | VSLIDEDOWN Operand Operand Operand
+  | VSETIVLI Operand Word Width VectorGrouping TailAgnosticFlag MaskAgnosticFlag
+  | VNEG Operand Operand
+  | VFABS Operand Operand
+  | VFSQRT Operand Operand
+  | VAND Operand Operand Operand
+  | VOR Operand Operand Operand
+  | VXOR Operand Operand Operand
+  | VADD Operand Operand Operand
+  | VSUB Operand Operand Operand
+  | VMUL Operand Operand Operand
+  | VQUOT (Maybe Signage) Operand Operand Operand
+  | VREM Signage Operand Operand Operand
+  | VSMIN Operand Operand Operand
+  | VSMAX Operand Operand Operand
+  | VUMIN Operand Operand Operand
+  | VUMAX Operand Operand Operand
+  | VFMIN Operand Operand Operand
+  | VFMAX Operand Operand Operand
+  | VFMA FMASign Operand Operand Operand
+  | VRGATHER Operand Operand Operand
+
+data Signage = Signed | Unsigned
+  deriving (Eq, Show)
 
 -- | Operand of a FENCE instruction (@r@, @w@ or @rw@)
 data FenceType = FenceRead | FenceWrite | FenceReadWrite
@@ -662,8 +766,26 @@ data RoundingMode
     Rup
   | -- | Round to nearest, ties to max magnitude
     Rmm
-  | -- | Dynamic rounding mode
+  |     -- | Dynamic rounding mode
     Dyn
+
+data VectorGrouping = MF8 | MF4 | MF2 | M1 | M2 | M4 | M8
+  deriving (Eq, Show)
+
+instance Outputable VectorGrouping where
+  ppr = text . show
+
+data TailAgnosticFlag
+  = -- | Tail-agnostic
+    TA
+  | -- | Tail-undisturbed
+    TU
+
+data MaskAgnosticFlag
+  = -- | Mask-agnostic
+    MA
+  | -- | Mask-undisturbed
+    MU
 
 instrCon :: Instr -> String
 instrCon i =
@@ -709,12 +831,42 @@ instrCon i =
     FABS {} -> "FABS"
     FMIN {} -> "FMIN"
     FMAX {} -> "FMAX"
+    VMV {} -> "VMV"
+    VID {} -> "VID"
+    VMSEQ {} -> "VMSEQ"
+    VMERGE {} -> "VMERGE"
+    VSLIDEDOWN {} -> "VSLIDEDOWN"
+    VSETIVLI {} -> "VSETIVLI"
+    VNEG {} -> "VNEG"
+    VFABS {} -> "VFABS"
+    VFSQRT {} -> "VFSQRT"
+    VAND {} -> "VAND"
+    VOR {} -> "VOR"
+    VXOR {} -> "VXOR"
+    VADD {} -> "VADD"
+    VREM {} -> "VREM"
+    VSUB {} -> "VSUB"
+    VMUL {} -> "VMUL"
+    VQUOT {} -> "VQUOT"
+    VSMIN {} -> "VSMIN"
+    VSMAX {} -> "VSMAX"
+    VUMIN {} -> "VUMIN"
+    VUMAX {} -> "VUMAX"
+    VFMIN {} -> "VFMIN"
+    VFMAX {} -> "VFMAX"
+    VRGATHER {} -> "VRGATHER"
     FMA variant _ _ _ _ ->
       case variant of
         FMAdd -> "FMADD"
         FMSub -> "FMSUB"
         FNMAdd -> "FNMADD"
         FNMSub -> "FNMSUB"
+    VFMA variant _ _ _ ->
+      case variant of
+        FMAdd -> "VFMADD"
+        FMSub -> "VFMSUB"
+        FNMAdd -> "VFNMADD"
+        FNMSub -> "VFNMSUB"
 
 data Target
   = TBlock BlockId
@@ -722,161 +874,112 @@ data Target
 
 data Operand
   = -- | register
-    OpReg Width Reg
+    OpReg Format Reg
   | -- | immediate value
     OpImm Imm
   | -- | memory reference
     OpAddr AddrMode
   deriving (Eq, Show)
 
-operandFromReg :: Reg -> Operand
-operandFromReg = OpReg W64
-
-operandFromRegNo :: RegNo -> Operand
-operandFromRegNo = operandFromReg . regSingle
+operandFromRegNo :: Format -> RegNo -> Operand
+operandFromRegNo fmt = OpReg fmt . regSingle
 
 zero, ra, sp, gp, tp, fp, tmp :: Operand
-zero = operandFromReg zeroReg
-ra = operandFromReg raReg
-sp = operandFromReg spMachReg
-gp = operandFromRegNo 3
-tp = operandFromRegNo 4
-fp = operandFromRegNo 8
-tmp = operandFromReg tmpReg
+zero = OpReg II64 zeroReg
+ra = OpReg II64 raReg
+sp = OpReg II64 spMachReg
+gp = operandFromRegNo II64 3
+tp = operandFromRegNo II64 4
+fp = operandFromRegNo II64 8
+tmp = OpReg II64 tmpReg
 
 x0, x1, x2, x3, x4, x5, x6, x7 :: Operand
 x8, x9, x10, x11, x12, x13, x14, x15 :: Operand
 x16, x17, x18, x19, x20, x21, x22, x23 :: Operand
 x24, x25, x26, x27, x28, x29, x30, x31 :: Operand
-x0 = operandFromRegNo x0RegNo
-x1 = operandFromRegNo 1
-x2 = operandFromRegNo 2
-x3 = operandFromRegNo 3
-x4 = operandFromRegNo 4
-x5 = operandFromRegNo x5RegNo
-x6 = operandFromRegNo 6
-x7 = operandFromRegNo x7RegNo
-
-x8 = operandFromRegNo 8
-
-x9 = operandFromRegNo 9
-
-x10 = operandFromRegNo x10RegNo
-
-x11 = operandFromRegNo 11
-
-x12 = operandFromRegNo 12
-
-x13 = operandFromRegNo 13
-
-x14 = operandFromRegNo 14
-
-x15 = operandFromRegNo 15
-
-x16 = operandFromRegNo 16
-
-x17 = operandFromRegNo x17RegNo
-
-x18 = operandFromRegNo 18
-
-x19 = operandFromRegNo 19
-
-x20 = operandFromRegNo 20
-
-x21 = operandFromRegNo 21
-
-x22 = operandFromRegNo 22
-
-x23 = operandFromRegNo 23
-
-x24 = operandFromRegNo 24
-
-x25 = operandFromRegNo 25
-
-x26 = operandFromRegNo 26
-
-x27 = operandFromRegNo 27
-
-x28 = operandFromRegNo x28RegNo
-
-x29 = operandFromRegNo 29
-
-x30 = operandFromRegNo 30
-
-x31 = operandFromRegNo x31RegNo
+x0 = operandFromRegNo II64 x0RegNo
+x1 = operandFromRegNo II64 1
+x2 = operandFromRegNo II64 2
+x3 = operandFromRegNo II64 3
+x4 = operandFromRegNo II64 4
+x5 = operandFromRegNo II64 x5RegNo
+x6 = operandFromRegNo II64 6
+x7 = operandFromRegNo II64 x7RegNo
+x8 = operandFromRegNo II64 8
+x9 = operandFromRegNo II64 9
+x10 = operandFromRegNo II64 x10RegNo
+x11 = operandFromRegNo II64 11
+x12 = operandFromRegNo II64 12
+x13 = operandFromRegNo II64 13
+x14 = operandFromRegNo II64 14
+x15 = operandFromRegNo II64 15
+x16 = operandFromRegNo II64 16
+x17 = operandFromRegNo II64 x17RegNo
+x18 = operandFromRegNo II64 18
+x19 = operandFromRegNo II64 19
+x20 = operandFromRegNo II64 20
+x21 = operandFromRegNo II64 21
+x22 = operandFromRegNo II64 22
+x23 = operandFromRegNo II64 23
+x24 = operandFromRegNo II64 24
+x25 = operandFromRegNo II64 25
+x26 = operandFromRegNo II64 26
+x27 = operandFromRegNo II64 27
+x28 = operandFromRegNo II64 x28RegNo
+x29 = operandFromRegNo II64 29
+x30 = operandFromRegNo II64 30
+x31 = operandFromRegNo II64 x31RegNo
 
 d0, d1, d2, d3, d4, d5, d6, d7 :: Operand
 d8, d9, d10, d11, d12, d13, d14, d15 :: Operand
 d16, d17, d18, d19, d20, d21, d22, d23 :: Operand
 d24, d25, d26, d27, d28, d29, d30, d31 :: Operand
-d0 = operandFromRegNo d0RegNo
-d1 = operandFromRegNo 33
-d2 = operandFromRegNo 34
-d3 = operandFromRegNo 35
-d4 = operandFromRegNo 36
-d5 = operandFromRegNo 37
-d6 = operandFromRegNo 38
-d7 = operandFromRegNo d7RegNo
+d0 = operandFromRegNo FF64 d0RegNo
+d1 = operandFromRegNo FF64 33
+d2 = operandFromRegNo FF64 34
+d3 = operandFromRegNo FF64 35
+d4 = operandFromRegNo FF64 36
+d5 = operandFromRegNo FF64 37
+d6 = operandFromRegNo FF64 38
+d7 = operandFromRegNo FF64 d7RegNo
+d8 = operandFromRegNo FF64 40
+d9 = operandFromRegNo FF64 41
+d10 = operandFromRegNo FF64 d10RegNo
+d11 = operandFromRegNo FF64 43
+d12 = operandFromRegNo FF64 44
+d13 = operandFromRegNo FF64 45
+d14 = operandFromRegNo FF64 46
+d15 = operandFromRegNo FF64 47
+d16 = operandFromRegNo FF64 48
+d17 = operandFromRegNo FF64 d17RegNo
+d18 = operandFromRegNo FF64 50
+d19 = operandFromRegNo FF64 51
+d20 = operandFromRegNo FF64 52
+d21 = operandFromRegNo FF64 53
+d22 = operandFromRegNo FF64 54
+d23 = operandFromRegNo FF64 55
+d24 = operandFromRegNo FF64 56
+d25 = operandFromRegNo FF64 57
+d26 = operandFromRegNo FF64 58
+d27 = operandFromRegNo FF64 59
+d28 = operandFromRegNo FF64 60
+d29 = operandFromRegNo FF64 61
+d30 = operandFromRegNo FF64 62
+d31 = operandFromRegNo FF64 d31RegNo
 
-d8 = operandFromRegNo 40
+fitsIn12bitImm :: (Num a, Ord a, Bits a) => a -> Bool
+fitsIn12bitImm = fitsInBits 12
 
-d9 = operandFromRegNo 41
-
-d10 = operandFromRegNo d10RegNo
-
-d11 = operandFromRegNo 43
-
-d12 = operandFromRegNo 44
-
-d13 = operandFromRegNo 45
-
-d14 = operandFromRegNo 46
-
-d15 = operandFromRegNo 47
-
-d16 = operandFromRegNo 48
-
-d17 = operandFromRegNo d17RegNo
-
-d18 = operandFromRegNo 50
-
-d19 = operandFromRegNo 51
-
-d20 = operandFromRegNo 52
-
-d21 = operandFromRegNo 53
-
-d22 = operandFromRegNo 54
-
-d23 = operandFromRegNo 55
-
-d24 = operandFromRegNo 56
-
-d25 = operandFromRegNo 57
-
-d26 = operandFromRegNo 58
-
-d27 = operandFromRegNo 59
-
-d28 = operandFromRegNo 60
-
-d29 = operandFromRegNo 61
-
-d30 = operandFromRegNo 62
-
-d31 = operandFromRegNo d31RegNo
-
-fitsIn12bitImm :: (Num a, Ord a) => a -> Bool
-fitsIn12bitImm off = off >= intMin12bit && off <= intMax12bit
-
-intMin12bit :: (Num a) => a
-intMin12bit = -2048
-
-intMax12bit :: (Num a) => a
-intMax12bit = 2047
+fitsIn5bitImm :: (Num a, Ord a, Bits a) => a -> Bool
+fitsIn5bitImm = fitsInBits 5
 
 fitsIn32bits :: (Num a, Ord a, Bits a) => a -> Bool
-fitsIn32bits i = (-1 `shiftL` 31) <= i && i <= (1 `shiftL` 31 - 1)
+fitsIn32bits = fitsInBits 32
+
+fitsInBits :: (Num a, Ord a, Bits a) => Int -> a -> Bool
+fitsInBits n i = (-1 `shiftL` n') <= i && i <= (1 `shiftL` n' - 1)
+  where
+    n' = n - 1
 
 isNbitEncodeable :: Int -> Integer -> Bool
 isNbitEncodeable n i = let shift = n - 1 in (-1 `shiftL` shift) <= i && i < (1 `shiftL` shift)
@@ -884,14 +987,71 @@ isNbitEncodeable n i = let shift = n - 1 in (-1 `shiftL` shift) <= i && i < (1 `
 isEncodeableInWidth :: Width -> Integer -> Bool
 isEncodeableInWidth = isNbitEncodeable . widthInBits
 
+isIntRegOp :: Operand -> Bool
+isIntRegOp (OpReg fmt reg) | isIntReg reg = assertFmtReg fmt reg $ True
+isIntRegOp _ = False
+
+isIntImmOp :: Operand -> Bool
+isIntImmOp (OpImm (ImmInt _)) = True
+isIntImmOp (OpImm (ImmInteger _)) = True
+isIntImmOp _ = False
+
 isIntOp :: Operand -> Bool
-isIntOp = not . isFloatOp
+isIntOp op = isIntRegOp op || isIntImmOp op
+
+isFloatRegOp :: Operand -> Bool
+isFloatRegOp (OpReg fmt reg) | isFloatReg reg = assertFmtReg fmt reg $ True
+isFloatRegOp _ = False
+
+isFloatImmOp :: Operand -> Bool
+isFloatImmOp (OpImm (ImmFloat _)) = True
+isFloatImmOp (OpImm (ImmDouble _)) = True
+isFloatImmOp _ = False
 
 isFloatOp :: Operand -> Bool
-isFloatOp (OpReg _ reg) | isFloatReg reg = True
-isFloatOp _ = False
+isFloatOp op = isFloatRegOp op || isFloatImmOp op
+
+assertFmtReg :: (HasCallStack) => Format -> Reg -> a -> a
+assertFmtReg fmt reg | fmtRegCombinationIsSane fmt reg = id
+assertFmtReg fmt reg =
+  pprPanic
+    "Format does not fit to register."
+    (text "fmt" <> colon <+> ppr fmt <+> text "reg" <> colon <+> ppr reg)
+
+fmtRegCombinationIsSane :: Format -> Reg -> Bool
+fmtRegCombinationIsSane fmt reg =
+  (isFloatFormat fmt && isFloatReg reg)
+    || (isIntFormat fmt && isIntReg reg)
+    || (isVecFormat fmt && isVectorReg reg)
+
+isVectorRegOp :: HasCallStack => Operand -> Bool
+isVectorRegOp (OpReg fmt reg) | isVectorReg reg = assertFmtReg fmt reg $ True
+isVectorRegOp _ = False
 
 isFloatReg :: Reg -> Bool
-isFloatReg (RegReal (RealRegSingle i)) | i > 31 = True
+isFloatReg (RegReal (RealRegSingle i)) | isFloatRegNo i = True
 isFloatReg (RegVirtual (VirtualRegD _)) = True
 isFloatReg _ = False
+
+isIntReg :: Reg -> Bool
+isIntReg (RegReal (RealRegSingle i)) | isIntRegNo i = True
+isIntReg (RegVirtual (VirtualRegI _)) = True
+isIntReg _ = False
+
+isVectorReg :: Reg -> Bool
+isVectorReg (RegReal (RealRegSingle i)) | isVectorRegNo i = True
+isVectorReg (RegVirtual (VirtualRegV128 _)) = True
+isVectorReg _ = False
+
+allVectorRegOps :: [Operand] -> Bool
+allVectorRegOps = all isVectorRegOp
+
+allIntVectorRegOps :: [Operand] -> Bool
+allIntVectorRegOps = all $ isVectorFmtRegOp isIntScalarFormat
+
+isVectorFmtRegOp :: (ScalarFormat -> Bool) -> Operand -> Bool
+isVectorFmtRegOp p (OpReg (VecFormat _ sFmt) _r) | p sFmt = True
+isVectorFmtRegOp _ _ = False
+
+allFloatVectorRegOps :: [Operand] -> Bool
+allFloatVectorRegOps = all $ isVectorFmtRegOp isFloatScalarFormat

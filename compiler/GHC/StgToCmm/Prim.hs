@@ -2715,6 +2715,15 @@ checkVecCompatibility cfg vcat l w =
             -> case vecWidth of
                  W128 -> Nothing
                  _    -> Just $ bits ++ "-bit wide SIMD vector instructions are not supported."
+            | platformArch (stgToCmmPlatform cfg) == ArchRISCV64
+            -> case stgToCmmVectorMinBits cfg of
+                 Nothing
+                   -> Just "Vector support has not been configured. Check '-mriscv-vlen'."
+                 Just minBits
+                   | widthInBits vecWidth <= fromIntegral minBits -> Nothing
+                   | otherwise
+                   -> Just $ bits ++ "-bit wide SIMD vector instructions require at least "
+                          ++ show minBits ++ "-bit vector registers. Check '-mriscv-vlen'."
             | otherwise
             -> Just "SIMD vector instructions are not supported on this architecture."
 

@@ -991,6 +991,7 @@ allocRegsAndSpill_spill reading keep spills alloc r@(VirtualRegWithFormat vr vrF
                         = pprPanic ("RegAllocLinear.allocRegsAndSpill: no spill candidates\n")
                         $ vcat
                                 [ text "allocating vreg:  " <> text (show vr)
+                                , text "regClass:         " <> text (show regclass)
                                 , text "assignment:       " <> ppr assig
                                 , text "format:           " <> ppr vrFmt
                                 , text "freeRegs:         " <> text (showRegs freeRegs)
