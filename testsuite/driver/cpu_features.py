@@ -12,14 +12,22 @@ SUPPORTED_CPU_FEATURES = {
     'avx', 'avx2', 'avx512f', 'avx512vl', 'avx512bw', 'avx512dq',
     'fma',
     'popcnt', 'bmi1', 'bmi2', 'gfni',
+
+    # riscv:
+    'zvl32b', 'zvl64b', 'zvl128b', 'zvl256b', 'zvl512b',
+    'zvl1024b'
 }
 
 cpu_feature_cache = None
 
 def get_cpu_features():
-    # Don't use host cpu features when testing cross ghc.
+    # Use the configured CPU features for test runs with CROSS_EMULATOR as we
+    # cannot compute them. Default is `[]`.
     if config.cross:
-        return []
+        features = config.cross_cpu_features
+        if isinstance(features, str):
+            features = features.split()
+        return features
     try:
         # This import might fail, e.g. if "ctypes" is not available,
         # in which case we report the empty set of features.

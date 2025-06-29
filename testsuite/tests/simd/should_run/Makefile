@@ -3,7 +3,7 @@ include $(TOP)/mk/boilerplate.mk
 include $(TOP)/mk/test.mk
 
 T25030:
-	'$(TEST_HC)' $(TEST_HC_OPTS) T25030.hs -v0 -O1 -fforce-recomp -ddump-cmm > T25030.cmm 2>&1
+	'$(TEST_HC)' $(TEST_HC_OPTS) $(if $(filter riscv64,$(TargetARCH_CPP)),-mriscv-vlen=128) T25030.hs -v0 -O1 -fforce-recomp -ddump-cmm > T25030.cmm 2>&1
 
 	# testFoldPlus: 111111+121212=232323, 121212+131313=252525 should be folded
 	grep -m 1 -o "232323" T25030.cmm

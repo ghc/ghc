@@ -123,6 +123,9 @@ if args.config:
         field, value = arg.split('=', 1)
         setattr(config, field, value)
 
+if 'CROSS_CPU_FEATURES' in os.environ:
+    config.cross_cpu_features = os.environ['CROSS_CPU_FEATURES'].split()
+
 all_ways = config.run_ways+config.compile_ways+config.other_ways
 
 if args.rootdir:
