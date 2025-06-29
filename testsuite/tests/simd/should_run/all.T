@@ -241,3 +241,5 @@ test('StackAlignment64'
     )
 
 test('T27565', [], compile_and_run, [''])
+
+test('VectorCCallConv', [req_c, req_basic_simd_cpu, unless(arch('riscv64'), skip)], compile_and_run, ['VectorCCallConv_c.c'])
