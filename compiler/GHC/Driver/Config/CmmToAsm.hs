@@ -40,6 +40,7 @@ initNCGConfig dflags this_mod = NCGConfig
    , ncgDumpAsmStats          = dopt Opt_D_dump_asm_stats dflags
    , ncgDumpAsmConflicts      = dopt Opt_D_dump_asm_conflicts dflags
    , ncgCpuFeatures           = targetCpuFeatures dflags
+   , ncgVectorMinBits         = vectorMinBits dflags
    , ncgLa664Enabled          = isLa664Enabled dflags
 
    , ncgDwarfEnabled        = osElfTarget (platformOS (targetPlatform dflags)) && debugLevel dflags > 0 && platformArch (targetPlatform dflags) /= ArchAArch64

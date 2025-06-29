@@ -33,6 +33,7 @@ data NCGConfig = NCGConfig
    , ncgAsmLinting            :: !Bool            -- ^ Perform ASM linting pass
    , ncgDoConstantFolding     :: !Bool            -- ^ Perform CMM constant folding
    , ncgCpuFeatures           :: !CpuFeatures     -- ^ Enabled CPU features
+   , ncgVectorMinBits         :: Maybe Word       -- ^ Minimal expected vector register width in bits (RISC-V only)
    , ncgDumpRegAllocStages    :: !Bool
    , ncgDumpAsmStats          :: !Bool
    , ncgDumpAsmConflicts      :: !Bool

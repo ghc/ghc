@@ -453,6 +453,7 @@ data DynFlags = DynFlags {
   cpuFeatures           :: EnumSet CpuFeature, -- ^ The @-m\<feature\>@ flags that were passed.
                                                -- See Note [CPU features] in GHC.Platform.CpuFeatures.
   la664                 :: Bool, -- ^ Enable LA664 instructions
+  vectorMinBits         :: Maybe Word, -- ^ Minimal expected vector register width in bits (RISC-V only)
 
   -- Constants used to control the amount of optimization done.
 
@@ -735,6 +736,7 @@ defaultDynFlags mySettings =
         cpuFeatures = EnumSet.empty,
         -- For LoongArch, la464 is used by default.
         la664 = False,
+        vectorMinBits = Nothing,
 
         maxInlineAllocSize = 128,
         maxInlineMemcpyInsns = 32,

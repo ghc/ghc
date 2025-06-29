@@ -1887,6 +1887,37 @@ Some flags only make sense for particular target platforms.
     so this flag has no effect when used with the :ref:`native code generator <native-code-gen>`
     or the :ref:`LLVM backend <llvm-code-gen>`.
 
+.. ghc-flag:: -mriscv-vlen
+   :shortdesc: (RISC-V NCG only) Minimal width of vector registers in bits
+   :type: dynamic
+   :category: platform-options
+
+   :default: Not set, which implies that no vector registers are used.
+
+   :since: 10.1
+
+   Though the RISC-V ISA supports dynamic configuration of vector registers via
+   "grouping", the GHC register allocators need to know what they can manage.
+   In RISC-V terms the value is the smallest VLEN of the machines the program
+   should be executed on.
+
+   Possible values are ``128``, ``256`` and ``512`` (these values are due to
+   internal alignment with other architectures.)
+
+   The question of "How big are my vector registers?" frequently appears in
+   other architectures as well. So, it could be that this parameter will be
+   useful for other architectures in future GHC versions. Right now, it is only
+   used by RISC-V.
+
+   ::
+
+       -mriscv-vlen=128
+       -mriscv-vlen=256
+       -mriscv-vlen=512
+
+   This flag also enables vector operation support in the RISC-V NCG. Some
+   programs with vector specific code cannot be compiled without it.
+
 Haddock
 -------
 

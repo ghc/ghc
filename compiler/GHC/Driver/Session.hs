@@ -1739,6 +1739,8 @@ dynamic_flags_deps = [
         ------ Machine dependent (-m<blah>) stuff ---------------------------
 
   , make_ord_flag defGhcFlag "mla664"       (noArg (\d -> d { la664 = True }))
+  , make_ord_flag defGhcFlag "mriscv-vlen"
+                                            (word64SuffixM setVectorMinBits)
 
         ------ Plugin flags ------------------------------------------------
   , make_ord_flag defGhcFlag "fplugin-opt" (hasArg addPluginModuleNameOption)
@@ -2849,6 +2851,9 @@ intSuffixM fn = IntSuffix (\n -> updM (fn n))
 
 word64Suffix :: (Word64 -> DynFlags -> DynFlags) -> OptKind (CmdLineP DynFlags)
 word64Suffix fn = Word64Suffix (\n -> upd (fn n))
+
+word64SuffixM :: (Word64 -> DynFlags -> DynP DynFlags) -> OptKind (CmdLineP DynFlags)
+word64SuffixM fn = Word64Suffix (updM . fn)
 
 floatSuffix :: (Float -> DynFlags -> DynFlags) -> OptKind (CmdLineP DynFlags)
 floatSuffix fn = FloatSuffix (\n -> upd (fn n))
@@ -3999,6 +4004,16 @@ updatePlatformConstants dflags mconstants = do
   let platform1 = (targetPlatform dflags) { platform_constants = mconstants }
   let dflags1   = dflags { targetPlatform = platform1 }
   return dflags1
+
+setVectorMinBits :: Word64 -> DynFlags -> DynP DynFlags
+setVectorMinBits v dflags =
+  let validValues = [128, 256, 512]
+  in
+    if v `elem` validValues then
+      pure $ dflags { vectorMinBits = (Just . fromIntegral) v}
+    else do
+      addErr ("Minimal vector register size can only be one of: " ++ show validValues)
+      pure dflags
 
 -- ----------------------------------------------------------------------------
 -- Escape Args helpers

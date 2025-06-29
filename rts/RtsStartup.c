@@ -425,7 +425,9 @@ hs_init_ghc(int *argc, char **argv[], RtsConfig rts_config)
     /* Based on the RTS flags, decide which I/O manager to use. */
     selectIOManager();
 
-    /* Set the supported level of vector registers */
+    /* Set the supported level of vector registers.  This must also happen for
+     * programs linked with -no-hs-main, which do not call the GHC-generated
+     * main() stub. */
     setVectorSupport();
 
     /* Initialize console Codepage.  */

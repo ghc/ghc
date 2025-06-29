@@ -88,6 +88,7 @@ data ExecutableLinkOpts = ExecutableLinkOpts
   , leSupportsVerbatim :: Bool
   , leExecutableLinkMode :: ExecutableLinkMode
   , leTargetPlatform :: Platform
+  , leVectorMinBits :: Maybe Word
   }
 
 initExecutableLinkOpts :: DynFlags -> ExecutableLinkMode -> ExecutableLinkOpts
@@ -128,6 +129,7 @@ initExecutableLinkOpts dflags blm =
     , leSupportsVerbatim = toolSettings_ldSupportsVerbatimNamespace (toolSettings dflags)
     , leExecutableLinkMode = blm
     , leTargetPlatform = platform
+    , leVectorMinBits = vectorMinBits dflags
     }
 
 leHaveRtsOptsFlags :: ExecutableLinkOpts -> Bool
@@ -408,6 +410,8 @@ mkExtraObjToLinkIntoBinary logger tmpfs opts unit_state = do
     exeMain = vcat [
         text "#include <Rts.h>",
         text "extern StgClosure " <> text (leMainSymbol opts) <> text "_closure;",
+        text "extern int vectorSupportGlobalVar;",
+        text "void setVectorSupport(void);",
         text "int main(int argc, char *argv[])",
         char '{',
         text " RtsConfig __conf = defaultRtsConfig;",
@@ -426,10 +430,39 @@ mkExtraObjToLinkIntoBinary logger tmpfs opts unit_state = do
             Just rts_opts -> text "    __conf.rts_opts= " <>
                           text (show rts_opts) <> semi,
         text " __conf.rts_hs_main = true;",
+        text " /* Set the supported level of vector registers */",
+        text " setVectorSupport();",
+        riscvVectorCheck,
         text " return hs_main(argc,argv,&" <> text (leMainSymbol opts) <> text "_closure,__conf);",
         char '}',
         char '\n' -- final newline, to keep gcc happy
         ]
+
+    -- RISC-V compensates for too small registers by simply returning smaller
+    -- vectors. This allows clever tricks to become register width agnostic.
+    -- However, we currently cannot cope with that, so we check the register
+    -- size on startup (here.)
+    riscvVectorCheck :: SDoc
+    riscvVectorCheck
+      | platformArch (leTargetPlatform opts) == ArchRISCV64 =
+          vcat
+            [ text " if(vectorSupportGlobalVar < " <> int riscvExpectedVSize <> text ") {",
+              text "  errorBelch(\"Configured vector register width (%d) not supported by CPU (%d).\", "
+                <> int riscvExpectedVSize
+                <> text ", vectorSupportGlobalVar);",
+              text "  return 1;",
+              text " }"
+            ]
+      | otherwise = Outputable.empty
+
+    riscvExpectedVSize :: Int
+    riscvExpectedVSize = case leVectorMinBits opts of
+      Nothing -> 0
+      Just w
+        | w >= 512 -> 3
+        | w >= 256 -> 2
+        | w >= 128 -> 1
+        | otherwise -> 0
 
 -- Write out the link info section into a new assembly file. Previously
 -- this was included as inline assembly in the main.c file but this

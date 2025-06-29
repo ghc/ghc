@@ -86,6 +86,7 @@ initStgToCmmConfig dflags mod = StgToCmmConfig
   -- SIMD flags
   , stgToCmmVecInstrsErr  = vec_err
   , stgToCmmCpuFeatures   = cpu_feats
+  , stgToCmmVectorMinBits = vectorMinBits dflags
   , stgToCmmUseStdApThunk = not $ gopt Opt_Ticky_AP dflags
   -- See Note [Saving foreign call target to local]
   , stgToCmmSaveFCallTargetToLocal = any (callerSaves platform) $ activeStgRegs platform

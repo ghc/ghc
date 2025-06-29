@@ -77,9 +77,11 @@ data StgToCmmConfig = StgToCmmConfig
   , stgToCmmUseStdApThunk             :: !Bool   -- ^ Use precomputed standard AP thunks in the RTS.
   , stgToCmmSaveFCallTargetToLocal    :: !Bool   -- ^ Save a foreign call target to a Cmm local, see
                                                  -- Note [Saving foreign call target to local] for details
+  ------------------------------ SIMD flags ------------------------------------
   , stgToCmmVecInstrsErr   :: Maybe String       -- ^ Error (if any) to raise when vector instructions are
                                                  -- used, see @StgToCmm.Prim.checkVecCompatibility@
   , stgToCmmCpuFeatures    :: !CpuFeatures       -- ^ Enabled CPU features
+  , stgToCmmVectorMinBits  :: Maybe Word         -- ^ The minimal amount of bits a vector register can hold
   }
 
 
