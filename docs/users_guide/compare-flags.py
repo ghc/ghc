@@ -11,16 +11,30 @@ import subprocess
 from typing import Set
 from pathlib import Path
 
+# Map characters that mark the end of a flag to whitespace.
+FLAG_TRANSLATION_TABLE = str.maketrans({
+    '=': ' ',
+    '[': ' ',
+    '⟨': ' ',
+})
+
 # A list of known-undocumented flags. This should be considered to be a to-do
 # list of flags that need to be documented.
 EXPECTED_UNDOCUMENTED_PATH = \
     Path(__file__).parent / 'expected-undocumented-flags.txt'
 
+def strip_flag_args(flag: str) -> str:
+    """Remove the argument of a flag: -rtsopts=all gives -rtsopts."""
+    return flag.translate(FLAG_TRANSLATION_TABLE).split()[0]
+
 EXPECTED_UNDOCUMENTED = \
-    {line for line in EXPECTED_UNDOCUMENTED_PATH.read_text().split()}
+    {strip_flag_args(line)
+     for line in EXPECTED_UNDOCUMENTED_PATH.read_text().split()}
 
 def expected_undocumented(flag: str) -> bool:
-    if flag in EXPECTED_UNDOCUMENTED:
+    # The list holds flags without their arguments (see strip_flag_args), but
+    # the prefix checks below need the full flag (for example -Wwarn=...).
+    if strip_flag_args(flag) in EXPECTED_UNDOCUMENTED:
         return True
     if flag.startswith('-Werror'):
         return True
@@ -36,14 +50,7 @@ def expected_undocumented(flag: str) -> bool:
     return False
 
 def read_documented_flags(doc_flags: Path) -> Set[str]:
-    # Map characters that mark the end of a flag
-    # to whitespace.
-    trans = str.maketrans({
-        '=': ' ',
-        '[': ' ',
-        '⟨': ' ',
-    })
-    return {line.translate(trans).split()[0]
+    return {strip_flag_args(line)
             for line in doc_flags.read_text(encoding="UTF-8").split('\n')
             if line != ''}
 
@@ -51,11 +58,11 @@ def read_ghc_flags(ghc_path: Path) -> Set[str]:
     ghc_output = subprocess.check_output([ghc_path, '--show-options'])
     ghci_output = subprocess.check_output([ghc_path, '--interactive', '--show-options'])
 
-    return {flag
+    return {strip_flag_args(flag)
             for flag in ghc_output.decode('UTF-8').splitlines() +
                         ghci_output.decode('UTF-8').splitlines()
-            if not expected_undocumented(flag)
-            if flag != ''}
+            if flag != ''
+            if not expected_undocumented(flag)}
 
 def error(s: str):
     print(s, file=sys.stderr)
