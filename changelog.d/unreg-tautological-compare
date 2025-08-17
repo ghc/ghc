@@ -1,0 +1,5 @@
+section: codegen
+synopsis: The unregisterised backend now eliminates self-comparisons that
+  triggered ``-Wtautological-compare`` warnings in Clang.
+issues: #24900
+mrs: !14673
