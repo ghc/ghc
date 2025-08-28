@@ -2413,7 +2413,7 @@ commonly used commands.
     command ``:def ⟨name⟩ ⟨expr⟩`` defines a new GHCi command ``:name``,
     implemented by the Haskell expression ⟨expr⟩, which must have type
     ``String -> IO String``. When ``:name args`` is typed at the prompt,
-    GHCi will run the expression ``(name args)``, take the resulting
+    GHCi will run the expression ``((expr) args)``, take the resulting
     ``String``, and feed it back into GHCi as a new sequence of
     commands. Separate commands in the result must be separated by
     "``\n``".
