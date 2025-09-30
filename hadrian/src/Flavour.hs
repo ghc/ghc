@@ -9,6 +9,7 @@ module Flavour
   , enableThreadSanitizer
   , enableUBSan
   , enableLateCCS
+  , enableHiCompressionMax
   , enableHashUnitIds
   , enableDebugInfo, enableTickyGhc
   , viaLlvmBackend
@@ -82,6 +83,7 @@ flavourTransformers = M.fromList
     , "no_self_recomp"   =: disableSelfRecompInfo
     , "hi_core"          =: enableHiCore
     , "late_ccs"         =: enableLateCCS
+    , "hi_compression_max" =: enableHiCompressionMax
     , "boot_nonmoving_gc" =: enableBootNonmovingGc
     , "dump_stg"         =: enableDumpStg
     , "hash_unit_ids"    =: enableHashUnitIds
@@ -408,6 +410,14 @@ enableLateCCS = addArgs
   $ notStage0 ? builder (Ghc CompileHs)
   ? ((Profiling `wayUnit`) <$> getWay)
   ? arg "-fprof-late"
+
+-- | Write interface files with the maximum compression
+-- (-fwrite-if-compression=3), for the packages built by the stage1 compiler
+-- and later. The stage0 compiler can be too old to know the flag.
+enableHiCompressionMax :: Flavour -> Flavour
+enableHiCompressionMax = addArgs
+  $ notStage0 ? builder (Ghc CompileHs)
+  ? arg "-fwrite-if-compression=3"
 
 -- | Enable -DDEBUG assertions in the compiler, at a specified stage
 enableAssertions :: Stage -> Flavour -> Flavour
