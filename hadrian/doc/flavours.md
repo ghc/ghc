@@ -305,6 +305,13 @@ The supported transformers are listed below:
         <td>Enable <code>-fprof-late</code> in profiled libraries. Enabled in <code>perf</code> and <code>release</code> flavours.</td>
     </tr>
     <tr>
+        <td><code>hi_compression_max</code></td>
+        <td>Write interface files with maximum compression (<code>-fwrite-if-compression=3</code>)
+            for the libraries built by the stage1 compiler and later stages.
+            This makes the interface files smaller and reduces the memory usage of a GHC
+            that loads them, at the cost of a longer compilation time.</td>
+    </tr>
+    <tr>
         <td><code>dump_stg</code></td>
         <td>Dump STG of all modules compiled by a stage1 compiler to a file</td>
     </tr>
