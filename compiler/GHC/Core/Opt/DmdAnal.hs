@@ -831,7 +831,7 @@ It is sound to return False in those cases, because
   2. raiseIO# is the only primop that may throw a precise exception.
   3. `seq#` used to be a primop that did not throw a precise exception.
      We keep it that way for back-compat.
-     See the implementation bits of Note [seq# magic] in GHC.Types.Id.Make.
+     See the implementation bits of Note [seq# magic] in GHC.Builtin.WiredIn.Ids.
   4. Unsafe FFI calls may not interact with the RTS (to throw, for example).
      See haddock on GHC.Types.ForeignCall.PlayRisky.
 

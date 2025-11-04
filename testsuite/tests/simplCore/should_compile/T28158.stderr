@@ -1,7 +1,7 @@
 
 ==================== Tidy Core ====================
 Result size of Tidy Core
-  = {terms: 98, types: 108, coercions: 0, joins: 1/1}
+  = {terms: 97, types: 107, coercions: 0, joins: 1/1}
 
 Rec {
 $wh
@@ -28,7 +28,7 @@ $wf
                  (reverse1
                     (reverse1
                        (reverse1
-                          (reverse1 (reverse1 (reverse1 (reverse1 xs []) []) []) []) [])
+                          (reverse1 (reverse1 (reverse1 (reverse xs) []) []) []) [])
                        [])
                     [])
                  []) } in
