@@ -483,7 +483,7 @@ a `finally` sequel =
 -- | The primitive used to implement 'GHC.IO.evaluate'.
 -- Prefer to use 'GHC.IO.evaluate' whenever possible!
 seq# :: forall a s. a -> State# s -> (# State# s, a #)
--- See Note [seq# magic] in GHC.Types.Id.Make
+-- See Note [seq# magic] in GHC.Builtin.WiredIn.Ids
 {-# NOINLINE seq# #-}  -- seq# is inlined manually in CorePrep
 seq# a s = let !a' = lazy a in (# s, a' #)
 
