@@ -1003,9 +1003,10 @@ isStrUsedDmd :: Demand -> Bool
 isStrUsedDmd (n :* _) = isStrict n && not (isAbs n)
 
 -- | Is this demand, taken from the demand signature of a data constructor
--- /worker/, the demand for a strict field?  The demands in a worker's
--- signature are never absent (see GHC.Types.Id.Make.mkDataConWorkId), so
--- unlike 'isStrUsedDmd' we don't need to check for absence.
+-- /worker/, the demand for a strict field?  It would be more obviously correct
+-- to use isStrUsedDmd, in case the dmd is Absent. But data constructor workers
+-- never have absent arguments, and isStrictDmd is more efficient.
+-- See GHC.Types.Id.Make.mkDataConWorkId.
 isStrDataConDmd :: Demand -> Bool
 isStrDataConDmd = isStrictDmd
 
@@ -1475,23 +1476,21 @@ arguments.  That is the job of dmdTransformDataConSig.  More precisely,
  * it returns the demands on the arguments;
    in the above example that is [SL, A]
 
-When the data constructor worker has strict fields, an additional seq
-will be inserted for each field (see (SFC3) in Note [Strict fields in Core]).
-Hence we add an additional `seqDmd` for each strict field to emulate
-field eval insertion.  We find the strict fields from the demand signature
-of the worker (built by GHC.Types.Id.Make.mkDataConWorkId), which has a
-strict demand for exactly the strict fields (bangs).
+(DTC1) When the data constructor worker has strict fields, an additional seq will
+  be inserted for each field (see (SFC3) in Note [Strict fields in Core]).  Hence
+  we add an additional `seqDmd` for each strict field to emulate field eval
+  insertion.  We find the strict fields from the demand signature of the worker
+  (built by GHC.Types.Id.Make.mkDataConWorkId), which has a strict demand for
+  exactly the strict fields (bangs).
 
-NB: we must /not/ add a `seqDmd` for a field that is lazy but has an unlifted
-type: such an argument is evaluated before the call, not by the constructor,
-and adding `seqDmd` would turn an absent field into a used one, defeating
-absent-argument worker/wrapper (e.g. test T25177).
+  For example, consider `data SP a b = MkSP !a !b` and expression `MkSP x y`, with
+  the same sub-demand P(SL,A).  The strict fields bump up the strictness; we'd get
+  [SL,1!A] for the field demands. Note that the first demand was unaffected by the
+  seq, whereas the second, previously absent demand became `seqDmd` exactly.
 
-For example, consider `data SP a b = MkSP !a !b` and expression `MkSP x y`,
-with the same sub-demand P(SL,A).
-The strict fields bump up the strictness; we'd get [SL,1!A] for the field
-demands. Note that the first demand was unaffected by the seq, whereas
-the second, previously absent demand became `seqDmd` exactly.
+(DTC2) An additional `seq` will /not/ be inserted for an unlifted field, so we must
+  correspondingly not add a `seqDmd` for them.  Adding `seqDmd` would turn an absent
+  field into a used one, defeating absent-argument worker/wrapper (e.g. test T25177).
 -}
 
 {- *********************************************************************
@@ -2530,11 +2529,13 @@ dmdTransformDataConSig (DmdSig (DmdType _ sig_dmds)) sd
     arity = length sig_dmds
     (n, body_sd) = peelManyCalls arity sd
     mk_body_ty n dmds = DmdType nopDmdEnv (zipWith (bump n) sig_dmds dmds)
+
+    -- See (DTC1) in Note [Demand transformer for data constructors]
+    -- NB (DTC2): isStrDataConDmd is false for unlifted fields;
+    --            it is true only for fields with strictness annotations.
     bump n sig_dmd dmd
-      | isStrDataConDmd sig_dmd = multDmd n (plusDmd str_field_dmd dmd)  -- A strict field
+      | isStrDataConDmd sig_dmd = multDmd n (plusDmd seqDmd dmd)
       | otherwise               = multDmd n dmd
-    str_field_dmd = seqDmd -- See the bit about strict fields
-                           -- in Note [Demand transformer for data constructors]
 
 -- | A special 'DmdTransformer' for dictionary selectors that feeds the demand
 -- on the result into the indicated dictionary component (if saturated).

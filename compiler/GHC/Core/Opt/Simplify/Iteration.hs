@@ -3431,7 +3431,8 @@ life" in one of two ways:
 
 Thus, when we are simply reconstructing a case (the common case), and the
 case binder is not dead, or the scrutinee is a variable, we zap the
-occurrence info on DataAlt field binders. See `adjustFieldOccInfo`.
+occurrence info on DataAlt field binders. See `fieldOccInfoStable`
+and `adjustFieldsIdInfo`.
 
 Note [Improving seq]
 ~~~~~~~~~~~~~~~~~~~~
@@ -3640,70 +3641,90 @@ do it here).  The right thing is to do some kind of binder-swap;
 see #15226 for discussion.
 -}
 
-adjustFieldsIdInfo :: Maybe OutExpr -> OutId -> BinderSwapDecision -> DataCon -> [Id] -> [Id]
+adjustFieldsIdInfo :: Maybe OutExpr -> OutId -> BinderSwapDecision
+                   -> DataCon -> [InBndr] -> [InBndr]
 -- See Note [Adding evaluatedness info to pattern-bound variables]
 -- and Note [DataAlt occ info]
+--
+-- This can be a hot path in the compiler (e.g. T9233 which has a large strict record)
+-- Hence
+--   (a) we build the result list strictly: it is consumed in full right away,
+--       so thunks for the elements or the spine are pure waste
+--   (b) we update each field binder's IdInfo at most once
+--   (c) we leave alone a field binder that is dead and will stay dead
+--       (see `fieldOccInfoStable`); its evaluated-ness is irrelevant
 adjustFieldsIdInfo scrut case_bndr bndr_swap con vs
+
   -- Deal with seq# applications
+  -- See (SEQ3) in Note [seq# magic] in GHC.Types.Id.Make
+  --   case (seq# a b) of (# _, x' #) ->  ....
+  -- we can mark x' as evaluated
   | Just scr <- scrut
   , isUnboxedTupleDataCon con
-  , [s,x] <- vs
     -- Use stripNArgs rather than collectArgsTicks to avoid building
     -- a list of arguments only to throw it away immediately.
   , Just (Var f) <- stripNArgs 4 scr
   , f `hasKey` seqHashKey
-  , let x' = setCaseBndrEvald MarkedStrict x
-  = map (adjustFieldOccInfo case_bndr bndr_swap) [s, x']
+  = go vs [topDmd, evalDmd]   -- seq# returns an evaluated x
 
-  -- Deal with banged datacon fields
-  -- This case is quite allocation sensitive to T9233 which has a large record
-  -- with strict fields. Hence we try not to update vs twice!
-adjustFieldsIdInfo _scrut case_bndr bndr_swap con vs
-  | Nothing <- dataConWrapId_maybe con
-      -- A common fast path; no need to allocate the_strs when they are all lazy
-      -- anyway! It shaves off 2% in T9675
-  = map (adjustFieldOccInfo case_bndr bndr_swap) vs
+  -- We could have a short-cut for when occ_stable is True (uncommon),
+  -- and the data construtor has no bangs (common)
+  -- General case
   | otherwise
   = go vs wkr_dmds
   where
     -- The demand signature of the worker has a strict demand for exactly the
-    -- strict (banged) fields; one demand for each value argument, including
+    -- strict (banged) fields; one demand for each value argument, /including/
     -- existential CoVars.  See GHC.Types.Id.Make.mkDataConWorkId.
-    -- NB: we do /not/ mark an unlifted field as evaluated: that gains nothing,
-    -- and an OtherCon[] unfolding makes `interestingArg` say NonTrivArg,
-    -- which changes inlining decisions (we saw this in compiler/perf/T19695).
+    --
+    -- An /unlifted/ field has a lazy demand, and hence won't be marked as
+    -- evaluated: doing so gains nothing.  This doesn't matter much, if at all;
+    -- in the past OtherCon[] have affected inlining decision, but not now
+    -- since `interestingArg` says `TrivArg` for OtherCon[].
+    -- (compiler/perf/T19695 is an example of this delicacy)
+    --
+    -- We could use `dataConRepArgCbvInfos`, but that has ArgCbv for unlifted
     DmdSig (DmdType _ wkr_dmds) = idDmdSig (dataConWorkId con)
+    occ_stable = fieldOccInfoStable case_bndr bndr_swap
 
-    go [] [] = []
-    go (v:vs') dmds | isTyVar v = v : go vs' dmds
-    go (v:vs') (dmd:dmds) = adjustFieldOccInfo case_bndr bndr_swap (set_evald dmd v) : go vs' dmds
-    go _ _ = pprPanic "Simplify.adjustFieldsIdInfo"
-              (ppr con $$
-               ppr vs  $$
-               ppr_with_length wkr_dmds $$
-               ppr_with_length (dataConRepArgTys con))
-      where
-        ppr_with_length list
-          = ppr list <+> parens (text "length =" <+> ppr (length list))
+    go :: [Var] -> [Demand] -> [Var]
+    -- This loop works strictly because the result is always consumed strictly
+    go (v:vs') dmds
+      | isTyVar v       = let !vs'' = go vs' dmds in v : vs''
+      | (d:ds') <- dmds = let !v'   = adjust d v
+                              !vs'' = go vs' ds'
+                          in v' : vs''
+    go []  [] = []
+    go vs' ds = pprPanic "Simplify.adjustFieldsIdInfo" (ppr con $$ ppr vs $$ ppr vs' $$ ppr ds)
 
-    set_evald dmd v | isStrDataConDmd dmd = setCaseBndrEvald MarkedStrict v
-                    | otherwise           = v
+    -- Set evaluated-ness (if dmd is strict) and zap occ-info
+    -- (if not occ_stable), with at most one IdInfo update
+    adjust :: Demand -> Id -> Id
+    adjust dmd v
+      = case isStrDataConDmd dmd of
+          True  | occ_stable -> if isDeadBinder v then nop v else set_evald v
+                | otherwise  -> set_evald_zap_occ v
+          False | occ_stable -> nop v
+                | otherwise  -> zap_occ v
 
-adjustFieldOccInfo :: OutId -> BinderSwapDecision -> CoreBndr -> CoreBndr
--- Kill occ info if we do binder swap and the case binder is alive;
--- see Note [DataAlt occ info]
-adjustFieldOccInfo case_bndr bndr_swap field_bndr
-  | isTyVar field_bndr
-  = field_bndr
+    -- The four different possibilities; each modifies the IdInfo once
+    nop               v = v
+    set_evald         v = v `setIdUnfolding` evaldUnfolding
+    zap_occ           v = zapIdOccInfo v
+    set_evald_zap_occ v = modifyIdInfo (\info -> info `setUnfoldingInfo` evaldUnfolding
+                                                      `setOccInfo`       noOccInfo) v
 
-  | not (isDeadBinder case_bndr)  -- (1) in the Note: If the case binder is alive,
-  = zapIdOccInfo field_bndr       -- the field binders might come back alive
-
-  | DoBinderSwap{} <- bndr_swap   -- (2) in the Note: If binder swap might take place,
-  = zapIdOccInfo field_bndr       -- the case binder might come back alive
-
-  | otherwise
-  = field_bndr                    -- otherwise the field binders stay dead
+fieldOccInfoStable :: OutId -> BinderSwapDecision -> Bool
+-- True <=> the occ-info on the field binders of a DataAlt remains valid;
+-- in particular a dead field binder will stay dead.
+-- False <=> we must zap the field binders' occ-info.
+-- See Note [DataAlt occ info]
+fieldOccInfoStable case_bndr bndr_swap
+  | not (isDeadBinder case_bndr) = False  -- (1) in the Note: If the case binder is alive,
+                                          -- the field binders might come back alive
+  | DoBinderSwap{} <- bndr_swap  = False  -- (2) in the Note: If binder swap might take place,
+                                          -- the case binder might come back alive
+  | otherwise                    = True   -- Otherwise the field binders stay dead
 
 addDefaultUnfoldings :: SimplEnv -> OutId -> BinderSwapDecision -> [AltCon] -> SimplEnv
 addDefaultUnfoldings env case_bndr bndr_swap imposs_deflt_cons
