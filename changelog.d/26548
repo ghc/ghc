@@ -1,0 +1,18 @@
+section: compiler
+synopsis: Don't re-evaluate the strict fields of a constructor after a pattern match
+description:
+  Since GHC 9.14, the Simplifier failed to record that a variable bound by
+  matching on a strict constructor field is already evaluated, if the
+  constructor has strict fields but no wrapper; for example
+  ``data T = MkT !(N Int)`` where ``N`` is a newtype.  So GHC generated code
+  to evaluate such fields again, and ``case x of MkT a b -> MkT a b`` was
+  no longer simplified to ``x``.  This is fixed.
+
+  As a result many more variables are known to be evaluated, so the inlining
+  heuristics have been adjusted: knowing only that an argument is evaluated,
+  but not which constructor it is, no longer earns an argument discount when
+  GHC decides whether to inline a function.  This avoids fruitless inlining,
+  but some functions that were previously inlined at such call sites no
+  longer are; use an ``INLINE`` pragma if that matters.
+mrs: !17051
+issues: #26548

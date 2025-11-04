@@ -1614,8 +1614,9 @@ in GHC.Core.Utils), by:
 * Worker/wrapper: `move_transit_vars` avoids an unboxed 1-tuple for a single
   evaluated transit variable (test T18109); and the CPR result binders of the
   wrapper remain evaluated (tests T13077a, #13027).  The latter matters because
-  unboxed-tuple alternatives take a fast path in the Simplifier's
-  `adjustFieldsIdInfo`, and so get evaluated-ness only from the binder.
+  the fields of an unboxed tuple are all lazy, so the Simplifier's
+  `adjustFieldsIdInfo` does not mark their binders as evaluated (except for
+  `seq#`); they get evaluated-ness only from the binder.
 
 * SimpleOpt: eliminating a case on an evaluated variable, and `mkFieldSeqFloats`.
 
