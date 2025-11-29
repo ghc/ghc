@@ -12,7 +12,7 @@ data BA = BA ByteArray#
 
 -- TODO: This shouldn't be hardcoded but MBLOCK_SIZE isn't exported by
 -- any RTS header I could find.
-mblockSize = 2 ^ 20
+mblockSize = 2 ^ 21
 
 main = do
  -- Increasing this number increases the amount of fragmentation (but not

@@ -404,7 +404,9 @@ allocMBlockAlignedGroupOnNode(uint32_t node, W_ n)
 
     // Free unaligned blocks, as we can't use these.
     ASSERT(bd->blocks == BLOCKS_PER_MBLOCK);
-    bd = split_block_high(bd, bd->blocks - bd->blocks % n);
+    if (bd->blocks % n != 0) {
+      bd = split_block_high(bd, bd->blocks - bd->blocks % n);
+    }
     ASSERT(bd->blocks % n == 0);
 
     bdescr *last = NULL;

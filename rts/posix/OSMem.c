@@ -41,6 +41,9 @@
 #include <sys/resource.h>
 #include <pthread.h>
 #endif
+#if defined(HAVE_LINUX_MMAN_H)
+#include <linux/mman.h>
+#endif
 
 #include <errno.h>
 
@@ -71,6 +74,11 @@
 #   error USE_LARGE_ADDRESS_SPACE needs MAP_NORESERVE or MAP_GUARD
 #  endif
 # endif
+#endif
+
+#if defined(HAVE_HUGEPAGE_SUPPORT)
+static int huge_tried = 0;
+static int huge_failed = 0;
 #endif
 
 static void *next_request = 0;
@@ -233,12 +241,28 @@ my_mmap (void *addr, W_ size, int operation)
         errorBelch("my_mmap(,,MEM_RESERVE) not supported on this platform");
 # endif
     } else if (operation == MEM_COMMIT) {
-        flags = MAP_FIXED | MAP_ANON | MAP_PRIVATE;
+        flags = MAP_FIXED | MAP_ANONYMOUS | MAP_PRIVATE;
+#if defined(HAVE_HUGEPAGE_SUPPORT)
+        if ( RtsFlags.GcFlags.hugepages &&
+            (size & (HUGEPAGE_SIZE - 1)) == 0) {
+          huge_tried += 1;
+          flags |= MAP_HUGETLB | MAP_HUGE_2MB;
+        }
+#endif /* defined(HAVE_HUGEPAGE_SUPPORT) */
     } else {
         flags = MAP_ANON | MAP_PRIVATE;
     }
 
     ret = mmap(addr, size, prot, flags, -1, 0);
+#if defined(HAVE_HUGEPAGE_SUPPORT)
+    // If the mmap failed, and we tried with HAVE_HUGEPAGE_SUPPORT
+    // then retry without.
+    if (ret == MAP_FAILED && flags & (MAP_HUGETLB | MAP_HUGE_2MB)){
+      huge_failed += 1;
+      flags &= ~(MAP_HUGETLB | MAP_HUGE_2MB);
+      ret = mmap(addr, size, prot, flags, -1, 0);
+    }
+#endif
 # if defined(linux_HOST_OS)
     if (ret == MAP_FAILED && errno == EPERM) {
         // Linux may return EPERM if it tried to give us
