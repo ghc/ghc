@@ -37,6 +37,11 @@ static alloc_rec* allocs = NULL;
 /* free_blocks are kept in ascending order, and adjacent blocks are merged */
 static block_rec* free_blocks = NULL;
 
+#if defined(HAVE_HUGEPAGE_SUPPORT)
+static int huge_tried = 0;
+static int huge_failed = 0;
+#endif
+
 void
 osMemInit(void)
 {
@@ -48,13 +53,31 @@ static
 alloc_rec*
 allocNew(uint32_t n) {
     alloc_rec* rec;
+    int flags = MEM_RESERVE | MEM_TOP_DOWN;
     rec = (alloc_rec*)stgMallocBytes(sizeof(alloc_rec),"getMBlocks: allocNew");
     rec->size = ((W_)n+1)*MBLOCK_SIZE;
+#if defined(HAVE_HUGEPAGE_SUPPORT)
+    if ( RtsFlags.GcFlags.hugepages && (rec->size & (HUGEPAGE_SIZE - 1)) == 0) {
+      huge_tried += 1;
+      flags |= MEM_LARGE_PAGES;
+    }
+#endif /* defined(HAVE_HUGEPAGE_SUPPORT) */
     // N.B. We use MEM_TOP_DOWN here to ensure that we leave the bottom of the
     // address space available for the linker and libraries, which in general
     // want to live in low memory. See #18991.
     rec->base =
-        VirtualAlloc(NULL, rec->size, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE);
+        VirtualAlloc(NULL, rec->size, flags, PAGE_READWRITE);
+
+#if defined(HAVE_HUGEPAGE_SUPPORT)
+    // If we failed with large pages then try again without
+    if (rec->base == 0 && flags & MEM_LARGE_PAGES) {
+      huge_failed += 1;
+      flags &= ~MEM_LARGE_PAGES;
+      rec->base =
+        VirtualAlloc(NULL, rec->size, flags, PAGE_READWRITE);
+    }
+#endif /* defined(HAVE_HUGEPAGE_SUPPORT) */
+
     if(rec->base==0) {
         stgFree((void*)rec);
         rec=0;

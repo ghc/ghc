@@ -8,6 +8,11 @@
 
 #pragma once
 
+#if defined(HAVE_LINUX_MMAN_H) || defined(_WIN32)
+#define HUGEPAGE_SIZE MBLOCK_SIZE
+#define HAVE_HUGEPAGE_SUPPORT
+#endif
+
 void osMemInit(void);
 void *osGetMBlocks(uint32_t n);
 void osFreeMBlocks(void *addr, uint32_t n);

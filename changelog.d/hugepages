@@ -1,0 +1,13 @@
+section: rts
+synopsis: Increase megablock size to 2MB to enable hugepages
+description:
+  We increase the megablock size to 2MB from 1MB. The RTS always allocates/deallocates memory in multiples of megablocks.
+  This means that GHC now requires every application to use at least 2MB of memory, and it can only return memory to the OS
+  in increments of 2MB. This shouldn't make much difference on modern computers with gigabytes of memory.
+  This enables support for hugepages, which is a OS feature that enables better performance for applications that use much memory.
+  Hugepages need to be configured on your OS and also you must pass the `-xH` RTS option to enable them.
+  Then the RTS will ask for hugepages when getting memory from the OS, but fall back to normal if they aren't available.
+  For applications with very large heaps (100GB+), this has been shown to improve performance by about 10%.
+  This feature is only available for x86_64 Linux at present.
+mrs: !4523
+issues: #24760

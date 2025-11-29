@@ -172,7 +172,7 @@
 #if defined(wasm32_HOST_ARCH)
 #define MBLOCK_SHIFT   16
 #else
-#define MBLOCK_SHIFT   20
+#define MBLOCK_SHIFT   21
 #endif
 
 /* -----------------------------------------------------------------------------

@@ -51,7 +51,7 @@ checkStats lower_bound upper_bound n = do
                                   -- size of each object
                              * 8            -- word size
   let bytes_used = gcdetails_mem_in_use_bytes (gc stats)
-      mblocks = bytes_used  `div` (2 ^ 20)
+      mblocks = bytes_used  `div` (2 ^ 21) -- mblock size
   when (truncate (expected_live_memory * upper_bound) < bytes_used) $
     error ("Upper Memory bound failed: " ++ show (truncate expected_live_memory, upper_bound, bytes_used))
   when (truncate (expected_live_memory * lower_bound) >= bytes_used) $
@@ -68,5 +68,3 @@ newPinnedByteArray :: Int -> IO BA
 newPinnedByteArray (I# sz#) = IO $ \s -> case newPinnedByteArray# sz# s of
     (# s', k #) -> case unsafeFreezeByteArray# k s' of
                     (# s'', ba# #) -> (# s'', BA ba# #)
-
-
