@@ -1,0 +1,11 @@
+section: base
+synopsis: ``base`` no longer depends on ``ghc-prim``
+issues: #26364
+mrs: !15112
+
+description: {
+  ``base`` now imports the ``GHC.Internal.*`` modules of ``ghc-internal``
+  directly, instead of their re-exports in ``ghc-prim``, so ``ghc-prim`` is no
+  longer in the ``build-depends`` of ``base``. The interface of ``base`` does
+  not change, and ``ghc-prim`` is still shipped with GHC.
+}

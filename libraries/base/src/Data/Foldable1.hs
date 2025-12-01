@@ -35,7 +35,7 @@ import Data.List.NonEmpty (NonEmpty (..))
 import Data.Semigroup
        (Dual (..), First (..), Last (..), Max (..), Min (..), Product (..),
        Semigroup (..), Sum (..))
-import GHC.Tuple (Solo (..))
+import GHC.Internal.Tuple (Solo (..))
 import qualified Data.List.NonEmpty as NE
 
 import Data.Complex (Complex (..))
