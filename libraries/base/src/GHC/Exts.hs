@@ -24,12 +24,12 @@ module GHC.Exts
      Ptr(..),
      FunPtr(..),
      -- **  Other primitive types
-     module GHC.Types,
+     module GHC.Internal.Types,
      -- **  Legacy interface for arrays of arrays
      module GHC.Internal.ArrayArray,
      -- *  Primitive operations
-     module GHC.Prim,
-     module GHC.Prim.Ext,
+     module GHC.Internal.Prim,
+     module GHC.Internal.Prim.Ext,
      -- **  Running 'RealWorld' state thread
      runRW#,
      -- **  Bit shift operations
@@ -116,7 +116,7 @@ module GHC.Exts
 
 import GHC.Internal.Exts
 import GHC.Internal.ArrayArray
-import GHC.Prim hiding
+import GHC.Internal.Prim hiding
   ( coerce
   -- Hide dataToTag# ops because they are expected to break for
   -- GHC-internal reasons in the near future, and shouldn't
@@ -378,16 +378,16 @@ import GHC.Prim hiding
 #endif
   )
 
-import GHC.Prim.Ext
+import GHC.Internal.Prim.Ext
 
-import qualified GHC.Types as CS (
+import qualified GHC.Internal.Types as CS (
   unpackCString#,
   unpackAppendCString#,
   unpackFoldrCString#,
   unpackCStringUtf8#,
   unpackNBytes#,
   cstringLength# )
-import GHC.Types hiding (
+import GHC.Internal.Types hiding (
   unpackCString#,
   unpackAppendCString#,
   unpackFoldrCString#,
