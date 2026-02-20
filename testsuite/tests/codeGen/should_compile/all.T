@@ -45,6 +45,24 @@ test('T14999',
         have_readelf(), skip)],
      makefile_test, [])
 
+# Verify that -g produces a .debug_str section with deduplicated strings
+# referenced via DW_FORM_strp instead of inline DW_FORM_string (#17609),
+# and that labels, which are unique, stay inline.
+# Only x86_64: the NCG emits no .debug_info on AArch64 (see ncgDwarfEnabled
+# in GHC.Driver.Config.CmmToAsm), and other NCG targets are untested.
+test('DwarfStrSection',
+     [when(unregisterised(), skip),
+      unless(opsys('linux') and arch('x86_64') and have_readelf(), skip)],
+     makefile_test, [])
+
+# Verify that with -g3 -fobject-determinism the object does not depend on
+# what else the session compiled first: the order of .debug_str must not
+# follow FastString uniques (#17609).
+test('DwarfStrDeterminism',
+     [when(unregisterised(), skip),
+      unless(opsys('linux') and arch('x86_64'), skip)],
+     makefile_test, [])
+
 # Verify that we optimize away redundant jumps for unordered comparisons.
 test('T15196',
   [ unless(arch('x86_64'), skip),

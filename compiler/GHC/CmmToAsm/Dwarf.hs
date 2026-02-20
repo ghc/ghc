@@ -15,6 +15,7 @@ import GHC.Utils.Outputable
 import GHC.Platform
 import GHC.Types.Unique
 import GHC.Types.Unique.DSM
+import GHC.Types.SrcLoc
 
 import GHC.CmmToAsm.Dwarf.Constants
 import GHC.CmmToAsm.Dwarf.Types
@@ -45,9 +46,9 @@ dwarfGen compPath config modLoc us blocks =
       highLabel = mkAsmTempProcEndLabel $ dblCLabel $ last procs
       dwarfUnit = DwarfCompileUnit
         { dwChildren = map (procToDwarf config) (map stripBlocks procs)
-        , dwName = fromMaybe "" (ml_hs_file modLoc)
-        , dwCompDir = addTrailingPathSeparator compPath
-        , dwProducer = cProjectName ++ " " ++ cProjectVersion
+        , dwName = dwarfStringFromString (fromMaybe "" (ml_hs_file modLoc))
+        , dwCompDir = dwarfStringFromString (addTrailingPathSeparator compPath)
+        , dwProducer = dwarfStringFromString (cProjectName ++ " " ++ cProjectVersion)
         , dwLowLabel = lowLabel
         , dwHighLabel = highLabel
         }
@@ -68,7 +69,7 @@ dwarfGen compPath config modLoc us blocks =
       infoSct = vcat [ line (dwarfInfoLabel <> colon)
                      , dwarfInfoSection platform
                      , compileUnitHeader platform unitU
-                     , pprDwarfInfo platform haveSrc dwarfUnit
+                     , pprDwarfInfo platform haveSrc strTable dwarfUnit
                      , compileUnitFooter platform unitU
                      ]
 
@@ -88,7 +89,12 @@ dwarfGen compPath config modLoc us blocks =
                | otherwise               = [DwarfARange lowLabel highLabel]
       aranges = dwarfARangesSection platform $$ pprDwarfARanges platform aranges' unitU
 
-  in (infoSct $$ abbrevSct $$ lineSct $$ frameSct $$ aranges, us'')
+  -- .debug_str section: Deduplicated string table referenced by .debug_info.
+  -- See Note [DWARF string deduplication] in "GHC.CmmToAsm.Dwarf.Types".
+      strTable = mkDwarfStringTable (dwarfInfoStrings dwarfUnit)
+      strSct = dwarfStringsSection platform strTable
+
+  in (infoSct $$ abbrevSct $$ lineSct $$ frameSct $$ aranges $$ strSct, us'')
 {-# SPECIALIZE dwarfGen :: String -> NCGConfig -> ModLocation -> DUniqSupply -> [DebugBlock] -> (SDoc, DUniqSupply) #-}
 {-# SPECIALIZE dwarfGen :: String -> NCGConfig -> ModLocation -> DUniqSupply -> [DebugBlock] -> (HDoc, DUniqSupply) #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 
@@ -175,10 +181,11 @@ parent, B.
 procToDwarf :: NCGConfig -> DebugBlock -> DwarfInfo
 procToDwarf config prc
   = DwarfSubprogram { dwChildren = map (blockToDwarf config) (dblBlocks prc)
-                    , dwName     = case dblSourceTick prc of
+                    , dwProcName = case dblSourceTick prc of
                          Just s@SourceNote{} -> case sourceName s of
-                            LexicalFastString s -> unpackFS s
-                         _otherwise -> show (dblLabel prc)
+                            LexicalFastString s ->
+                              DwarfProcSourceName (dwarfStringFromFastString s)
+                         _otherwise -> DwarfProcLabelName (show (dblLabel prc))
                     , dwLabel    = dblCLabel prc
                     , dwParent   = fmap mkAsmTempDieLabel
                                    $ mfilter goodParent
@@ -210,7 +217,13 @@ blockToDwarf config blk
       | otherwise                 = Nothing   -- block was optimized out
 
 tickToDwarf :: CmmTickish -> [DwarfInfo]
-tickToDwarf  (SourceNote ss _) = [DwarfSrcNote ss]
+tickToDwarf (SourceNote ss _) =
+  [DwarfSrcNote { dwSpanFile      = dwarfStringFromFastString (srcSpanFile ss)
+                , dwSpanStartLine = srcSpanStartLine ss
+                , dwSpanStartCol  = srcSpanStartCol ss
+                , dwSpanEndLine   = srcSpanEndLine ss
+                , dwSpanEndCol    = srcSpanEndCol ss
+                }]
 tickToDwarf _ = []
 
 -- | Generates the data for the debug frame section, which encodes the

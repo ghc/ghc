@@ -1,0 +1,14 @@
+section: codegen
+synopsis: DWARF debug information emitted with :ghc-flag:`-g` is now smaller:
+  strings that repeat, such as source file names, are stored once in a
+  ``.debug_str`` section and referenced with ``DW_FORM_strp`` instead of
+  being repeated inline.
+issues: #17609
+mrs: !16947
+description: {
+  The saving is largest with ``-g3``, which names a source file in every
+  source-note DIE: the DWARF of a linked program typically shrinks by more
+  than a third. Labels, which are unique within a module, are still written
+  inline. The DWARF version is unchanged and no new debugger support is
+  required.
+}

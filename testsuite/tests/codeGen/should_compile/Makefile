@@ -83,3 +83,40 @@ T25166:
 
 T25650:
 	'$(TEST_HC)' $(TEST_HC_OPTS) -O2 -dno-typeable-binds -ddump-cmm T25650.hs | awk '/baz_foo_closure|baz_bar_closure/{flag=1}/}]/{flag=0}flag'
+
+# Some assemblers compress debug sections by default when that makes them
+# smaller (GNU as 2.34 on Alpine 3.12, for example). readelf then shows the
+# flags of a compressed .debug_str as MSC, and -p needs -z to print its
+# strings rather than the compressed bytes.
+DwarfStrSection:
+	@'$(TEST_HC)' $(TEST_HC_OPTS) -g -fforce-recomp -c DwarfStrSection.hs -o DwarfStrSection.o
+	@LANG=C readelf -S DwarfStrSection.o | grep -q '\.debug_str' && echo '.debug_str section found'
+	@LANG=C readelf -S -W DwarfStrSection.o | grep -Eq '\.debug_str +PROGBITS .* MSC? ' && echo '.debug_str is mergeable'
+	@LANG=C readelf -z -p .debug_str DwarfStrSection.o | grep -q 'DwarfStrSection\.hs' && echo 'source filename in .debug_str'
+	@LANG=C readelf -z -p .debug_str DwarfStrSection.o | grep -q 'Glasgow Haskell' && echo 'producer string in .debug_str'
+	@LANG=C readelf --debug-dump=info DwarfStrSection.o | grep -q 'indirect string' && echo 'strings referenced via DW_FORM_strp'
+	@LANG=C readelf --debug-dump=info DwarfStrSection.o | grep -q 'DW_TAG_lexical_block' && echo 'blocks present'
+	@LANG=C readelf --debug-dump=info DwarfStrSection.o | grep 'DW_AT_linkage_name' > DwarfStrSection.linkage
+	@test -s DwarfStrSection.linkage && ! grep -q 'indirect string' DwarfStrSection.linkage && echo 'linkage names inline'
+	@LANG=C readelf -z -p .debug_str DwarfStrSection.o | sed -n 's/^ *\[ *[0-9a-f]*\]  //p' | grep -Eq '_blk_|_info$$|^L[0-9]+$$' || echo 'no labels in .debug_str'
+
+# DwarfStrDeterminismB.o must be the same whether B is compiled on its own or
+# after A in one --make session: the order of .debug_str must not depend on
+# the order in which the session interned the strings. So must the assembly,
+# which also catches a unique in the name of a local label: on x86-64 the
+# assembler drops those labels, but on RISC-V and LoongArch they reach the
+# object's symbol table.
+# See Note [DWARF string deduplication] in GHC.CmmToAsm.Dwarf.Types.
+# Both modules are named on the --make command line so that A's source path,
+# which B's source notes record, is the same in both modes.
+# -keep-s-file writes DwarfStrDeterminismB.s beside the source, not in -odir.
+DWARF_STR_DETERMINISM_OPTS = -O -g3 -fobject-determinism -fforce-recomp -v0 -keep-s-file
+DwarfStrDeterminism:
+	@rm -rf oneshot make DwarfStrDeterminism*.s
+	@'$(TEST_HC)' $(TEST_HC_OPTS) $(DWARF_STR_DETERMINISM_OPTS) -c DwarfStrDeterminismA.hs -odir oneshot -hidir oneshot
+	@'$(TEST_HC)' $(TEST_HC_OPTS) $(DWARF_STR_DETERMINISM_OPTS) -c DwarfStrDeterminismB.hs -odir oneshot -hidir oneshot -ioneshot
+	@mv DwarfStrDeterminismB.s oneshot/
+	@'$(TEST_HC)' $(TEST_HC_OPTS) $(DWARF_STR_DETERMINISM_OPTS) --make -no-link DwarfStrDeterminismA.hs DwarfStrDeterminismB.hs -odir make -hidir make
+	@mv DwarfStrDeterminismB.s make/
+	@cmp oneshot/DwarfStrDeterminismB.o make/DwarfStrDeterminismB.o && echo 'DwarfStrDeterminismB.o identical'
+	@diff oneshot/DwarfStrDeterminismB.s make/DwarfStrDeterminismB.s && echo 'DwarfStrDeterminismB.s identical'

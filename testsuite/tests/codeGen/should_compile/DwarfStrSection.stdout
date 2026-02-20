@@ -1,0 +1,8 @@
+.debug_str section found
+.debug_str is mergeable
+source filename in .debug_str
+producer string in .debug_str
+strings referenced via DW_FORM_strp
+blocks present
+linkage names inline
+no labels in .debug_str

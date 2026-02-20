@@ -3,8 +3,17 @@
 module GHC.CmmToAsm.Dwarf.Types
   ( -- * Dwarf information
     DwarfInfo(..)
+  , DwarfProcName(..)
   , pprDwarfInfo
   , pprAbbrevDecls
+    -- * Dwarf string deduplication
+  , DwarfString
+  , dwarfStringFromString
+  , dwarfStringFromFastString
+  , dwarfInfoStrings
+  , DwarfStringTable
+  , mkDwarfStringTable
+  , dwarfStringsSection
     -- * Dwarf address range table
   , DwarfARange(..)
   , pprDwarfARanges
@@ -31,11 +40,11 @@ import GHC.Cmm.CLabel
 import GHC.Cmm.Expr
 import GHC.Utils.Encoding
 import GHC.Data.FastString
+import GHC.Data.Maybe (expectJust)
 import GHC.Utils.Outputable
 import GHC.Platform
 import GHC.Types.Unique
 import GHC.Platform.Reg
-import GHC.Types.SrcLoc
 import GHC.Utils.Misc
 
 import GHC.CmmToAsm.Dwarf.Constants
@@ -46,20 +55,208 @@ import Control.Monad (zipWithM, join)
 import qualified Data.Map as Map
 import Data.Word
 import Data.Char
+import GHC.Types.Unique.DFM
+import GHC.Types.Unique.FM (UniqFM, listToUFM, lookupUFM)
 
 import GHC.Platform.Regs
+
+-- * DwarfString: deduplicated strings for @.debug_str@
+
+{- Note [DWARF string deduplication]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Much of what we emit in .debug_info is strings: the compile unit's name,
+producer and compilation directory, the name and linkage name of every
+subprogram, the name of every block, and the source file of every source note
+(DW_AT_ghc_span_file). A string attribute can take one of two forms:
+
+  * DW_FORM_string: the null-terminated string itself, inside the DIE.
+
+  * DW_FORM_strp: a 4-byte offset (in the 32-bit DWARF format we emit) into
+    a per-module .debug_str section that holds each distinct string once.
+    DW_FORM_strp has existed since DWARF 2.
+
+DW_FORM_strp only saves space for strings that are repeated. A module's
+source path appears once per source note, which can mean thousands of copies
+in a large module (#17609), but each label appears only once. Every
+DW_FORM_strp reference also costs a relocation in the object file (24 bytes
+of .rela.debug_info on x86-64 ELF), which the linker resolves and drops. So
+we choose the form per attribute:
+
+  * DW_FORM_strp for the attributes whose strings repeat: the source name of
+    a subprogram (`go`, `$wgo` and `showsPrec` each name many subprograms),
+    DW_AT_ghc_span_file (the source notes of a module refer to a handful of
+    files: its own and those of code inlined into it), and the three strings
+    of the compile unit (its name is also the file of the module's own
+    source notes, and the linker merges the producer and compilation
+    directory across modules, see below).
+
+  * DW_FORM_string for the attributes whose strings are labels, which are
+    unique within a module: the linkage name of a subprogram, the name of a
+    block, and the name of a subprogram that has no source note, which is
+    named after its block label instead ('DwarfProcLabelName'). The form of
+    an attribute is fixed by the abbreviation, so subprograms named this way
+    have their own pair of abbreviations.
+
+Labels are nearly all of the strings at -g2, which emits no source notes.
+Putting them in .debug_str would make every object larger, and the
+'FastString's we would need for them (see below) would stay in the global
+table for the rest of the session. The one gain would be at link time:
+modules compiled in separate processes reuse the same block uniques, and so
+the same block labels, and the linker would merge those copies (see below).
+For a -g3 build of the ghc library that saves about 2% of the linked DWARF,
+which does not justify the costs above.
+
+How the DW_FORM_strp strings are emitted:
+
+  * Every such field of 'DwarfInfo' is a 'DwarfString', a newtype over
+    'FastString'. Two 'DwarfString's are the same string exactly when their
+    'FastString's share a 'Unique', so deduplication costs nothing beyond
+    building the 'FastString'. Source names and file names are 'FastString's
+    already, and of a compile unit's strings only its name differs between
+    modules, so this adds almost nothing to the table.
+
+  * 'dwarfInfoStrings' collects every 'DwarfString' in the DIE tree, and
+    'mkDwarfStringTable' numbers the distinct ones, from 0, in the order in
+    which they first occur. 'dwarfStringsSection' emits each once, as a local
+    label `.Ldwstr_<n>` followed by the null-terminated bytes. 'dwarfGen'
+    emits this section after the others.
+
+  * A reference ('pprDwarfString') is a 'sectionOffset' from that label to
+    the start of .debug_str (`.Lsection_str`). We never compute offsets
+    ourselves: this is a `.long .Ldwstr_<n>`, which the assembler turns into
+    a relocation. (The NCG only emits DWARF for ELF.)
+
+Ordering and determinism: the order of the strings decides the offset of each,
+and so the contents of .debug_str and the relocations against it, so it must
+be the same every time the module is compiled (Note [Object determinism] in
+GHC.StgToCmm). It must not follow the 'FastString' uniques: they come from a
+single counter for the whole process, so their order depends on what else the
+session has compiled, and on how its threads interleaved. Hence the
+'UniqDFM', which keeps the order of first occurrence.
+
+For the same reason the labels are named after the index of the string, not
+its unique, although they are local to the assembly file. On x86-64 the
+assembler turns a relocation against a local label into one against the
+section, plus an offset, and drops the label. The RISC-V assemblers of GNU
+binutils and LLVM, and the LoongArch one of GNU binutils, keep the relocation
+against the label itself, so the label is written to the object's symbol
+table (as are GCC's `.LASF<n>` labels for its .debug_str). The test
+DwarfStrDeterminism compares the assembly as well as the object, so that it
+catches a unique in a label name on x86-64 too.
+
+On ELF, .debug_str is declared as mergeable strings (`"MS",@progbits,1`,
+i.e. SHF_MERGE|SHF_STRINGS with 1-byte entries), as GCC and Clang declare it.
+This is required: Clang's integrated assembler rejects a .debug_str section
+declared with any other flags. It also lets the linker deduplicate strings
+across modules, rewriting each relocation to point at the single merged copy.
+Merging splits the section at NUL bytes, so it relies on no string containing
+one, which holds for the names and paths we emit.
+-}
+
+-- | A string that will be emitted in the @.debug_str@ section and referenced
+-- via @DW_FORM_strp@ offsets from @.debug_info@. The underlying 'FastString'
+-- provides identity-based deduplication through its 'Unique'.
+-- See Note [DWARF string deduplication].
+newtype DwarfString = DwarfString FastString
+
+instance Uniquable DwarfString where
+  getUnique (DwarfString fs) = getUnique fs
+
+instance Eq DwarfString where
+  a == b = getUnique a == getUnique b
+
+-- | Create a 'DwarfString' from a regular 'String'.
+dwarfStringFromString :: String -> DwarfString
+dwarfStringFromString = DwarfString . mkFastString
+
+-- | Create a 'DwarfString' from a 'FastString'.
+dwarfStringFromFastString :: FastString -> DwarfString
+dwarfStringFromFastString = DwarfString
+
+-- | The distinct 'DwarfString's of a compile unit, numbered from 0 in the
+-- order in which they first occur in its DIE tree.
+-- See Note [DWARF string deduplication].
+data DwarfStringTable = DwarfStringTable
+  { dstIndex   :: !(UniqFM DwarfString Int) -- ^ The number of each string
+  , dstStrings :: [DwarfString]             -- ^ The strings, in that order
+  }
+
+-- | Number the distinct strings of a list in the order of their first
+-- occurrence.
+mkDwarfStringTable :: [DwarfString] -> DwarfStringTable
+mkDwarfStringTable strs =
+  DwarfStringTable { dstIndex = listToUFM (zip distinct [0..])
+                   , dstStrings = distinct }
+  where
+    distinct = eltsUDFM $ listToUDFM [(s, s) | s <- strs]
+
+-- | The assembly label of the string with the given number in the
+-- @.debug_str@ section. The label must not contain the 'Unique' of the
+-- string. See Note [DWARF string deduplication].
+dwarfStringLabel :: IsLine doc => Int -> doc
+dwarfStringLabel n = text ".Ldwstr_" <> int n
+
+-- | Emit a reference to a 'DwarfString' as a 4-byte offset into @.debug_str@.
+-- This is the encoding used with @DW_FORM_strp@ in 32-bit DWARF.
+-- See Note [DWARF string deduplication].
+pprDwarfString :: IsDoc doc => Platform -> DwarfStringTable -> DwarfString -> doc
+pprDwarfString platform tbl s =
+  sectionOffset platform (dwarfStringLabel n) dwarfStrLabel
+  where
+    n = expectJust (lookupUFM (dstIndex tbl) s)
+{-# SPECIALIZE pprDwarfString :: Platform -> DwarfStringTable -> DwarfString -> SDoc #-}
+{-# SPECIALIZE pprDwarfString :: Platform -> DwarfStringTable -> DwarfString -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
+
+-- | Emit the definition of the string with the given number in the
+-- @.debug_str@ section: its label followed by the null-terminated string.
+pprDwarfStringDef :: IsDoc doc => Int -> DwarfString -> doc
+pprDwarfStringDef n (DwarfString fs) =
+  line (dwarfStringLabel n <> colon) $$
+  pprFastString fs
+
+-- | Emit a null-terminated FastString constant for the @.debug_str@ section.
+-- We use 'pprString' which handles UTF-8 encoding and character escaping.
+pprFastString :: IsDoc doc => FastString -> doc
+pprFastString fs = pprString (unpackFS fs)
+
+-- | Collect all 'DwarfString's referenced by a 'DwarfInfo' tree, in the
+-- order in which 'pprDwarfInfo' emits them.
+dwarfInfoStrings :: DwarfInfo -> [DwarfString]
+dwarfInfoStrings = go
+  where
+    go (DwarfCompileUnit { dwChildren = kids, dwName = n
+                         , dwProducer = p, dwCompDir = d }) =
+      n : p : d : concatMap go kids
+    go (DwarfSubprogram { dwChildren = kids, dwProcName = name }) =
+      case name of
+        DwarfProcSourceName n -> n : concatMap go kids
+        DwarfProcLabelName _  -> concatMap go kids
+    go (DwarfBlock { dwChildren = kids }) = concatMap go kids
+    go (DwarfSrcNote { dwSpanFile = f }) = [f]
+
+-- | Generate the @.debug_str@ section, which defines each string of the
+-- table once, in the order in which the strings first occur. The order must
+-- not depend on the 'FastString' uniques, for object determinism.
+-- See Note [DWARF string deduplication].
+dwarfStringsSection :: IsDoc doc => Platform -> DwarfStringTable -> doc
+dwarfStringsSection platform tbl =
+  dwarfStrSection platform $$
+  line (dwarfStrLabel <> colon) $$
+  vcat (zipWith pprDwarfStringDef [0..] (dstStrings tbl))
+{-# SPECIALIZE dwarfStringsSection :: Platform -> DwarfStringTable -> SDoc #-}
+{-# SPECIALIZE dwarfStringsSection :: Platform -> DwarfStringTable -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 
 -- | Individual dwarf records. Each one will be encoded as an entry in
 -- the @.debug_info@ section.
 data DwarfInfo
   = DwarfCompileUnit { dwChildren :: [DwarfInfo]
-                     , dwName :: String
-                     , dwProducer :: String
-                     , dwCompDir :: String
+                     , dwName :: DwarfString
+                     , dwProducer :: DwarfString
+                     , dwCompDir :: DwarfString
                      , dwLowLabel :: CLabel
                      , dwHighLabel :: CLabel }
   | DwarfSubprogram { dwChildren :: [DwarfInfo]
-                    , dwName :: String
+                    , dwProcName :: DwarfProcName
                     , dwLabel :: CLabel
                     , dwParent :: Maybe CLabel
                       -- ^ label of DIE belonging to the parent tick
@@ -68,8 +265,22 @@ data DwarfInfo
                , dwLabel :: CLabel
                , dwMarker :: Maybe CLabel
                }
-  | DwarfSrcNote { dwSrcSpan :: RealSrcSpan
+  | DwarfSrcNote { dwSpanFile :: DwarfString
+                 , dwSpanStartLine :: Int
+                 , dwSpanStartCol :: Int
+                 , dwSpanEndLine :: Int
+                 , dwSpanEndCol :: Int
                  }
+
+-- | The @DW_AT_name@ of a subprogram, which decides its form.
+-- See Note [DWARF string deduplication].
+data DwarfProcName
+  = DwarfProcSourceName DwarfString
+    -- ^ The name from the procedure's source note. Many procedures share a
+    -- name, so it goes in @.debug_str@.
+  | DwarfProcLabelName String
+    -- ^ A procedure without a source note is named after its block label,
+    -- which is unique, so the name is written inline.
 
 -- | Abbreviation codes used for encoding above records in the
 -- @.debug_info@ section.
@@ -81,6 +292,10 @@ data DwarfAbbrev
   | DwAbbrBlockWithoutCode
   | DwAbbrBlock
   | DwAbbrGhcSrcNote
+  | DwAbbrSubprogramLabelName
+    -- ^ As 'DwAbbrSubprogram', for a 'DwarfProcLabelName'
+  | DwAbbrSubprogramLabelNameWithParent
+    -- ^ As 'DwAbbrSubprogramWithParent', for a 'DwarfProcLabelName'
   deriving (Eq, Enum)
 
 -- | Generate assembly for the given abbreviation code
@@ -96,10 +311,11 @@ pprAbbrevDecls platform haveDebugLine =
         let fld (tag, form) = pprLEBWord tag $$ pprLEBWord form
         in pprAbbrev abbr $$ pprLEBWord tag $$ pprByte chld $$
            vcat (map fld flds) $$ pprByte 0 $$ pprByte 0
-      -- These are shared between DwAbbrSubprogram and
-      -- DwAbbrSubprogramWithParent
-      subprogramAttrs =
-           [ (dW_AT_name, dW_FORM_string)
+      -- These are shared between the subprogram abbreviations, which differ
+      -- in the form of the name (see 'DwarfProcName') and in whether there
+      -- is a parent
+      subprogramAttrs nameForm =
+           [ (dW_AT_name, nameForm)
            , (dW_AT_linkage_name, dW_FORM_string)
            , (dW_AT_external, dW_FORM_flag)
            , (dW_AT_low_pc, dW_FORM_addr)
@@ -109,10 +325,10 @@ pprAbbrevDecls platform haveDebugLine =
   in dwarfAbbrevSection platform $$
      line (dwarfAbbrevLabel <> colon) $$
      mkAbbrev DwAbbrCompileUnit dW_TAG_compile_unit dW_CHILDREN_yes
-       ([(dW_AT_name,     dW_FORM_string)
-       , (dW_AT_producer, dW_FORM_string)
+       ([(dW_AT_name,     dW_FORM_strp)
+       , (dW_AT_producer, dW_FORM_strp)
        , (dW_AT_language, dW_FORM_data4)
-       , (dW_AT_comp_dir, dW_FORM_string)
+       , (dW_AT_comp_dir, dW_FORM_strp)
        , (dW_AT_use_UTF8, dW_FORM_flag_present)  -- not represented in body
        , (dW_AT_low_pc,   dW_FORM_addr)
        , (dW_AT_high_pc,  dW_FORM_addr)
@@ -121,9 +337,9 @@ pprAbbrevDecls platform haveDebugLine =
         then [ (dW_AT_stmt_list, dW_FORM_data4) ]
         else [])) $$
      mkAbbrev DwAbbrSubprogram dW_TAG_subprogram dW_CHILDREN_yes
-       subprogramAttrs $$
+       (subprogramAttrs dW_FORM_strp) $$
      mkAbbrev DwAbbrSubprogramWithParent dW_TAG_subprogram dW_CHILDREN_yes
-       (subprogramAttrs ++ [(dW_AT_ghc_tick_parent, dW_FORM_ref_addr)]) $$
+       (subprogramAttrs dW_FORM_strp ++ [(dW_AT_ghc_tick_parent, dW_FORM_ref_addr)]) $$
      mkAbbrev DwAbbrBlockWithoutCode dW_TAG_lexical_block dW_CHILDREN_yes
        [ (dW_AT_name, dW_FORM_string)
        ] $$
@@ -133,19 +349,23 @@ pprAbbrevDecls platform haveDebugLine =
        , (dW_AT_high_pc, dW_FORM_addr)
        ] $$
      mkAbbrev DwAbbrGhcSrcNote dW_TAG_ghc_src_note dW_CHILDREN_no
-       [ (dW_AT_ghc_span_file, dW_FORM_string)
+       [ (dW_AT_ghc_span_file, dW_FORM_strp)
        , (dW_AT_ghc_span_start_line, dW_FORM_data4)
        , (dW_AT_ghc_span_start_col, dW_FORM_data2)
        , (dW_AT_ghc_span_end_line, dW_FORM_data4)
        , (dW_AT_ghc_span_end_col, dW_FORM_data2)
        ] $$
+     mkAbbrev DwAbbrSubprogramLabelName dW_TAG_subprogram dW_CHILDREN_yes
+       (subprogramAttrs dW_FORM_string) $$
+     mkAbbrev DwAbbrSubprogramLabelNameWithParent dW_TAG_subprogram dW_CHILDREN_yes
+       (subprogramAttrs dW_FORM_string ++ [(dW_AT_ghc_tick_parent, dW_FORM_ref_addr)]) $$
      pprByte 0
 {-# SPECIALIZE pprAbbrevDecls :: Platform -> Bool -> SDoc #-}
 {-# SPECIALIZE pprAbbrevDecls :: Platform -> Bool -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 
 -- | Generate assembly for DWARF data
-pprDwarfInfo :: IsDoc doc => Platform -> Bool -> DwarfInfo -> doc
-pprDwarfInfo platform haveSrc d
+pprDwarfInfo :: IsDoc doc => Platform -> Bool -> DwarfStringTable -> DwarfInfo -> doc
+pprDwarfInfo platform haveSrc strs d
   = case d of
       DwarfCompileUnit {dwChildren = kids} -> hasChildren kids
       DwarfSubprogram  {dwChildren = kids} -> hasChildren kids
@@ -153,12 +373,12 @@ pprDwarfInfo platform haveSrc d
       DwarfSrcNote {}                      -> noChildren
   where
     hasChildren kids =
-        pprDwarfInfoOpen platform haveSrc d $$
-        vcat (map (pprDwarfInfo platform haveSrc) kids) $$
+        pprDwarfInfoOpen platform haveSrc strs d $$
+        vcat (map (pprDwarfInfo platform haveSrc strs) kids) $$
         pprDwarfInfoClose
-    noChildren = pprDwarfInfoOpen platform haveSrc d
-{-# SPECIALIZE pprDwarfInfo :: Platform -> Bool -> DwarfInfo -> SDoc #-}
-{-# SPECIALIZE pprDwarfInfo :: Platform -> Bool -> DwarfInfo -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
+    noChildren = pprDwarfInfoOpen platform haveSrc strs d
+{-# SPECIALIZE pprDwarfInfo :: Platform -> Bool -> DwarfStringTable -> DwarfInfo -> SDoc #-}
+{-# SPECIALIZE pprDwarfInfo :: Platform -> Bool -> DwarfStringTable -> DwarfInfo -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 
 -- | Print a CLabel name in a ".stringz \"LABEL\""
 pprLabelString :: IsDoc doc => Platform -> CLabel -> doc
@@ -169,24 +389,25 @@ pprLabelString platform label =
 -- | Prints assembler data corresponding to DWARF info records. Note
 -- that the binary format of this is parameterized in @abbrevDecls@ and
 -- has to be kept in synch.
-pprDwarfInfoOpen :: IsDoc doc => Platform -> Bool -> DwarfInfo -> doc
-pprDwarfInfoOpen platform haveSrc (DwarfCompileUnit _ name producer compDir lowLabel
-                                           highLabel) =
+pprDwarfInfoOpen :: IsDoc doc => Platform -> Bool -> DwarfStringTable -> DwarfInfo
+                 -> doc
+pprDwarfInfoOpen platform haveSrc strs (DwarfCompileUnit _ name producer compDir lowLabel
+                                                highLabel) =
   pprAbbrev DwAbbrCompileUnit
-  $$ pprString name
-  $$ pprString producer
+  $$ pprDwarfString platform strs name
+  $$ pprDwarfString platform strs producer
   $$ pprData4 dW_LANG_Haskell
-  $$ pprString compDir
+  $$ pprDwarfString platform strs compDir
      -- Offset due to Note [Info Offset]
   $$ pprWord platform (pprAsmLabel platform lowLabel <> text "-1")
   $$ pprWord platform (pprAsmLabel platform highLabel)
   $$ if haveSrc
      then sectionOffset platform dwarfLineLabel dwarfLineLabel
      else empty
-pprDwarfInfoOpen platform _ (DwarfSubprogram _ name label parent) =
+pprDwarfInfoOpen platform _ strs (DwarfSubprogram _ name label parent) =
   line (pprAsmLabel platform (mkAsmTempDieLabel label) <> colon)
   $$ pprAbbrev abbrev
-  $$ pprString name
+  $$ nameValue
   $$ pprLabelString platform label
   $$ pprFlag (externallyVisibleCLabel label)
      -- Offset due to Note [Info Offset]
@@ -196,27 +417,34 @@ pprDwarfInfoOpen platform _ (DwarfSubprogram _ name label parent) =
   $$ pprByte dW_OP_call_frame_cfa
   $$ parentValue
   where
-    abbrev = case parent of Nothing -> DwAbbrSubprogram
-                            Just _  -> DwAbbrSubprogramWithParent
+    (abbrev, nameValue) = case name of
+      DwarfProcSourceName s ->
+        ( case parent of Nothing -> DwAbbrSubprogram
+                         Just _  -> DwAbbrSubprogramWithParent
+        , pprDwarfString platform strs s )
+      DwarfProcLabelName s ->
+        ( case parent of Nothing -> DwAbbrSubprogramLabelName
+                         Just _  -> DwAbbrSubprogramLabelNameWithParent
+        , pprString s )
     parentValue = maybe empty pprParentDie parent
     pprParentDie sym = sectionOffset platform (pprAsmLabel platform sym) dwarfInfoLabel
-pprDwarfInfoOpen platform _ (DwarfBlock _ label Nothing) =
+pprDwarfInfoOpen platform _ _ (DwarfBlock _ label Nothing) =
   line (pprAsmLabel platform (mkAsmTempDieLabel label) <> colon)
   $$ pprAbbrev DwAbbrBlockWithoutCode
   $$ pprLabelString platform label
-pprDwarfInfoOpen platform _ (DwarfBlock _ label (Just marker)) =
+pprDwarfInfoOpen platform _ _ (DwarfBlock _ label (Just marker)) =
   line (pprAsmLabel platform (mkAsmTempDieLabel label) <> colon)
   $$ pprAbbrev DwAbbrBlock
   $$ pprLabelString platform label
   $$ pprWord platform (pprAsmLabel platform marker)
   $$ pprWord platform (pprAsmLabel platform $ mkAsmTempEndLabel marker)
-pprDwarfInfoOpen _ _ (DwarfSrcNote ss) =
+pprDwarfInfoOpen platform _ strs (DwarfSrcNote file startLine startCol endLine endCol) =
   pprAbbrev DwAbbrGhcSrcNote
-  $$ pprString' (ftext $ srcSpanFile ss)
-  $$ pprData4 (fromIntegral $ srcSpanStartLine ss)
-  $$ pprHalf (fromIntegral $ srcSpanStartCol ss)
-  $$ pprData4 (fromIntegral $ srcSpanEndLine ss)
-  $$ pprHalf (fromIntegral $ srcSpanEndCol ss)
+  $$ pprDwarfString platform strs file
+  $$ pprData4 (fromIntegral startLine)
+  $$ pprHalf (fromIntegral startCol)
+  $$ pprData4 (fromIntegral endLine)
+  $$ pprHalf (fromIntegral endCol)
 
 -- | Close a DWARF info record with children
 pprDwarfInfoClose :: IsDoc doc => doc

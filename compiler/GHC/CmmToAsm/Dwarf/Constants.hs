@@ -85,12 +85,14 @@ dW_CHILDREN_no, dW_CHILDREN_yes :: Word8
 dW_CHILDREN_no  = 0
 dW_CHILDREN_yes = 1
 
-dW_FORM_addr, dW_FORM_data2, dW_FORM_data4, dW_FORM_string, dW_FORM_flag,
-  dW_FORM_block1, dW_FORM_ref4, dW_FORM_ref_addr, dW_FORM_flag_present :: Word
+dW_FORM_addr, dW_FORM_data2, dW_FORM_data4, dW_FORM_string, dW_FORM_strp,
+  dW_FORM_flag, dW_FORM_block1, dW_FORM_ref4, dW_FORM_ref_addr,
+  dW_FORM_flag_present :: Word
 dW_FORM_addr   = 0x01
 dW_FORM_data2  = 0x05
 dW_FORM_data4  = 0x06
 dW_FORM_string = 0x08
+dW_FORM_strp   = 0x0e
 dW_FORM_flag   = 0x0c
 dW_FORM_block1 = 0x0a
 dW_FORM_ref_addr     = 0x10
@@ -144,13 +146,22 @@ dW_OP_call_frame_cfa = 0x9c
 
 -- * Dwarf section declarations
 dwarfInfoSection, dwarfAbbrevSection, dwarfLineSection,
-  dwarfFrameSection, dwarfGhcSection, dwarfARangesSection :: IsDoc doc => Platform -> doc
+  dwarfFrameSection, dwarfGhcSection, dwarfARangesSection,
+  dwarfStrSection :: IsDoc doc => Platform -> doc
 dwarfInfoSection    platform = dwarfSection platform "info"
 dwarfAbbrevSection  platform = dwarfSection platform "abbrev"
 dwarfLineSection    platform = dwarfSection platform "line"
 dwarfFrameSection   platform = dwarfSection platform "frame"
 dwarfGhcSection     platform = dwarfSection platform "ghc"
 dwarfARangesSection platform = dwarfSection platform "aranges"
+dwarfStrSection     platform
+  -- On ELF, .debug_str holds mergeable strings, as with GCC and Clang.
+  -- See Note [DWARF string deduplication] in "GHC.CmmToAsm.Dwarf.Types".
+  | osElfTarget (platformOS platform)
+  = line $ text "\t.section .debug_str,\"MS\","
+           <> sectionType platform "progbits" <> text ",1"
+  | otherwise
+  = dwarfSection platform "str"
 {-# SPECIALIZE dwarfInfoSection :: Platform -> SDoc #-}
 {-# SPECIALIZE dwarfInfoSection :: Platform -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 {-# SPECIALIZE dwarfAbbrevSection :: Platform -> SDoc #-}
@@ -163,6 +174,8 @@ dwarfARangesSection platform = dwarfSection platform "aranges"
 {-# SPECIALIZE dwarfGhcSection :: Platform -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 {-# SPECIALIZE dwarfARangesSection :: Platform -> SDoc #-}
 {-# SPECIALIZE dwarfARangesSection :: Platform -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
+{-# SPECIALIZE dwarfStrSection :: Platform -> SDoc #-}
+{-# SPECIALIZE dwarfStrSection :: Platform -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 
 dwarfSection :: IsDoc doc => Platform -> String -> doc
 dwarfSection platform name =
@@ -179,11 +192,13 @@ dwarfSection platform name =
 
 
 -- * Dwarf section labels
-dwarfInfoLabel, dwarfAbbrevLabel, dwarfLineLabel, dwarfFrameLabel :: IsLine doc => doc
+dwarfInfoLabel, dwarfAbbrevLabel, dwarfLineLabel, dwarfFrameLabel,
+  dwarfStrLabel :: IsLine doc => doc
 dwarfInfoLabel   = text ".Lsection_info"
 dwarfAbbrevLabel = text ".Lsection_abbrev"
 dwarfLineLabel   = text ".Lsection_line"
 dwarfFrameLabel  = text ".Lsection_frame"
+dwarfStrLabel    = text ".Lsection_str"
 {-# SPECIALIZE dwarfInfoLabel :: SDoc #-}
 {-# SPECIALIZE dwarfInfoLabel :: HLine #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 {-# SPECIALIZE dwarfAbbrevLabel :: SDoc #-}
@@ -192,6 +207,8 @@ dwarfFrameLabel  = text ".Lsection_frame"
 {-# SPECIALIZE dwarfLineLabel :: HLine #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 {-# SPECIALIZE dwarfFrameLabel :: SDoc #-}
 {-# SPECIALIZE dwarfFrameLabel :: HLine #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
+{-# SPECIALIZE dwarfStrLabel :: SDoc #-}
+{-# SPECIALIZE dwarfStrLabel :: HLine #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 
 -- | Mapping of registers to DWARF register numbers
 dwarfRegNo :: Platform -> Reg -> Word8
