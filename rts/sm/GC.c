@@ -321,8 +321,8 @@ GarbageCollect (struct GcConfig config,
   }
 #endif
 
-  ASSERT(sizeof(gen_workspace) == 16 * sizeof(StgWord));
-  // otherwise adjust the padding in gen_workspace.
+  // gen_workspace must be aligned to the cacheline for performance reasons.
+  ASSERT((sizeof(gen_workspace) % GEN_WORKSPACE_ALIGNMENT) == 0);
 
   // this is the main thread
   SET_GCT(gc_threads[cap->no]);
