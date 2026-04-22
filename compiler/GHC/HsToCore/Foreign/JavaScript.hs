@@ -297,11 +297,10 @@ dsJsFExportDynamic id co0 cconv = do
                         , Lit (LitLabel (mkFastStringShortText fe_nm) ForeignLabelIsFunction)
                         , Lit (mkLitString typestring)
                         ]
-          -- name of external entry point providing these services.
-          -- (probably in the RTS.)
+          -- name of external entry point (in the RTS) providing these services.
         adjustor   = CCallSpec
                        (StaticTarget
-                         (StaticTargetGhc NoSourceText (CLabelTargetInUnit rtsUnit))
+                         (StaticTargetGhc NoSourceText (CLabelTargetInUnit rtsUnitId))
                          (packHText "createAdjustor")
                          ForeignFunction)
                        CCallConv
@@ -657,7 +656,7 @@ mkJsCall u tgt args t = mkFCall u ccall args t
   where
     stExt = StaticTargetGhc
         { staticTargetLabel = NoSourceText
-        , staticTargetUnit  = CLabelTargetInUnit ghcInternalUnit
+        , staticTargetUnit  = CLabelTargetInUnit ghcInternalUnitId
         }
     ccall = CCall $ CCallSpec
               (StaticTarget stExt tgt ForeignFunction)
