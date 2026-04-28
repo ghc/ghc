@@ -44,6 +44,7 @@ import Settings.Builders.SplitSections
 import Settings.Builders.RunTest
 import Settings.Builders.Xelatex
 import Settings.Packages
+import Settings.Program
 import Settings.Warnings
 import qualified Hadrian.Builder.Git
 import Settings.Builders.Win32Tarballs
@@ -216,12 +217,21 @@ testsuitePackages = return ([ timeout | windowsHost ] ++ [ checkPpr, checkExact,
 defaultLibraryWays :: Ways
 defaultLibraryWays = do
     stage <- getStage
-    Set.fromList <$>
-      mconcat
-      [ pure [vanilla]
-      , notStage0 ? pure [profiling]
-      , notStage0 ? targetSupportsSharedLibs stage ? pure [dynamic, profilingDynamic]
-      ]
+    pkg <- getPackage
+    if isLibrary pkg
+
+      -- modules for libraries get built several ways
+      then Set.fromList <$>
+             mconcat
+             [ pure [vanilla]
+             , notStage0 ? pure [profiling]
+             , notStage0 ? targetSupportsSharedLibs stage
+                         ? pure [dynamic, profilingDynamic]
+             ]
+
+      -- modules for executables get built only one way
+      else do stage <- getStage
+              Set.singleton <$> expr (programWay stage pkg)
 
 -- | Default build ways for the RTS.
 defaultRtsWays :: Ways
