@@ -226,12 +226,23 @@ defaultLibraryWays = do
              [ pure [vanilla]
              , notStage0 ? pure [profiling]
              , notStage0 ? targetSupportsSharedLibs stage
+                         ? onlyDynGhcLibIfSupported stage
                          ? pure [dynamic, profilingDynamic]
              ]
 
       -- modules for executables get built only one way
       else do stage <- getStage
               Set.singleton <$> expr (programWay stage pkg)
+
+-- | Only build the ghc library (and libs that depend on it) the dynamic way,
+-- if the platform supports it.
+--
+onlyDynGhcLibIfSupported :: Stage -> Predicate
+onlyDynGhcLibIfSupported stage = do
+    pkg <- getPackage
+    if isGhcApiPackage pkg
+      then expr (defaultDynamicGhcPrograms stage)
+      else pure True
 
 -- | Default build ways for the RTS.
 defaultRtsWays :: Ways
@@ -324,7 +335,7 @@ defaultDynamicGhcPrograms stage = do
   supportsShared <- targetSupportsSharedLibs stage
   winTarget <- isWinTarget stage
   -- For now, don't build dynamic ghc on windows because we hit dll
-  -- symbol limits for the ghc library.
+  -- symbol limits for the ghc library. See issue #27162.
   return (supportsShared && not winTarget)
 
 -- | All 'Builder'-dependent command line arguments.
