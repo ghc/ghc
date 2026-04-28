@@ -322,7 +322,10 @@ defaultFlavour = Flavour
 defaultDynamicGhcPrograms :: Stage -> Action Bool
 defaultDynamicGhcPrograms stage = do
   supportsShared <- targetSupportsSharedLibs stage
-  return (not windowsHost && supportsShared)
+  winTarget <- isWinTarget stage
+  -- For now, don't build dynamic ghc on windows because we hit dll
+  -- symbol limits for the ghc library.
+  return (supportsShared && not winTarget)
 
 -- | All 'Builder'-dependent command line arguments.
 defaultBuilderArgs :: Args
