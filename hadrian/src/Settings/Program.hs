@@ -1,5 +1,6 @@
 module Settings.Program
   ( programContext
+  , programWay
   , ghcWithInterpreter
   ) where
 
@@ -16,19 +17,21 @@ import Settings.Builders.Common (anyTargetOs, anyTargetArch, isArmTarget)
 -- get a context/contexts for a given stage and package.
 programContext :: Stage -> Package -> Action Context
 programContext stage pkg = do
-    profiled <- askGhcProfiled stage
-    dynGhcProgs <- askDynGhcPrograms stage
-    -- Have to build static if it's a cross stage as we won't distribute the libraries built for the host.
-    return $ Context stage pkg (wayFor profiled dynGhcProgs) Final
+    way <- programWay stage pkg
+    return $ Context stage pkg way Final
 
-    where wayFor prof dyn
-            | prof && dyn                          = profilingDynamic
-            | pkg == ghc && prof && notStage0 stage = profiling
-            | dyn && notStage0 stage                = dynamic
-            | otherwise                             = vanilla
+programWay :: Stage -> Package -> Action Way
+programWay stage pkg =
+    wayFor <$> askGhcProfiled stage <*> askDynGhcPrograms stage
+  where
+    wayFor prof dyn
+      | prof && dyn                           = profilingDynamic
+      | pkg == ghc && prof && notStage0 stage = profiling
+      | dyn && notStage0 stage                = dynamic
+      | otherwise                             = vanilla
 
-          notStage0 (Stage0 {}) = False
-          notStage0 _ = True
+    notStage0 (Stage0 {}) = False
+    notStage0 _ = True
 
 -- | Check whether the target supports GHCi.
 -- Disable for stage 0: it would introduce extra dependencies like haskeline,
