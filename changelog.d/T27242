@@ -1,0 +1,5 @@
+section: base
+synopsis: Corrects the example in the annotation of unfoldr
+issues: #27242
+mrs: !16012
+
