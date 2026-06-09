@@ -25,3 +25,25 @@ check_bounds_test('CheckBoundsCompareByteArray3') # Check negative length
 check_bounds_test('CheckOverlapCopyByteArray')
 check_bounds_test('CheckOverlapCopyAddrToByteArray')
 check_bounds_test('T26958')
+
+# Unlike the check_bounds_test cases above, these tests pin down the exact
+# -fcheck-prim-bounds error message. Keep only the message itself: its
+# "<prog>: " prefix depends on the binary's path, and the shell may add a line
+# about the abort.
+def check_bounds_msg_only(s):
+    m = re.search(r'-fcheck-prim-bounds check failed.*?library code\.\n', s, re.S)
+    return m.group(0) if m else s
+
+# Skipped on the JS backend, which emits no message.
+check_bounds_msg_opts = [
+    omit_ghci, js_skip, exit_code(127 if opsys('mingw32') else 134),
+    normalise_errmsg_fun(check_bounds_msg_only)]
+
+test('T26964', check_bounds_msg_opts, compile_and_run, ['-fcheck-prim-bounds']) # Single index
+test('T26964b', check_bounds_msg_opts, compile_and_run, ['-fcheck-prim-bounds']) # Range
+test('T26964c', check_bounds_msg_opts, compile_and_run, ['-fcheck-prim-bounds']) # Negative length
+# The reported module is the one containing the failing primop (T26964ModuleA),
+# not the Main module that calls it.
+test('T26964Module',
+     check_bounds_msg_opts + [extra_files(['T26964ModuleA.hs'])],
+     multimod_compile_and_run, ['T26964Module', '-fcheck-prim-bounds'])

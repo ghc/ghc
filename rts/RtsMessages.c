@@ -158,6 +158,35 @@ isGUIApp(void)
 }
 #endif
 
+// Print a native stack trace to stderr, if the RTS was built with libdw.
+static void
+printStackTrace(void)
+{
+#if USE_LIBDW
+    fprintf(stderr, "Stack trace:\n");
+    LibdwSession *session = libdwInit();
+    Backtrace *bt = libdwGetBacktrace(session);
+    libdwPrintBacktrace(session, stderr, bt);
+    libdwFree(session);
+#endif
+}
+
+// The last step of every fatal error path.
+static void STG_NORETURN
+flushEventLogAndAbort(void)
+{
+#if defined(TRACING)
+    if (RtsFlags.TraceFlags.tracing == TRACE_EVENTLOG) {
+        // Use flushAllCapsEventsBufs rather than endEventLogging here since
+        // the latter insists on acquiring all capabilities to flush the
+        // eventlog; this would deadlock if we failed during a GC.
+        flushAllCapsEventsBufs();
+    }
+#endif
+
+    abort();
+}
+
 void STG_NORETURN
 rtsFatalInternalErrorFn(const char *s, va_list ap)
 {
@@ -189,11 +218,7 @@ rtsFatalInternalErrorFn(const char *s, va_list ap)
      vfprintf(stderr, s, ap);
 #if USE_LIBDW
      fprintf(stderr, "\n");
-     fprintf(stderr, "Stack trace:\n");
-     LibdwSession *session = libdwInit();
-     Backtrace *bt = libdwGetBacktrace(session);
-     libdwPrintBacktrace(session, stderr, bt);
-     libdwFree(session);
+     printStackTrace();
 #endif
      fprintf(stderr, "\n");
      fprintf(stderr, "    (GHC version %s for %s)\n", __GLASGOW_HASKELL_FULL_VERSION__, xstr(HostPlatform_TYPE));
@@ -204,17 +229,7 @@ rtsFatalInternalErrorFn(const char *s, va_list ap)
   _setmode (_fileno(stderr), mode);
 #endif
 
-#if defined(TRACING)
-  if (RtsFlags.TraceFlags.tracing == TRACE_EVENTLOG) {
-    // Use flushAllCapsEventsBufs rather than endEventLogging here since
-    // the latter insists on acquiring all capabilities to flush the eventlog;
-    // this would deadlock if we barfed during a GC.
-    flushAllCapsEventsBufs();
-  }
-#endif
-
-  abort();
-  // stg_exit(EXIT_INTERNAL_ERROR);
+  flushEventLogAndAbort();
 }
 
 void
@@ -352,13 +367,36 @@ rtsBadAlignmentBarf(void)
 }
 
 void
-rtsOutOfBoundsAccess(void)
+rtsOutOfBoundsAccess(const char *op, StgInt index, StgInt count, StgWord size, const char *module)
 {
-    barf("Encountered out of bounds array access.");
+    // index and count are signed so that a negative argument is reported as
+    // written rather than as a huge unsigned word.
+    if (count == 1) {
+        errorBelch("-fcheck-prim-bounds check failed: %s in module %s:\n"
+                   "    index %" FMT_Int " is not within [0, %" FMT_Word ").\n"
+                   "This is usually caused by incorrect use of unsafe primops "
+                   "in user or library code.",
+                   op, module, index, size);
+    } else {
+        errorBelch("-fcheck-prim-bounds check failed: %s in module %s:\n"
+                   "    range of length %" FMT_Int " starting at index %" FMT_Int
+                   " is not within [0, %" FMT_Word ").\n"
+                   "This is usually caused by incorrect use of unsafe primops "
+                   "in user or library code.",
+                   op, module, count, index, size);
+    }
+    printStackTrace();
+    flushEventLogAndAbort();
 }
 
 void
-rtsMemcpyRangeOverlap(void)
+rtsMemcpyRangeOverlap(const char *op, const char *module)
 {
-    barf("Encountered overlapping source/destination ranges in a memcpy-using op.");
+    errorBelch("-fcheck-prim-bounds check failed: %s in module %s:\n"
+               "    source and destination ranges overlap.\n"
+               "This is usually caused by incorrect use of unsafe primops "
+               "in user or library code.",
+               op, module);
+    printStackTrace();
+    flushEventLogAndAbort();
 }

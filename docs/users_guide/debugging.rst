@@ -1189,6 +1189,15 @@ Checking for consistency
     relying on the user to perform any bounds checking. This flag instructs the
     code generator to instrument such operations with bound checking logic
     which aborts the program when an out-of-bounds access is detected.
+    The error message names the primop, the offending index, the array size
+    and the module containing the failing primop.
+
+    To find the function containing the failing primop, run the program in a
+    debugger or load its core dump: in the backtrace, the caller of
+    ``rtsOutOfBoundsAccess`` or ``rtsMemcpyRangeOverlap`` is that function's
+    code. Compile with :ghc-flag:`-fexpose-internal-symbols` to give local
+    functions a symbol: without one, the debugger shows ``??`` or an unrelated
+    name.
 
     Note that this is only intended to be used as a debugging measure, not as
     the primary means of catching out-of-bounds accesses.

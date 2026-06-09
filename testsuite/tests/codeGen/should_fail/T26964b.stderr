@@ -1,0 +1,3 @@
+-fcheck-prim-bounds check failed: copyMutableByteArray# in module Main:
+    range of length 4 starting at index 6 is not within [0, 8).
+This is usually caused by incorrect use of unsafe primops in user or library code.

@@ -1,0 +1,3 @@
+-fcheck-prim-bounds check failed: compareByteArrays# in module Main:
+    range of length -1 starting at index 2 is not within [0, 4).
+This is usually caused by incorrect use of unsafe primops in user or library code.

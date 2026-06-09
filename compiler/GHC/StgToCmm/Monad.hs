@@ -50,7 +50,7 @@ module GHC.StgToCmm.Monad (
         getHpUsage,  setHpUsage, heapHWM,
         setVirtHp, getVirtHp, setRealHp,
 
-        getModuleName,
+        getModuleName, getModuleNameCLit,
 
         -- ideally we wouldn't export these, but some other modules access internal state
         getState, setState, getSelfLoop, withSelfLoop, getStgToCmmConfig,
@@ -73,6 +73,7 @@ import GHC.StgToCmm.Sequel
 import GHC.Cmm.Graph as CmmGraph
 import GHC.Cmm.BlockId
 import GHC.Cmm.CLabel
+import GHC.Cmm.Utils ( mkByteStringCLit )
 import GHC.Runtime.Heap.Layout
 import GHC.Unit
 import GHC.Types.Id
@@ -560,6 +561,17 @@ getContext = stgToCmmContext <$> getStgToCmmConfig
 
 getModuleName :: FCode Module
 getModuleName = stgToCmmThisModule <$> getStgToCmmConfig
+
+-- | The bare name of the module currently being compiled, as a string
+-- literal, for use in @-fcheck-prim-bounds@ failure diagnostics.
+getModuleNameCLit :: FCode CmmLit
+getModuleNameCLit = do
+    mod <- getModuleName
+    uniq <- newUnique
+    let bytes = bytesFS (moduleNameFS (moduleName mod))
+        (lit, decl) = mkByteStringCLit (mkStringLitLabel uniq) bytes
+    emitDecl decl
+    return lit
 
 
 --------------------------------------------------------

@@ -108,5 +108,5 @@ extern RTS_PUBLIC RtsMsgFunction rtsSysErrorMsgFn;
 
 /* Used by code generator */
 RTS_PUBLIC void rtsBadAlignmentBarf(void) STG_NORETURN;
-RTS_PUBLIC void rtsOutOfBoundsAccess(void) STG_NORETURN;
-RTS_PUBLIC void rtsMemcpyRangeOverlap(void) STG_NORETURN;
+RTS_PUBLIC void rtsOutOfBoundsAccess(const char *op, StgInt index, StgInt count, StgWord size, const char *module) STG_NORETURN;
+RTS_PUBLIC void rtsMemcpyRangeOverlap(const char *op, const char *module) STG_NORETURN;
