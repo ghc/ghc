@@ -1189,9 +1189,11 @@ Checking for consistency
     relying on the user to perform any bounds checking. This flag instructs the
     code generator to instrument such operations with bound checking logic
     which aborts the program when an out-of-bounds access is detected.
+    Note that due to inlining, the module named in the error message may not be
+    the one whose source code contains the failing primop.
 
-    Note that this is only intended to be used as a debugging measure, not as
-    the primary means of catching out-of-bounds accesses.
+    Also note that this is only intended to be used as a debugging measure, not
+    as the primary means of catching out-of-bounds accesses.
 
 .. ghc-flag:: -fcmm-thread-sanitizer
     :shortdesc: Enable ThreadSanitizer instrumentation of memory accesses.

@@ -1,0 +1,2 @@
+invalid arguments to readWord8ArrayAsInt32# in module Main (-fcheck-prim-bounds):
+    range of length 4 starting at index 4 is not within [0, 7)

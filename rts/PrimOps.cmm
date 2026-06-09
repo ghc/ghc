@@ -88,12 +88,7 @@ import CLOSURE stg_sel_0_upd_info;
 import CLOSURE ghc_hs_iface;
 #endif
 
-#if defined(DEBUG)
-#define ASSERT_IN_BOUNDS(ind, sz) \
-    if (ind >= sz) { ccall rtsOutOfBoundsAccess(); }
-#else
-#define ASSERT_IN_BOUNDS(ind, sz)
-#endif
+#define ASSERT_IN_BOUNDS(ind, sz) ASSERT(ind < sz)
 
 /*-----------------------------------------------------------------------------
   Array Primitives

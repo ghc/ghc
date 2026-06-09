@@ -1,0 +1,2 @@
+invalid arguments to indexArray# in module Main (-fcheck-prim-bounds):
+    index 5 is not within [0, 4)

@@ -1,0 +1,2 @@
+invalid arguments to compareByteArrays# in module Main (-fcheck-prim-bounds):
+    range of length 4 starting at index -1 is not within [0, 4)

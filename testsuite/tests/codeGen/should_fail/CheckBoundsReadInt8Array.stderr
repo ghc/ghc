@@ -1,0 +1,2 @@
+invalid arguments to readInt8Array# in module Main (-fcheck-prim-bounds):
+    index 5 is not within [0, 5)

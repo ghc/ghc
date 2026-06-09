@@ -1,0 +1,2 @@
+invalid arguments to readSmallArray# in module T26964ModuleA (-fcheck-prim-bounds):
+    index -1 is not within [0, 5)

@@ -1,0 +1,2 @@
+invalid arguments to readInt64Array# in module Main (-fcheck-prim-bounds):
+    index 2 is not within [0, 2)
