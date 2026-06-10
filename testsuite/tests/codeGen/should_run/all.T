@@ -251,7 +251,15 @@ test('T23034', req_c, compile_and_run, ['-O2 T23034_c.c'])
 test('T24700', normal, compile_and_run, ['-O'])
 test('T24893', normal, compile_and_run, ['-O'])
 test('T26061', normal, compile_and_run, [''])
+
 test('T26537', js_broken(26558), compile_and_run, ['-O2 -fregs-graph'])
+test('T27046',
+     [ req_cmm
+     , when(arch('i386'), skip) # i386 does not support MO_S_Mul2 W64
+     , when(arch('wasm32'), skip)
+     , js_skip
+     , when(unregisterised(), skip) # pprCallishMachOp_for_C: MO_S_Mul2 W64 not supported
+     ], compile_and_run, ['T27046_cmm.cmm'])
 
 # AArch64-specific runtime tests
 test('aarch64-ushr-subword-run', [unless(arch('aarch64'), skip)], compile_and_run, ['-O'])
