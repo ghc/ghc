@@ -25,7 +25,7 @@ buildGhcInternalImportDef target = do
 
 buildGhcInternalImportLib :: Stage -> FilePath -> Action ()
 buildGhcInternalImportLib stg target = do
-    let input = dropExtensions (dropExtension target) <.> "def" -- the .def file
+    let input = dropExtension (dropExtension target) <.> "def" -- the .def file
         output = target -- the .dll.a import lib
     need [input]
     runBuilder (Dlltool stg) ["-d", input, "-l", output] [input] [output]
