@@ -133,6 +133,9 @@ pprNatCmmDecl config proc@(CmmProc top_info entry_lbl _ (ListGraph blocks)) =
 
       -- ELF .size directive (size of the entry code function)
     , pprSizeDecl platform proc_lbl
+
+    , -- Explicit symbol export
+      pprExport config proc_lbl False
     ]
 {-# SPECIALIZE pprNatCmmDecl :: NCGConfig -> NatCmmDecl (Alignment, RawCmmStatics) Instr -> SDoc #-}
 {-# SPECIALIZE pprNatCmmDecl :: NCGConfig -> NatCmmDecl (Alignment, RawCmmStatics) Instr -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
@@ -199,11 +202,17 @@ pprDatas config (_, CmmStaticsRaw alias [CmmStaticLit (CmmLabel lbl), CmmStaticL
   , not $ platformOS platform == OSMinGW32 && ncgSplitSections config
   = pprGloblDecl (ncgPlatform config) alias
     $$ line (text ".equiv" <+> pprAsmLabel (ncgPlatform config) alias <> comma <> pprAsmLabel (ncgPlatform config) ind')
+    $$ pprExport config alias True
     where
       platform = ncgPlatform config
 
 pprDatas config (align, (CmmStaticsRaw lbl dats))
- = vcat (pprAlign platform align : pprLabel platform lbl : map (pprData config) dats)
+ = vcat $
+    [ pprAlign platform align
+    , pprLabel platform lbl
+    ]
+    ++ (map (pprData config) dats)
+    ++ [pprExport config lbl True]
    where
       platform = ncgPlatform config
 
@@ -219,6 +228,26 @@ pprData config (CmmUninitialised bytes)
          else text ".skip "  <> int bytes
 
 pprData config (CmmStaticLit lit) = pprDataItem config lit
+
+-- | Add an explicite export directive if needed. This is needed for windows dynamic linking.
+pprExport :: IsDoc doc => NCGConfig -> CLabel -> Bool -> doc
+pprExport config lbl isCmmData =
+  if platformOS platform == OSMinGW32
+     && externallyVisibleCLabel lbl
+     && ncgExternalDynamicRefs config
+     then let
+        asData = isCmmData
+                 || (platformTablesNextToCode platform && isInfoTableLabel lbl)
+        in
+          pprSectionAlign config (Section Directive lbl) $$
+          line (text ".ascii" <> doubleQuotes (
+              text " -export:"
+              <> pprAsmLabel platform lbl
+              <> if asData then text ",data" else empty
+            ))
+     else empty
+  where
+    platform = ncgPlatform config
 
 pprAlign :: IsDoc doc => Platform -> Alignment -> doc
 pprAlign platform alignment
