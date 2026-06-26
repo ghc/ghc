@@ -642,6 +642,10 @@ test('TestProddableBlockSet', [req_c_rts], multimod_compile_and_run, ['TestProdd
 
 test('T27123', [when(have_profiling(), extra_ways(['prof']))], compile_and_run, ['-O'])
 
+test('T27434',
+     extra_ways(['compacting_gc']),
+     compile_and_run, [''])
+
 test('T27477',
      [ extra_run_opts('600 24 +RTS -N4 -A1m -RTS')
      , req_ghc_smp
