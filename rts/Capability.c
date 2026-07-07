@@ -237,6 +237,23 @@ appendToReturningTaskQueue (Capability *cap, Task *task)
     ASSERT_RETURNING_TASKS(cap,task);
 }
 
+STATIC_INLINE void
+prependToReturningTaskQueue (Capability *cap, Task *task)
+{
+    ASSERT_LOCK_HELD(&cap->lock);
+    ASSERT(task->next == NULL);
+    task->next = cap->returning_tasks_hd;
+    cap->returning_tasks_hd = task;
+    if (cap->returning_tasks_tl == NULL) {
+        cap->returning_tasks_tl = task;
+    }
+
+    // See Note [Data race in shouldYieldCapability] in Schedule.c.
+    RELAXED_ADD(&cap->n_returning_tasks, 1);
+
+    ASSERT_RETURNING_TASKS(cap,task);
+}
+
 STATIC_INLINE Task *
 popReturningTaskQueue (Capability *cap)
 {
@@ -944,6 +961,9 @@ void waitForCapability (Task *task)
 
 #else
 
+static void waitForCapability_ (Task *task,
+                                bool high_priority);
+
 Capability *waitForSomeCapability (Task *task)
 {
     Capability *cap = task->cap;
@@ -954,12 +974,18 @@ Capability *waitForSomeCapability (Task *task)
         task->cap = cap;
     }
 
-    waitForCapability(task);
+    waitForCapability_(task, false /*high_priority*/);
 
     return task->cap;
 }
 
 void waitForCapability (Task *task)
+{
+    waitForCapability_(task, false /*high_priority*/);
+}
+
+static void waitForCapability_ (Task *task,
+                                bool high_priority)
 {
     Capability *cap = task->cap;
     ASSERT(task->cap);
@@ -972,7 +998,11 @@ void waitForCapability (Task *task)
         RELAXED_STORE(&cap->running_task, task);
         RELEASE_LOCK(&cap->lock);
     } else {
-        appendToReturningTaskQueue(cap,task);
+        if (high_priority) {
+            prependToReturningTaskQueue(cap,task);
+        } else {
+            appendToReturningTaskQueue(cap,task);
+        }
         RELEASE_LOCK(&cap->lock);
         cap = waitForReturnCapability(task);
     }
