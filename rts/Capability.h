@@ -318,8 +318,8 @@ EXTERN_INLINE void recordClosureMutated (Capability *cap, StgClosure *p);
 //
 //   (b) there is an OS thread waiting to return from a foreign call
 //
-// On return: *pCap is NULL if the capability was released.  The
-// current task should then re-acquire it using waitForCapability().
+// On return: *pCap is the capability that the task now holds. It may
+// differ from the one that it gave up.
 //
 bool yieldCapability (Capability** pCap, Task *task, bool gcAllowed);
 
