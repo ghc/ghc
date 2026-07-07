@@ -737,37 +737,6 @@ void releaseCapability_ (Capability* cap)
     RELAXED_STORE(&last_free_capability[cap->node], cap);
     debugTrace(DEBUG_sched, "freeing capability %d", cap->no);
 }
-
-static void
-enqueueWorker (Capability* cap)
-{
-    Task *task;
-
-    task = cap->running_task;
-
-    // If the Task is stopped, we shouldn't be yielding, we should
-    // be just exiting.
-    ASSERT(!task->stopped);
-    ASSERT(task->worker);
-
-    if (cap->n_spare_workers < MAX_SPARE_WORKERS)
-    {
-        task->next = cap->spare_workers;
-        cap->spare_workers = task;
-        cap->n_spare_workers++;
-    }
-    else
-    {
-        debugTrace(DEBUG_sched, "%d spare workers already, exiting",
-                   cap->n_spare_workers);
-        releaseCapability_(cap);
-        // hold the lock until after workerTaskStop; c.f. scheduleWorker()
-        workerTaskStop(task);
-        RELEASE_LOCK(&cap->lock);
-        shutdownThread();
-    }
-}
-
 #endif
 
 /*
@@ -1081,6 +1050,7 @@ void waitForCapability_ (Task *task, bool high_priority)
  * ------------------------------------------------------------------------- */
 
 #if defined(THREADED_RTS)
+static void enqueueWorker (Capability* cap);
 
 /* See Note [GC livelock] in Schedule.c for why we have gcAllowed
    and return the bool */
@@ -1170,6 +1140,33 @@ yieldCapability
     ASSERT_FULL_CAPABILITY_INVARIANTS(cap,task);
 
     return false;
+}
+
+static void enqueueWorker (Capability* cap)
+{
+    Task *task = cap->running_task;
+
+    // If the Task is stopped, we shouldn't be yielding, we should
+    // be just exiting.
+    ASSERT(!task->stopped);
+    ASSERT(task->worker);
+
+    if (cap->n_spare_workers < MAX_SPARE_WORKERS)
+    {
+        task->next = cap->spare_workers;
+        cap->spare_workers = task;
+        cap->n_spare_workers++;
+    }
+    else
+    {
+        debugTrace(DEBUG_sched, "%d spare workers already, exiting",
+                   cap->n_spare_workers);
+        releaseCapability_(cap);
+        // hold the lock until after workerTaskStop; c.f. scheduleWorker()
+        workerTaskStop(task);
+        RELEASE_LOCK(&cap->lock);
+        shutdownThread();
+    }
 }
 
 #endif /* THREADED_RTS */
