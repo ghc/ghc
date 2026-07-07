@@ -390,6 +390,11 @@ void stopAllCapabilitiesWith (Capability **pCap, Task *task, SyncType sync_type)
 void acquireAllCapabilities(Capability *cap, Task *task);
 void releaseAllCapabilities(uint32_t n, Capability *keep_cap, Task *task);
 
+// Like waitForCapability. With high_priority, the task goes to the front of
+// the returning task queue. Only the task doing a sync may use high_priority:
+// see guarded action 1 in releaseCapability_.
+void waitForCapability_ (Task *task, bool high_priority);
+
 //
 // Details about a global synchronisation
 //

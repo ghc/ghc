@@ -1459,7 +1459,7 @@ scheduleDoGC (Capability **pcap, Task *task USED_IF_THREADS,
                     if (i != cap->no && idle_cap[i]) {
                         Capability *tmpcap = getCapability(i);
                         task->cap = tmpcap;
-                        waitForCapability(task);
+                        waitForCapability_(task, true /*high_priority*/);
                         n_idle_caps++;
                     }
                 }

@@ -1,0 +1,13 @@
+section: rts
+synopsis: Start a GC sooner when tasks return from foreign calls
+issues: #27460
+mrs: !16315
+description: {
+  Before a sequential GC (e.g. with ``+RTS -qg``), the task that does the GC
+  must get each capability. Before a parallel GC, it must get the capabilities
+  that stay idle during the GC (e.g. with ``+RTS -qn``). It used to wait
+  behind all the tasks that were returning from safe foreign calls to that
+  capability, so each of them got the capability before the GC could start.
+  The task that does the GC now goes to the front of the queue. The same
+  applies to ``forkProcess`` and ``setNumCapabilities``.
+}

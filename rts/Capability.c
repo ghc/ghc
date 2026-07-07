@@ -961,9 +961,6 @@ void waitForCapability (Task *task)
 
 #else
 
-static void waitForCapability_ (Task *task,
-                                bool high_priority);
-
 Capability *waitForSomeCapability (Task *task)
 {
     Capability *cap = task->cap;
@@ -984,8 +981,7 @@ void waitForCapability (Task *task)
     waitForCapability_(task, false /*high_priority*/);
 }
 
-static void waitForCapability_ (Task *task,
-                                bool high_priority)
+void waitForCapability_ (Task *task, bool high_priority)
 {
     Capability *cap = task->cap;
     ASSERT(task->cap);
@@ -1292,7 +1288,7 @@ void acquireAllCapabilities(Capability *cap, Task *task)
         tmpcap = getCapability(i);
         if (tmpcap != cap) {
             task->cap = tmpcap;
-            waitForCapability(task);
+            waitForCapability_(task, true /*high_priority*/);
 
             // Note that waitForCapability only waits for the capability
             // the task is associated with. There's no task migration here.
