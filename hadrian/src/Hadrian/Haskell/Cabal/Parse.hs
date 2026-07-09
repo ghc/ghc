@@ -233,6 +233,16 @@ copyPackage context@Context {..} = do
         C.defaultMainWithHooksNoReadArgs C.autoconfUserHooks gpd
             [ "copy", "--builddir", ctxPath, "--target-package-db", pkgDbPath, v ]
 
+    -- TODO Cabal should do this for us in the above "copy" command, but something is not working
+    -- Copy missing .dll.a files
+    dir <- Context.buildPath context
+    files <- getDirectoryFiles "." [ dir -/- "*.dll.a" ]
+    libDir <- distDynDir context
+    forM_ files $ \file -> do
+        let fileCopy = libDir </> takeFileName file
+        copyFileUntracked file fileCopy
+        produces [fileCopy]
+
 shakeVerbosityToCabalFlag :: Verbosity -> String
 shakeVerbosityToCabalFlag = \case
     Diagnostic -> "-v2"

@@ -88,6 +88,7 @@ import qualified Data.Traversable as F
 import qualified Data.Set as Set
 import qualified Data.Map as Map
 import qualified Data.ByteString as BS
+import qualified Data.Text as T
 
 #if defined(mingw32_HOST_OS)
 import GHC.ConsoleHandler
@@ -1458,21 +1459,21 @@ convertPackageInfoToCacheFormat pkg =
        GhcPkg.unitAbiDepends     = map (\(AbiDependency k v) -> (k,ST.pack $ unAbiHash v)) (abiDepends pkg),
        GhcPkg.unitAbiHash        = ST.pack $ unAbiHash (abiHash pkg),
        GhcPkg.unitImportDirs     = map ST.pack $ importDirs pkg,
-       GhcPkg.unitLibraries      = map ST.pack $ hsLibraries pkg,
-       GhcPkg.unitExtDepLibsSys  = map ST.pack $ extraLibraries pkg,
-       GhcPkg.unitExtDepLibsStaticSys = map ST.pack $ extraLibrariesStatic pkg,
-       GhcPkg.unitExtDepLibsGhc  = map ST.pack $ extraGHCiLibraries pkg,
+       GhcPkg.unitLibraries      = map textToShortText $ hsLibraries pkg,
+       GhcPkg.unitExtDepLibsSys  = map textToShortText $ extraLibraries pkg,
+       GhcPkg.unitExtDepLibsStaticSys = map textToShortText $ extraLibrariesStatic pkg,
+       GhcPkg.unitExtDepLibsGhc  = map textToShortText $ extraGHCiLibraries pkg,
        GhcPkg.unitLibraryDirs    = map ST.pack $ libraryDirs pkg,
        GhcPkg.unitLibraryDirsStatic = map ST.pack $ libraryDirsStatic pkg,
        GhcPkg.unitLibraryDynDirs = map ST.pack $ libraryDynDirs pkg,
        GhcPkg.unitLibraryBytecodeDirs = [],
        -- TODO: When the Cabal submodule is updated to support "library-bytecode-dirs", use
        -- that value here. The rest of the compiler is already adjusted to support it.
-       GhcPkg.unitExtDepFrameworks = map ST.pack $ frameworks pkg,
+       GhcPkg.unitExtDepFrameworks = map textToShortText $ frameworks pkg,
        GhcPkg.unitExtDepFrameworkDirs = map ST.pack $ frameworkDirs pkg,
-       GhcPkg.unitLinkerOptions  = map ST.pack $ ldOptions pkg,
-       GhcPkg.unitCcOptions      = map ST.pack $ ccOptions pkg,
-       GhcPkg.unitIncludes       = map ST.pack $ includes pkg,
+       GhcPkg.unitLinkerOptions  = map textToShortText $ ldOptions pkg,
+       GhcPkg.unitCcOptions      = map textToShortText $ ccOptions pkg,
+       GhcPkg.unitIncludes       = map textToShortText $ includes pkg,
        GhcPkg.unitIncludeDirs    = map ST.pack $ includeDirs pkg,
        GhcPkg.unitHaddockInterfaces = map ST.pack $ haddockInterfaces pkg,
        GhcPkg.unitHaddockHTMLs   = map ST.pack $ haddockHTMLs pkg,
@@ -1961,7 +1962,7 @@ checkPackageConfig pkg verbosity db_stack
   checkExposedModules db_stack pkg
   checkOtherModules pkg
   let has_code = Set.null (openModuleSubstFreeHoles (Map.fromList (instantiatedWith pkg)))
-  when has_code $ mapM_ (checkHSLib verbosity (fmap unsafeEncodeUtf $ libraryDirs pkg ++ libraryDynDirs pkg)) (hsLibraries pkg)
+  when has_code $ mapM_ (checkHSLib verbosity (fmap unsafeEncodeUtf $ libraryDirs pkg ++ libraryDynDirs pkg)) (T.unpack <$> hsLibraries pkg)
   -- ToDo: check these somehow?
   --    extra_libraries :: [String],
   --    c_includes      :: [String],
@@ -1982,7 +1983,7 @@ checkUnitId :: InstalledPackageInfo -> PackageDBStack -> Bool
 checkUnitId ipi db_stack update = do
   let uid = installedUnitId ipi
   when (null (display uid)) $ verror CannotForce "missing id field"
-  when (display uid /= compatPackageKey ipi) $
+  when (display uid /= T.unpack (compatPackageKey ipi)) $
     verror CannotForce $ "installed package info from too old version of Cabal "
                       ++ "(key field does not match id field)"
   let dups = [ p | p <- allPackagesInStack db_stack,
@@ -2078,8 +2079,8 @@ checkHSLib _verbosity dirs lib = do
         , "lib" ++ lib ++ "_p" ++ "-ghc" ++ GHC.Version.cProjectVersion ++ ".so"
         , "lib" ++ lib ++ "-ghc" ++ GHC.Version.cProjectVersion ++ ".dylib"
         , "lib" ++ lib ++ "_p" ++ "-ghc" ++ GHC.Version.cProjectVersion ++ ".dylib"
-        , lib ++ "-ghc" ++ GHC.Version.cProjectVersion ++ ".dll"
-        , lib ++ "_p" ++ "-ghc" ++ GHC.Version.cProjectVersion ++ ".dll"
+        , lib ++ "-ghc" ++ GHC.Version.cProjectVersion ++ ".dll.a"
+        , lib ++ "_p" ++ "-ghc" ++ GHC.Version.cProjectVersion ++ ".dll.a"
         , lib ++ ".bytecodelib"
         ]
   b <- liftIO $ doesFileExistOnPath filenames dirs
@@ -2335,3 +2336,6 @@ writeUtf8File file contents = writeFileAtomic file (toUTF8LBS contents)
 -- and adapted to 'OsPath'.
 readUtf8File :: OsPath -> IO String
 readUtf8File file = (ignoreBOM . fromUTF8LBS) <$> FileIO.readFile file
+
+textToShortText :: T.Text -> ST.ShortText
+textToShortText = ST.pack . T.unpack

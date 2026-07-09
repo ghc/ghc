@@ -26,6 +26,7 @@ Executable ghc-pkg
                    containers,
                    filepath,
                    file-io,
+                   text,
                    Cabal,
                    Cabal-syntax,
                    binary,
