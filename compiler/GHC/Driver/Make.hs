@@ -346,9 +346,6 @@ data LoadHowMuch
    | LoadUpTo [HomeUnitModule]
      -- ^ Load only the given modules and its dependencies.
      -- If empty, we load none of the targets
-   | LoadDependenciesOf HomeUnitModule
-     -- ^ Load only the dependencies of the given module, but not the module
-     -- itself.
 
 {-
 Note [Caching HomeModInfo]
@@ -669,8 +666,7 @@ load' mhmi_cache how_much diag_wrapper mHscMessage mod_graph0 = do
 
     -- check that the module given in HowMuch actually exists, otherwise
     -- topSortModuleGraph will bomb later.
-    let checkHowMuch (LoadUpTo ms)          = checkMods ms
-        checkHowMuch (LoadDependenciesOf m) = checkMods [m]
+    let checkHowMuch (LoadUpTo ms) = checkMods ms
         checkHowMuch _ = id
 
         checkMods ms and_then =
@@ -696,9 +692,8 @@ load' mhmi_cache how_much diag_wrapper mHscMessage mod_graph0 = do
     warnUnnecessarySourceImports (filterToposortToModules mg2_with_srcimps)
 
     let maybe_top_mods = case how_much of
-                          LoadUpTo m           -> Just m
-                          LoadDependenciesOf m -> Just [m]
-                          _                    -> Nothing
+                          LoadUpTo m -> Just m
+                          _          -> Nothing
 
         build_plan = createBuildPlan mod_graph maybe_top_mods
 
