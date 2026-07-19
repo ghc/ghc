@@ -1,0 +1,11 @@
+section: compiler
+synopsis: Remove `LoadDependenciesOf` from the GHC API
+description:
+  The `LoadDependenciesOf` constructor of `LoadHowMuch` never behaved as documented:
+  despite claiming to load only the dependencies of the given module and not the
+  module itself, it always loaded the module too, identically to `LoadUpTo`. Since
+  fixing the behaviour would be a breaking change and no code relied on the
+  (unimplemented) documented semantics, the constructor has been removed instead.
+  Use `LoadUpTo` if you want to load a module together with its dependencies.
+issues: #23423
+mrs: !16375
