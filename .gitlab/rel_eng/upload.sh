@@ -206,7 +206,7 @@ function set_symlink() {
     local SYMLINK="$1"
     # Check to make sure that the indicated version actually exists.
     curl "https://downloads.haskell.org/ghc/$ver" > /dev/null || (echo "$ver doesn't exist"; exit 1)
-    echo -e "rm ghc/$SYMLINK\nln -s $ver ghc/$SYMLINK" | sftp ghc@downloads-origin.haskell.org
+    echo -e "rm ghc/$SYMLINK\nln -s $ver ghc/$SYMLINK" | sftp ghc@gitlab.haskell.org:2222
     curl -X PURGE "http://downloads.haskell.org/~ghc/$SYMLINK"
 }
 
