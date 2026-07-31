@@ -40,12 +40,14 @@ refinement*. For example, in the right hand side of the equation ::
       eval :: Term a -> a
       eval (Lit i) =  ...
 
-the type ``a`` is refined to ``Int``. That's the whole point! A precise
-specification of the type rules is beyond what this user manual aspires
-to, but the design closely follows that described in the paper `Simple
-unification-based type inference for GADTs
-<https://www.microsoft.com/en-us/research/wp-content/uploads/2016/02/gadt-pldi.pdf>`__
-(ICFP 2006). The general principle is this: *type refinement is only carried
+the type ``a`` is refined to ``Int``. That's the whole point!
+
+A precise specification of the type rules is beyond what this user manual
+aspires to, but the design closely follows that described in the paper
+`OutsideIn(X) Modular Type Inference with Local Assumptions <https://www.cambridge.org/core/services/aop-cambridge-core/content/view/65110D74CF75563F91F9C68010604329/S0956796811000098a.pdf/outsideinx-modular-type-inference-with-local-assumptions.pdf>`__
+(Journal of Functional Programming 21, no. 4-5 (2011):333-412).
+
+The general principle is this: *type refinement is only carried
 out based on user-supplied type annotations*. So if no type signature is
 supplied for ``eval``, no type refinement happens, and lots of obscure
 error messages will occur. However, the refinement is quite general. For
@@ -211,7 +213,7 @@ also sets :extension:`GADTSyntax` and :extension:`MonoLocalBinds`.
    that it can be used on the right-hand side of the definition with
    :ref:`visible-type-application`. However, GHC will reject the pattern type
    signature in ``g2``:
-   
+
    .. code-block:: none
 
        • Couldn't match type ‘a’ with ‘Maybe z’
