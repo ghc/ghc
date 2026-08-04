@@ -1,3 +1,7 @@
 cgrun016: 6th call to error
 CallStack (from ImplicitParams):
   error, called at cgrun016.hs:8:8 in main:Main
+HasCallStack backtrace:
+  collectBacktraces, called at libraries/ghc-internal/src/GHC/Internal/Exception.hs:<line>:<column> in <package-id>:GHC.Internal.Exception
+  toExceptionWithBacktrace, called at libraries/ghc-internal/src/GHC/Internal/Exception.hs:<line>:<column> in <package-id>:GHC.Internal.Exception
+  error, called at cgrun016.hs:<line>:<column> in <package-id>:Main
