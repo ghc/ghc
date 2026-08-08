@@ -746,3 +746,10 @@ test('T27272',
      , extra_run_opts('+RTS -N3 -ki512 -kc1k -kb128 -RTS')
      ],
      multimod_compile_and_run, ['T27272', '-O -threaded -fno-prof-auto'])
+
+test('T27376',
+     [ req_target_smp,
+       extra_ways(['nonmoving_thr', 'nonmoving_thr_sanity']),
+       only_ways(['nonmoving_thr', 'nonmoving_thr_sanity']),
+       extra_run_opts('+RTS -A2m -RTS') ],
+     compile_and_run, ['-O2'])
