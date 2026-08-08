@@ -641,3 +641,11 @@ test('T25560', [req_c_rts, ignore_stderr], compile_and_run, [''])
 test('TestProddableBlockSet', [req_c_rts], multimod_compile_and_run, ['TestProddableBlockSet.c', '-no-hs-main'])
 
 test('T27123', [when(have_profiling(), extra_ways(['prof']))], compile_and_run, ['-O'])
+
+test('T27477',
+     [ extra_run_opts('600 24 +RTS -N4 -A1m -RTS')
+     , req_ghc_smp
+     , req_target_smp
+     , only_ways(['threaded1', 'threaded2'])
+     ],
+     compile_and_run, ['-O2'])
