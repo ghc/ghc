@@ -8,13 +8,18 @@ module Common
   , updateHug
   , evalInt
   , report
+  , printLoaded
   ) where
 
 import GHC
-import GHC.Driver.Env (hsc_HUG, hsc_home_unit, hsc_NC)
+import GHC.Driver.Env (hscInterp, hsc_HUG, hsc_home_unit, hsc_NC)
+import GHC.Linker.Loader (getLoaderState)
+import GHC.Linker.Types (LoaderState (..))
 import GHC.Unit.Home (mkHomeModule)
 import GHC.Unit.Home.Graph (addHomeModInfoToHug, lookupHugByModule)
 import GHC.Unit.Home.ModInfo (HomeModInfo)
+import GHC.Unit.Module.Env (moduleEnvKeys)
+import GHC.Unit.Types (isInteractiveModule)
 
 import Control.Monad (when)
 import Control.Monad.IO.Class (liftIO)
@@ -60,3 +65,14 @@ evalInt e = unsafeCoerce <$> compileExpr e
 -- | Print a value with a description of what it is.
 report :: Show a => String -> a -> Ghc ()
 report what x = liftIO $ putStrLn (what ++ ": " ++ show x)
+
+-- | Report the loaded bytecode modules, interactive modules aside.
+printLoaded :: String -> Ghc ()
+printLoaded what = do
+  hsc <- getSession
+  st <- liftIO $ getLoaderState (hscInterp hsc) >>= \case
+    Nothing -> error "loader not initialised"
+    Just st -> pure st
+  report what [ moduleNameString (moduleName m)
+              | m <- moduleEnvKeys (bcos_loaded st)
+              , not (isInteractiveModule m) ]
