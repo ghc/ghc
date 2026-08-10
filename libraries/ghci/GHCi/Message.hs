@@ -93,6 +93,8 @@ data Message a where
   LoadArchive :: String -> Message () -- error?
   LoadObj :: String -> Message () -- error?
   UnloadObj :: String -> Message () -- error?
+  -- | See Note [Unloading vs purging objects] in GHC.Runtime.Interpreter
+  PurgeObj :: String -> Message ()
   AddLibrarySearchPath :: String -> Message (RemotePtr ())
   RemoveLibrarySearchPath :: RemotePtr () -> Message Bool
   ResolveObjs :: Message Bool
@@ -608,6 +610,7 @@ getMessage = do
       39 -> Msg <$> (LookupSymbolInDLL <$> get <*> get)
       40 -> Msg <$> (WhereFrom <$> get)
       41 -> Msg <$> (CustomMessage <$> get <*> get)
+      43 -> Msg <$> PurgeObj <$> get
       _  -> error $ "Unknown Message code " ++ (show b)
 
 putMessage :: Message a -> Put
@@ -655,6 +658,7 @@ putMessage m = case m of
   LookupSymbolInDLL dll str   -> putWord8 39 >> put dll >> put str
   WhereFrom a                 -> putWord8 40 >> put a
   CustomMessage tag payload   -> putWord8 41 >> put tag >> put payload
+  PurgeObj str                -> putWord8 43 >> put str
 
 {-
 Note [Parallelize CreateBCOs serialization]
