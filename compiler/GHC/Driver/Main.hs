@@ -248,7 +248,7 @@ import GHC.Types.TyThing
 import GHC.Types.Unique.Supply ( uniqFromTag, UniqueTag(BcoTag) )
 import GHC.Types.Unique.Set
 
-import GHC.Utils.Fingerprint ( Fingerprint )
+import GHC.Utils.Fingerprint ( Fingerprint, getFileHash )
 import GHC.Utils.Panic
 import GHC.Utils.Error
 import GHC.Utils.Outputable
@@ -269,9 +269,8 @@ import GHC.SysTools.BaseDir (findTopDir)
 
 import Data.Data hiding (Fixity, TyCon)
 import Data.Functor ((<&>))
-import Data.List ( nub, isPrefixOf, partition )
 import qualified Data.List.NonEmpty as NE
-import Data.Traversable (for)
+import Data.List ( nub, isPrefixOf, partition )
 import Control.Monad
 import Control.Exception (finally, mask_)
 import Data.IORef
@@ -286,7 +285,6 @@ import Data.List.NonEmpty (NonEmpty ((:|)))
 import GHC.Unit.Module.WholeCoreBindings
 import GHC.Types.TypeEnv
 import System.IO
-import Data.Time
 
 import System.IO.Unsafe ( unsafeInterleaveIO )
 import GHC.Iface.Env ( trace_if )
@@ -984,15 +982,24 @@ checkObjects dflags mb_old_linkable summary = do
       -- Not in dynamic-too mode
       else k
 
+  -- We check by date first, even though we have the hash
+  -- If a compilation is interupted after writing the .hi
+  -- but before writing the .o, then we catch this through
+  -- modtimes.
+  -- If the object file is newer than the .hi file, and the
+  -- .hi file is up to date, we also assume the object file
+  -- is up to date.
   checkDynamicObj $
     case (,) <$> mb_obj_date <*> mb_if_date of
       Just (obj_date, if_date)
-        | obj_date >= if_date ->
+        | obj_date >= if_date -> do
+            disk_hash <- getFileHash obj_fn
             case mb_old_linkable of
               Just old_linkable
-                | linkableIsNativeCodeOnly old_linkable, linkableTime old_linkable == obj_date
+                | linkableIsNativeCodeOnly old_linkable
+                , linkableHash old_linkable == disk_hash
                 -> return $ UpToDateItem old_linkable
-              _ -> UpToDateItem <$> findObjectLinkable this_mod obj_fn obj_date
+              _ -> return $ UpToDateItem (mkObjectLinkable this_mod obj_fn disk_hash)
       _ -> return $ outOfDateItemBecause MissingObjectFile Nothing
 
 -- | Check to see if we can reuse the old linkable, by this point we will
@@ -1001,15 +1008,22 @@ checkObjects dflags mb_old_linkable summary = do
 checkByteCodeInMemory :: HscEnv -> ModSummary -> Maybe (LinkableWith ModuleByteCode) -> IO (MaybeValidated (LinkableWith ModuleByteCode))
 checkByteCodeInMemory hsc_env mod_sum mb_old_linkable =
   case mb_old_linkable of
-    Just old_linkable
+    Just old_linkable -> do
       -- If `-fwrite-byte-code` is enabled, then check that the .gbc file is
       -- up-to-date with the linkable we have in our hand.
       -- If ms_bytecode_date is Nothing, then the .gbc file does not exist yet.
-      -- Otherwise, check that the date matches the linkable date exactly.
-      | if gopt Opt_WriteByteCode (hsc_dflags hsc_env)
-          then maybe False (linkableTime old_linkable ==) (ms_bytecode_date mod_sum)
-          else True
-      -> return $ (UpToDateItem old_linkable)
+      -- Otherwise, check that the hash matches the disk.
+      ok <- if gopt Opt_WriteByteCode (hsc_dflags hsc_env)
+              then case ms_bytecode_date mod_sum of
+                     Nothing -> pure False
+                     Just _ -> do
+                       disk_hash <- ByteCode.readBinByteCodeHash hsc_env
+                                      (ml_bytecode_file (ms_location mod_sum))
+                       pure (disk_hash == linkableHash old_linkable)
+              else pure True
+      if ok
+        then return (UpToDateItem old_linkable)
+        else return $ outOfDateItemBecause MissingBytecode Nothing
     _ -> return $ outOfDateItemBecause MissingBytecode Nothing
 
 -- | Load bytecode from a ".gbc" object file if it exists and is up-to-date
@@ -1026,7 +1040,7 @@ checkByteCodeFromObject hsc_env mod_sum = do
           -- that the one we have on disk would be suitable as well.
           linkable <- unsafeInterleaveIO $ do
             bco <- ByteCode.readBinByteCode hsc_env obj_fn
-            return $ mkOnlyModuleByteCodeLinkable obj_date bco
+            return $ mkOnlyModuleByteCodeLinkable bco
           return $ UpToDateItem linkable
     _ -> return $ outOfDateItemBecause MissingBytecode Nothing
 
@@ -1036,9 +1050,11 @@ checkByteCodeFromIfaceCoreBindings :: HscEnv -> ModIface -> ModSummary -> IO (Ma
 checkByteCodeFromIfaceCoreBindings _hsc_env iface mod_sum = do
     let
       this_mod   = ms_mod mod_sum
-      if_date    = fromJust $ ms_iface_date mod_sum
+      -- This hash isn't used, initWholeCoreBindings will replace it
+      -- with a real linkable with bytecode that has a hash.
+      wcb_hash   = panic "linkableHash: WholeCoreBindingsLinkable"
     case iface_core_bindings iface (ms_location mod_sum) of
-      Just fi -> return $ UpToDateItem (Linkable if_date this_mod fi)
+      Just fi -> return $ UpToDateItem (Linkable wcb_hash this_mod fi)
       _ -> return $ outOfDateItemBecause MissingBytecode Nothing
 
 --------------------------------------------------------------
@@ -1099,12 +1115,7 @@ loadIfaceByteCode hsc_env iface location type_env =
   where
     compile decls = do
       bco <- compileWholeCoreBindings hsc_env type_env decls
-      linkable $ pure $ DotGBC bco
-
-    linkable parts = do
-      if_time <- modificationTimeIfExists (ml_hi_file_ospath location)
-      time <- maybe getCurrentTime pure if_time
-      return $! Linkable time (mi_module iface) parts
+      return $! Linkable (gbc_hash bco) (mi_module iface) (pure (DotGBC bco))
 
 loadIfaceByteCodeLazy ::
   HscEnv ->
@@ -1121,12 +1132,7 @@ loadIfaceByteCodeLazy hsc_env iface location type_env =
     compile decls = do
       bco <- unsafeInterleaveIO $ do
           compileWholeCoreBindings hsc_env type_env decls
-      linkable bco
-
-    linkable parts = do
-      if_time <- modificationTimeIfExists (ml_hi_file_ospath location)
-      time <- maybe getCurrentTime pure if_time
-      return $!Linkable time (mi_module iface) parts
+      return $! Linkable (gbc_hash bco) (mi_module iface) bco
 
 -- | If the 'Linkable' contains Core bindings loaded from an interface, replace
 -- them with a lazy IO thunk that compiles them to bytecode and foreign objects,
@@ -1164,12 +1170,13 @@ initWholeCoreBindings hsc_env iface details (RecompLinkables bc o) = do
 
     go :: RecompBytecodeLinkable -> IO (Maybe (LinkableWith ModuleByteCode))
     go (NormalLinkable l) = pure l
-    go (WholeCoreBindingsLinkable wcbl) =
-      fmap Just $ for wcbl $ \wcb -> do
-        add_iface_to_hpt iface details hsc_env
-        bco <- unsafeInterleaveIO $ do
-            compileWholeCoreBindings hsc_env type_env wcb
-        pure bco
+    go (WholeCoreBindingsLinkable wcbl) = do
+      add_iface_to_hpt iface details hsc_env
+      bco <- unsafeInterleaveIO $ do
+          compileWholeCoreBindings hsc_env type_env (linkableParts wcbl)
+      -- We need to fill in the hash over here, replacing the panic
+      -- because WholeCoreBindingsLinkable doesn't have a hash.
+      pure $ Just $ Linkable (gbc_hash bco) (linkableModule wcbl) bco
 
 -- | Hydrate interface Core bindings and compile them to bytecode.
 --
@@ -2279,11 +2286,7 @@ make user's opt into writing the files.
 generateAndWriteByteCodeLinkable :: HscEnv -> CgInteractiveGuts -> ModLocation -> IO (LinkableWith ModuleByteCode)
 generateAndWriteByteCodeLinkable hsc_env cgguts mod_location = do
   bco_object <- generateAndWriteByteCode hsc_env cgguts mod_location
-  -- Either, get the same time as the .gbc file if it exists, or just the current time.
-  -- It's important the time of the linkable matches the time of the .gbc file for recompilation
-  -- checking.
-  bco_time <- maybe getCurrentTime pure =<< modificationTimeIfExists (ml_bytecode_file_ospath mod_location)
-  return $ mkOnlyModuleByteCodeLinkable bco_time bco_object
+  return $ mkOnlyModuleByteCodeLinkable bco_object
 
 mkModuleByteCode :: HscEnv -> Module -> ModLocation -> CgInteractiveGuts -> IO ModuleByteCode
 mkModuleByteCode hsc_env mod mod_location cgguts = do
@@ -2298,9 +2301,8 @@ generateFreshByteCodeLinkable :: HscEnv
   -> ModLocation
   -> IO Linkable
 generateFreshByteCodeLinkable hsc_env mod_name cgguts mod_location = do
-  bco_time <- getCurrentTime
   bco_object <- mkModuleByteCode hsc_env (mkHomeModule (hsc_home_unit hsc_env) mod_name) mod_location cgguts
-  return $ mkModuleByteCodeLinkable bco_time bco_object
+  return $ mkModuleByteCodeLinkable bco_object
 ------------------------------
 
 hscCompileCmmFile :: HscEnv -> FilePath -> FilePath -> FilePath -> IO (Maybe FilePath)
@@ -2903,10 +2905,9 @@ hscCompileCoreExpr' hsc_env srcspan ds_expr = do
                 [] -- spt entries
 
       {- load it -}
-      bco_time <- getCurrentTime
       mbc <- ByteCode.mkModuleByteCode this_mod bcos []
       (mods_needed, units_needed) <- loadDecls interp hsc_env srcspan $
-        Linkable bco_time this_mod $ NE.singleton (DotGBC mbc)
+        mkModuleByteCodeLinkable mbc
       -- Get the foreign reference to the name we should have just loaded.
       mhvs <- lookupFromLoadedEnv interp (idName binding_id)
       {- Get the HValue for the root -}
