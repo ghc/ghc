@@ -9,6 +9,7 @@ module GHC.Linker.Types
    ( Loader (..)
    , LoaderState (..)
    , uninitializedLoader
+   , loadedDependentsClosure
 
    -- * Bytecode Loader State
    , BytecodeLoaderState(..)
@@ -181,6 +182,21 @@ data LoaderState = LoaderState
     , objs_loaded :: !(LinkableSet LinkableUsage)
         -- ^ And the currently-loaded compiled modules (home package)
 
+    , loaded_deps :: !(ModuleEnv ModuleSet)
+        -- ^ For each loaded home bco module, its dependencies at the time of the load
+        -- A bco directly references its dependencies, so when
+        -- a bco is unload/replaced, we must replace everything
+        -- that depends on it as well.
+        --
+        -- This is finer than the dependency edges in the module graph,
+        -- we only record an edge if there is an external name to the module
+        -- in the bytecode itself, so dependencies which aren't referred to
+        -- in the compiled bytecode aren't recorded.
+        --
+        -- For object code, we can't do this optimisation, so we use
+        -- the module graph instead.
+        -- See Note [Automatically reloading stale linkables] in GHC.Linker.Loader
+
     , pkgs_loaded :: !PkgsLoaded
         -- ^ The currently-loaded packages;
         -- haskell libraries, system libraries, transitive dependencies
@@ -251,6 +267,23 @@ emptyBytecodeState = BytecodeState
     { bco_linker_env = emptyLinkerEnv
     , bco_linked_breaks = emptyLinkedBreaks
     }
+
+-- | Add every loaded module that transitively refers to one of the given
+-- modules, following the edges in loaded_deps.
+-- See Note [Automatically reloading stale linkables] in GHC.Linker.Loader
+loadedDependentsClosure :: LoaderState -> ModuleSet -> ModuleSet
+loadedDependentsClosure pls mods
+  | isEmptyModuleSet mods = mods
+  | otherwise = go mods
+  where
+    go vs
+      | null new  = vs
+      | otherwise = go (extendModuleSetList vs new)
+      where
+        -- The result is a set, so the order of the keys doesn't matter.
+        new = nonDetModuleEnvKeys (filterModuleEnv refers_to (loaded_deps pls))
+        refers_to m ds = not (m `elemModuleSet` vs)
+                      && not (isEmptyModuleSet (ds `intersectModuleSet` vs))
 
 
 -- Some parts of the compiler can be used to load bytecode into either the home package or
