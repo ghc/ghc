@@ -1,0 +1,6 @@
+object suffixes swapped: True
+g = f + 1, with f = 1: 2
+g again: 2
+g after A is recompiled with f = 3: 4
+g again: 4
+times B computed g (the first load and one reload): 2

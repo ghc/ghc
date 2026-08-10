@@ -1,0 +1,13 @@
+section: ghc-lib
+synopsis: Automatically reload stale linkables
+issues: #27606
+mrs: !16583
+
+description: {
+    If we are asked to link a module whose code has changed, the old code,
+    and everything that refers to it, is reloaded so that clients don't
+    explicitly have to keep track of what to unload.
+
+    Also introduce ``unloadModules`` to explicitly unload modules in API
+    clients.
+}

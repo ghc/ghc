@@ -41,7 +41,7 @@ import qualified GHC.Unit.Home.Graph as HUG
 import GHC.Data.Maybe
 
 import Control.Applicative
-import Control.Monad (forM_, unless, when)
+import Control.Monad (filterM, foldM, forM_, unless, when)
 
 import System.Directory (doesFileExist)
 
@@ -65,6 +65,10 @@ data LinkDeps = LinkDeps
   , ldAllLinkables    :: [LinkableUsage]
   , ldUnits           :: [UnitId]
   , ldNeededUnits     :: UniqDSet UnitId
+  , ldStaleModules    :: ModuleSet
+    -- ^ Loaded modules whose code no longer matches the home unit graph;
+    -- we must drop them before loading their replacements.
+    -- See Note [Automatically reloading stale linkables] in GHC.Linker.Loader
   }
 
 -- | Find all the packages and linkables that a set of modules depends on
@@ -108,15 +112,37 @@ get_link_deps opts interp pls span mods = do
       let
         -- 2.  Exclude ones already linked
         --      Main reason: avoid findModule calls in get_linkable
-        (mods_needed, links_got) = partitionWith split_mods mods_s
+        (mods_unlinked, links_linked) = partitionWith (split_mods emptyModuleSet) mods_s
         pkgs_needed = eltsUDFM $ getUniqDSet pkgs_s `minusUDFM` pkgs_loaded pls
 
-        split_mods mod =
+        split_mods stale_mods mod
+          | mod `elemModuleSet` stale_mods = Left mod
+          | otherwise =
             let is_linked = lookupModuleEnv (objs_loaded pls) mod
                             <|> lookupModuleEnv (bcos_loaded pls) mod
             in case is_linked of
                  Just linkable -> Right linkable
                  Nothing -> Left mod
+
+        -- Find linked modules whose hash disagrees with the home unit graph.
+        -- See Note [Automatically reloading stale linkables] in GHC.Linker.Loader
+      stale_direct <- foldM add_if_stale [] links_linked
+      let stale_objects = filter is_loaded_object stale_direct
+        -- Changed objects invalidate the loaded objects that transitively
+        -- depend on them.
+        -- See Note [Automatically reloading stale linkables] in GHC.Linker.Loader
+      object_taint <-
+        if null stale_objects
+          then pure []
+          else filterM (depends_on_stale stale_objects)
+                 [ m | m <- mods_s
+                     , is_loaded_object m
+                     , m `notElem` stale_direct ]
+      let stale = loadedDependentsClosure pls
+                    (mkModuleSet (stale_direct ++ object_taint))
+          (mods_needed, links_got)
+            | isEmptyModuleSet stale = (mods_unlinked, links_linked)
+            | otherwise = partitionWith (split_mods stale) mods_s
 
         -- 3.  For each dependent module, find its linkable
         --     This will either be in the HPT or (in the case of one-shot
@@ -133,6 +159,7 @@ get_link_deps opts interp pls span mods = do
           , ldAllLinkables    = lnks
           , ldUnits           = pkgs_needed
           , ldNeededUnits     = pkgs_s
+          , ldStaleModules    = stale
           }
         -- Make sure we do not retain 'Linkable' by evaluating '[LinkableUsage]'
         link_deps =
@@ -142,6 +169,22 @@ get_link_deps opts interp pls span mods = do
   where
     unit_env = ldUnitEnv opts
     relevant_mods = filterOut isInteractiveModule mods
+
+    add_if_stale acc lu =
+      HUG.lookupHugByModule m (ue_home_unit_graph unit_env) >>= \case
+        Just hmi
+          | Just l <- homeModLinkable hmi
+          , linkableHash l /= linkableHash lu
+          -> pure (m : acc)
+        _ -> pure acc
+      where m = linkableModule lu
+
+    is_loaded_object m =
+      elemModuleEnv m (objs_loaded pls) && not (elemModuleEnv m (bcos_loaded pls))
+
+    depends_on_stale stale_objects m = do
+      (deps, _) <- ldGetDependencies opts [m]
+      pure (any (`elem` stale_objects) deps)
 
     no_obj :: Outputable a => a -> IO b
     no_obj mod = dieWith opts span $
