@@ -1,0 +1,5 @@
+g + c, with f = 1 and c = 100: 102
+g + c again: 102
+g + c after A is recompiled with f = 3: 104
+g + c again: 104
+times C computed c (C must not be reloaded): 1

@@ -17,12 +17,18 @@ import System.Environment (getArgs)
 
 main :: IO ()
 main = do
-  [libdir] <- getArgs
-  let setup = setupSession $ \df -> df { ghcLink = LinkInMemory }
+  libdir:rest <- getArgs
+  let strat = case rest of
+        []         -> Nothing
+        ["purge"]  -> Just UnloadStrategyPurge
+        ["unload"] -> Just UnloadStrategyUnload
+        _          -> error "usage: T27606c <libdir> [purge|unload]"
+      setup s = setupSession $ \df ->
+        df { ghcLink = LinkInMemory, unloadStrategy = s }
   writeA 1
   writeC
   runGhc (Just libdir) $ do
-    setup ["B.hs", "C.hs"]
+    setup strat ["B.hs", "C.hs"]
     _ <- load LoadAllTargets
     setContext [ IIDecl (simpleImportDecl (mkModuleName "Prelude"))
                , IIDecl (simpleImportDecl (mkModuleName "A"))
@@ -33,7 +39,7 @@ main = do
     evalInt "g + c" >>= report "g + c again"
 
     liftIO $ writeA 3
-    recompile libdir (setup ["A.hs"]) "A" pure >>= updateHug
+    recompile libdir (setup Nothing ["A.hs"]) "A" pure >>= updateHug
 
     evalInt "g + c" >>= report "g + c after A is recompiled with f = 3"
     evalInt "g + c" >>= report "g + c again"
