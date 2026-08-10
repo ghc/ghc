@@ -113,6 +113,7 @@ data Message a where
 
   -- | Add entries to the Static Pointer Table
   AddSptEntry :: Fingerprint -> HValueRef -> Message ()
+  RemoveSptEntry :: Fingerprint -> Message ()
 
   -- | Malloc some data and return a 'RemotePtr' to it
   MallocData :: ByteString -> Message (RemotePtr ())
@@ -611,6 +612,7 @@ getMessage = do
       40 -> Msg <$> (WhereFrom <$> get)
       41 -> Msg <$> (CustomMessage <$> get <*> get)
       43 -> Msg <$> PurgeObj <$> get
+      44 -> Msg <$> RemoveSptEntry <$> get
       _  -> error $ "Unknown Message code " ++ (show b)
 
 putMessage :: Message a -> Put
@@ -659,6 +661,7 @@ putMessage m = case m of
   WhereFrom a                 -> putWord8 40 >> put a
   CustomMessage tag payload   -> putWord8 41 >> put tag >> put payload
   PurgeObj str                -> putWord8 43 >> put str
+  RemoveSptEntry fpr          -> putWord8 44 >> put fpr
 
 {-
 Note [Parallelize CreateBCOs serialization]

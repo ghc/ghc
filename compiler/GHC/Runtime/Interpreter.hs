@@ -17,6 +17,7 @@ module GHC.Runtime.Interpreter
   , mallocData
   , createBCOs
   , addSptEntry
+  , removeSptEntry
   , mkCostCentres
   , costCentreStackInfo
   , newBreakArray
@@ -373,6 +374,10 @@ addSptEntry :: Interp -> Fingerprint -> ForeignHValue -> IO ()
 addSptEntry interp fpr ref =
   withForeignRef ref $ \val ->
     interpCmd interp (AddSptEntry fpr val)
+
+removeSptEntry :: Interp -> Fingerprint -> IO ()
+removeSptEntry interp fpr =
+  interpCmd interp (RemoveSptEntry fpr)
 
 costCentreStackInfo :: Interp -> RemotePtr CostCentreStack -> IO [String]
 costCentreStackInfo interp ccs =
