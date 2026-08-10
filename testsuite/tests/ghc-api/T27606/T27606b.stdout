@@ -1,0 +1,5 @@
+g = f + 1, with f = 1: 2
+loaded modules: ["A","B"]
+g after A is recompiled with f = 3: 4
+f: 3
+loaded modules after unloadModules [A]: []

@@ -9,6 +9,14 @@ test('T27606a',
      multimod_compile_and_run,
      ['T27606a', '-package ghc'])
 
+test('T27606b',
+     [extra_run_opts(f'"{config.libdir}"'),
+      extra_files(['Common.hs', 'B.hs']),
+      req_rts_linker,
+      when(arch('wasm32'), skip)],
+     multimod_compile_and_run,
+     ['T27606b', '-package ghc'])
+
 test('T27606c',
      [extra_run_opts(f'"{config.libdir}"'),
       extra_files(['Common.hs', 'B.hs']),
@@ -16,6 +24,15 @@ test('T27606c',
       when(arch('wasm32'), skip)],
      multimod_compile_and_run,
      ['T27606c', '-package ghc'])
+
+test('T27606d',
+     [extra_run_opts(f'"{config.libdir}"'),
+      extra_files(['Common.hs']),
+      req_rts_linker,
+      req_c,
+      when(arch('wasm32'), skip)],
+     multimod_compile_and_run,
+     ['T27606d', '-package ghc'])
 
 # The program has to be dynamically linked for its interpreter to load
 # .dyn_o files.
