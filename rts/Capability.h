@@ -328,6 +328,7 @@ bool yieldCapability (Capability** pCap, Task *task, bool gcAllowed);
 
 // Wakes up a worker thread on just one Capability, used when we
 // need to service some global event.
+// If a task holds the Capability, prodCapability interrupts it instead.
 //
 void prodOneCapability (void);
 void prodCapability (Capability *cap);
