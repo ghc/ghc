@@ -394,11 +394,15 @@ slowArgs platform args sccProfilingEnabled  -- careful: reps contains voids (V),
         this_pat   = (N, Just (mkLblExpr stg_ap_pat)) : call_args
         save_cccs  = [(N, Just (mkLblExpr save_cccs_lbl)), (N, Just $ cccsExpr platform)]
         save_cccs_lbl = mkCmmRetInfoLabel rtsUnitId (fsLit $ "stg_restore_cccs_" ++ arg_reps)
-        arg_reps = case maximum (fmap fst args1) of
-            V64 -> "v64"
-            V32 -> "v32"
-            V16 -> "v16"
-            _   -> "d"
+        arg_reps
+          -- Don't use _v* variants if XMM registers are disabled for parameter passing.
+          -- See Note [realArgRegsCover].
+          | pc_MAX_Real_XMM_REG (platformConstants platform) == 0 = "d"
+          | otherwise = case maximum (fmap fst args1) of
+              V64 -> "v64"
+              V32 -> "v32"
+              V16 -> "v16"
+              _   -> "d"
 
 
 

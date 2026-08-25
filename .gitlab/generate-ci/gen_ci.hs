@@ -603,7 +603,7 @@ alpineVariables arch = mconcat $
   , brokenTest "encoding004" "due to lack of locale support"
   , brokenTest "T10458" "#17869"
   ] ++
-  [ mconcat [ brokenTest test "#25498" | test <- ["simd009", "T25169"] ]
+  [ mconcat [ brokenTest test "#25498" | test <- ["simd009"] ]
   | I386 <- [arch]
   ] ++
   [ -- Bootstrap compiler has incorrectly configured target triple #25200

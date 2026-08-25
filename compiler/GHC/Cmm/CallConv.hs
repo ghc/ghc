@@ -73,13 +73,12 @@ assignArgumentsPos profile off conv arg_ty reps = (stk_off, assignments)
                                     | otherwise      = int
         where vec = case regs of
                       AvailRegs vs fs ds ls (s:ss)
-                        | passVectorInReg w profile
-                          -> let reg_class = case w of
-                                    W128 -> XmmReg
-                                    W256 -> YmmReg
-                                    W512 -> ZmmReg
-                                    _    -> panic "CmmCallConv.assignArgumentsPos: Invalid vector width"
-                              in k (RegisterParam (reg_class s), AvailRegs vs fs ds ls ss)
+                        -> let reg_class = case w of
+                                  W128 -> XmmReg
+                                  W256 -> YmmReg
+                                  W512 -> ZmmReg
+                                  _    -> panic "CmmCallConv.assignArgumentsPos: Invalid vector width"
+                            in k (RegisterParam (reg_class s), AvailRegs vs fs ds ls ss)
                       _ -> (assts, r:rs)
               float = case (w, regs) of
                         (W32, AvailRegs vs fs ds ls (s:ss))
@@ -113,13 +112,6 @@ passFloatArgsInXmm platform =
     ArchX86_64 -> True
     ArchX86    -> False
     _          -> False
-
--- We used to spill vector registers to the stack since the LLVM backend didn't
--- support vector registers in its calling convention. However, this has now
--- been fixed. This function remains only as a convenient way to re-enable
--- spilling when debugging code generation.
-passVectorInReg :: Width -> Profile -> Bool
-passVectorInReg _ _ = True
 
 assignStack :: Platform -> ByteOff -> (a -> CmmType) -> [a]
             -> (
@@ -317,4 +309,14 @@ backend is liable to compile code using e.g. the ZMM1 STG register to uses of
 X86 machine registers xmm1, xmm2, xmm3, xmm4, instead of just zmm1. This would
 mean that LLVM produces ABI-incompatible code that would result in segfaults in
 the RTS.
+
+On platforms that do not pass vector arguments in registers (those with
+MAX_REAL_XMM_REG == 0, e.g. i386), SCALAR_ARG_REGS already covers all
+argument-passing registers. Code that selects a variant must then pick _d,
+as the vector variants will be stubs that fail at runtime (see rts/Jumps.h).
+This includes:
+
+  - threadStackOverflow in rts/Threads.c ("stg_stack_underflow_frame"),
+  - GHC.StgToCmm.Layout.slowArgs ("stg_restore_cccs" for over-saturated calls),
+  - stgRestoreCCCSInfo in utils/genapply ("stg_restore_cccs" in AutoApply.cmm).
 -}

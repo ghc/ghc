@@ -748,6 +748,9 @@ threadStackOverflow (Capability *cap, StgTSO *tso)
 
             // See Note [realArgRegsCover] in GHC.Cmm.CallConv.
             switch (vectorSupportGlobalVar) {
+#if MAX_REAL_XMM_REG > 0
+              // These variants are only usable if we use
+              // real XMM registers for parameter passing.
               case 3:
                 frame->info = &stg_stack_underflow_frame_v64_info;
                 break;
@@ -757,6 +760,7 @@ threadStackOverflow (Capability *cap, StgTSO *tso)
               case 1:
                 frame->info = &stg_stack_underflow_frame_v16_info;
                 break;
+#endif
               default:
                 frame->info = &stg_stack_underflow_frame_d_info;
                 break;

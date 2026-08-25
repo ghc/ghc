@@ -1,0 +1,4 @@
+section: codegen
+synopsis: Fix calling convention for SIMD vectors on i386
+issues: #27745
+mrs: !16768

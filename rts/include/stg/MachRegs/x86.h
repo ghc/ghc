@@ -38,28 +38,20 @@
 #endif
 #define REG_MachSp  esp
 
-#define REG_XMM1    xmm0
-#define REG_XMM2    xmm1
-#define REG_XMM3    xmm2
-#define REG_XMM4    xmm3
-
-#define REG_YMM1    ymm0
-#define REG_YMM2    ymm1
-#define REG_YMM3    ymm2
-#define REG_YMM4    ymm3
-
-#define REG_ZMM1    zmm0
-#define REG_ZMM2    zmm1
-#define REG_ZMM3    zmm2
-#define REG_ZMM4    zmm3
+/*
+XMM/YMM/ZMM registers can only be enabled if the definition of ghccc in LLVM
+also enables them (see X86CallingConv.td in LLVM).
+As ghccc does not pass vector arguments in registers on i386 (and we have
+no plans to change that), we disable XMM/YMM/ZMM registers on i386 (see #27745).
+*/
 
 #define MAX_REAL_VANILLA_REG 1  /* always, since it defines the entry conv */
 #define MAX_REAL_FLOAT_REG   0
 #define MAX_REAL_DOUBLE_REG  0
 #define MAX_REAL_LONG_REG    0
-#define MAX_REAL_XMM_REG     4
-#define MAX_REAL_YMM_REG     4
-#define MAX_REAL_ZMM_REG     4
+#define MAX_REAL_XMM_REG     0
+#define MAX_REAL_YMM_REG     0
+#define MAX_REAL_ZMM_REG     0
 
 /* -----------------------------------------------------------------------------
   The x86-64 register mapping

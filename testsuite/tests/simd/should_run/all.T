@@ -184,9 +184,11 @@ test('T28330'
     , multimod_compile_and_run
     , ['T28330', '-O -ticky'])
 
-test('T25169', [when(arch('i386'), expect_broken_for(25498, ['optllvm']))], compile_and_run, [''])
+test('T25169', [], compile_and_run, [''])
 test('T25455', [], compile_and_run, [''])
 test('T25486', [], compile_and_run, [''])
+test('T27745', [unless(have_llvm(), skip)], multimod_compile_and_run, ['T27745', ''])
+test('T27745prof', [req_profiling], compile_and_run, ['-prof'])
 
 test('T26410_ffi'
     , [ only_ways(llvm_ways) # SIMD NCG TODO: support 512-bit wide vectors

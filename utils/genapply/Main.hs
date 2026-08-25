@@ -404,11 +404,12 @@ mkJumpSaveCCCS targetInfo jump live args =
   text "jump_SAVE_CCCS" <> parens (hcat (punctuate comma (restoreCCCS_info : jump : map text liveRegs))) <+> semi
   where
     liveRegs = mkJumpLiveRegs targetInfo live args
-    restoreCCCS_info = text (stgRestoreCCCSInfo args)
+    restoreCCCS_info = text (stgRestoreCCCSInfo targetInfo args)
 
-stgRestoreCCCSInfo :: [ArgRep] -> String
-stgRestoreCCCSInfo args
+stgRestoreCCCSInfo :: TargetInfo -> [ArgRep] -> String
+stgRestoreCCCSInfo targetInfo args
   | null args
+  || maxRealXmmReg targetInfo == 0 -- See Note [realArgRegsCover]
   = "stg_restore_cccs_d_info"
   | otherwise
   = case maximum args of
@@ -669,7 +670,7 @@ genMkPAP targetInfo@TargetInfo {..} macro jump live _ticker disamb
                (if prof
                  then
                    loadSpWordOff "W_" (sp_stk_args + stack_args_size - 3)
-                     <> text " = " <> text (stgRestoreCCCSInfo args) <> semi $$
+                     <> text " = " <> text (stgRestoreCCCSInfo targetInfo args) <> semi $$
                    loadSpWordOff "W_" (sp_stk_args + stack_args_size - 2)
                      <> text " = CCCS;"
                  else empty) $$
