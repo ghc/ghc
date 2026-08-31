@@ -202,8 +202,8 @@ _tt = testOneFile changers "../../_build/stage1/lib/"
  -- "../../testsuite/tests/printer/Test19850.hs" Nothing
  -- "../../testsuite/tests/printer/Test20247.hs" Nothing
  -- "../../testsuite/tests/printer/Test20258.hs" Nothing
- -- "../../testsuite/tests/printer/Test20297.hs" Nothing
- "../../testsuite/tests/printer/Test20297.hs" (Just makeDelta)
+ "../../testsuite/tests/printer/Test20297.hs" Nothing
+ -- "../../testsuite/tests/printer/Test20297.hs" (Just makeDelta)
  -- "../../testsuite/tests/printer/PprLinearArrow.hs" Nothing
  -- "../../testsuite/tests/printer/PprRecordSemi.hs" Nothing
  -- "../../testsuite/tests/printer/PprSemis.hs" Nothing
