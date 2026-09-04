@@ -400,6 +400,17 @@ GHC_IOMANAGER_ENABLE([poll], [EnableIOManagerPoll], [IOMGR_BUILD_POLL],
        fi
    fi])
 
+GHC_IOMANAGER_ENABLE([epoll], [EnableIOManagerEPoll], [IOMGR_BUILD_EPOLL],
+  [if test "$HostOS" = "mingw32"; then
+       EnableIOManagerEPoll=NO
+   else
+       AC_CHECK_HEADER([sys/epoll.h],[EnableIOManagerEPoll=YES],[],[])
+       dnl Check if epoll_pwait2 is available (Linux kernel 5.11+)
+       if test "$EnableIOManagerEPoll" = "YES"; then
+           AC_CHECK_DECLS([epoll_pwait2],[],[],[#include <sys/epoll.h>])
+       fi
+   fi])
+
 GHC_IOMANAGER_ENABLE([mio], [EnableIOManagerMIO], [IOMGR_BUILD_MIO],
   [EnableIOManagerMIO=YES])
 
@@ -420,6 +431,7 @@ if test "$HostOS" = "mingw32"; then
 else
   GHC_IOMANAGER_DEFAULT_SELECT([IOManagerNonThreadedDefault], [select], [EnableIOManagerSelect])
   GHC_IOMANAGER_DEFAULT_SELECT([IOManagerNonThreadedDefault], [selectbis], [EnableIOManagerSelectBis])
+  GHC_IOMANAGER_DEFAULT_SELECT([IOManagerNonThreadedDefault], [epoll], [EnableIOManagerEPoll])
   GHC_IOMANAGER_DEFAULT_SELECT([IOManagerNonThreadedDefault], [poll], [EnableIOManagerPoll])
   GHC_IOMANAGER_DEFAULT_SELECT([IOManagerThreadedDefault], [mio], [EnableIOManagerMIO])
 fi
@@ -438,6 +450,9 @@ GHC_IOMANAGER_DEFAULT_AC_DEFINE([IOManagerNonThreadedDefault], [non-threaded],
 
 GHC_IOMANAGER_DEFAULT_AC_DEFINE([IOManagerNonThreadedDefault], [non-threaded],
                                 [poll], [IOMGR_DEFAULT_NON_THREADED_POLL])
+
+GHC_IOMANAGER_DEFAULT_AC_DEFINE([IOManagerNonThreadedDefault], [non-threaded],
+                                [epoll], [IOMGR_DEFAULT_NON_THREADED_EPOLL])
 
 GHC_IOMANAGER_DEFAULT_AC_DEFINE([IOManagerNonThreadedDefault], [non-threaded],
                                 [winio], [IOMGR_DEFAULT_NON_THREADED_WINIO])

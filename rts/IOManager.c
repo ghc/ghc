@@ -42,6 +42,11 @@
 #include "posix/Timeout.h"
 #endif
 
+#if defined(IOMGR_ENABLED_EPOLL)
+#include "posix/EPoll.h"
+#include "posix/Timeout.h"
+#endif
+
 #if defined(IOMGR_ENABLED_MIO_POSIX)
 #include "posix/MIO.h"
 #include "Prelude.h"
@@ -140,6 +145,14 @@ parseIOManagerFlag(const char *iomgrstr, IO_MANAGER_FLAG *flag)
     else if (strcmp("poll", iomgrstr) == 0) {
 #if defined(IOMGR_ENABLED_POLL)
         *flag = IO_MNGR_FLAG_POLL;
+        return IOManagerAvailable;
+#else
+        return IOManagerUnavailable;
+#endif
+    }
+    else if (strcmp("epoll", iomgrstr) == 0) {
+#if defined(IOMGR_ENABLED_EPOLL)
+        *flag = IO_MNGR_FLAG_EPOLL;
         return IOManagerAvailable;
 #else
         return IOManagerUnavailable;
@@ -248,6 +261,8 @@ void selectIOManager(void)
             iomgr_type = IO_MANAGER_SELECTBIS;
 #elif defined(IOMGR_DEFAULT_NON_THREADED_POLL)
             iomgr_type = IO_MANAGER_POLL;
+#elif defined(IOMGR_DEFAULT_NON_THREADED_EPOLL)
+            iomgr_type = IO_MANAGER_EPOLL;
 #elif defined(IOMGR_DEFAULT_NON_THREADED_WINIO)
             iomgr_type = IO_MANAGER_WINIO;
 #elif defined(IOMGR_DEFAULT_NON_THREADED_WIN32_LEGACY)
@@ -273,6 +288,12 @@ void selectIOManager(void)
 #if defined(IOMGR_ENABLED_POLL)
         case IO_MNGR_FLAG_POLL:
             iomgr_type = IO_MANAGER_POLL;
+            break;
+#endif
+
+#if defined(IOMGR_ENABLED_EPOLL)
+        case IO_MNGR_FLAG_EPOLL:
+            iomgr_type = IO_MANAGER_EPOLL;
             break;
 #endif
 
@@ -321,6 +342,11 @@ void selectIOManager(void)
             rts_IOManagerFeatures = IOMgrInRTS;
             break;
 #endif
+#if defined(IOMGR_ENABLED_EPOLL)
+        case IO_MANAGER_EPOLL:
+            rts_IOManagerFeatures = IOMgrInRTS;
+            break;
+#endif
 #if defined(IOMGR_ENABLED_MIO_POSIX)
         case IO_MANAGER_MIO_POSIX:
             rts_IOManagerFeatures = 0;
@@ -360,6 +386,10 @@ char * showIOManager(void)
 #if defined(IOMGR_ENABLED_POLL)
         case IO_MANAGER_POLL:
             return "poll";
+#endif
+#if defined(IOMGR_ENABLED_EPOLL)
+        case IO_MANAGER_EPOLL:
+            return "epoll";
 #endif
 #if defined(IOMGR_ENABLED_MIO_POSIX)
         case IO_MANAGER_MIO_POSIX:
@@ -426,6 +456,12 @@ void initCapabilityIOManager(CapIOManager *iomgr)
             break;
 #endif
 
+#if defined(IOMGR_ENABLED_EPOLL)
+        case IO_MANAGER_EPOLL:
+            initCapabilityIOManagerEPoll(iomgr);
+            break;
+#endif
+
 #if defined(IOMGR_ENABLED_WIN32_LEGACY)
         case IO_MANAGER_WIN32_LEGACY:
             iomgr->blocked_queue_hd = END_TSO_QUEUE;
@@ -464,6 +500,12 @@ void freeCapabilityIOManager(CapIOManager *iomgr)
             freeCapabilityIOManagerPoll(iomgr);
             break;
 #endif
+
+#if defined(IOMGR_ENABLED_EPOLL)
+        case IO_MANAGER_EPOLL:
+            freeCapabilityIOManagerEPoll(iomgr);
+            break;
+#endif
         default:
             break;
     }
@@ -498,6 +540,13 @@ void startIOManager(void)
         case IO_MANAGER_POLL:
             for (unsigned int i = 0; i < n_capabilities; i++) {
                 startCapabilityIOManagerPoll(getCapability(i)->iomgr);
+            }
+            break;
+#endif
+#if defined(IOMGR_ENABLED_EPOLL)
+        case IO_MANAGER_EPOLL:
+            for (unsigned int i = 0; i < n_capabilities; i++) {
+                startCapabilityIOManagerEPoll(getCapability(i)->iomgr);
             }
             break;
 #endif
@@ -562,6 +611,12 @@ restartIOManager(CapIOManager *iomgr, Capability **pcap)
 #if defined(IOMGR_ENABLED_POLL)
         case IO_MANAGER_POLL:
             startCapabilityIOManagerPoll(iomgr);
+            break;
+#endif
+
+#if defined(IOMGR_ENABLED_EPOLL)
+        case IO_MANAGER_EPOLL:
+            startCapabilityIOManagerEPoll(iomgr);
             break;
 #endif
 
@@ -683,12 +738,16 @@ void markCapabilityIOManager(evac_fn evac, void *user, CapIOManager *iomgr)
 #endif
 
 #if defined(IOMGR_ENABLED_SELECTBIS) \
- || defined(IOMGR_ENABLED_POLL)
+ || defined(IOMGR_ENABLED_POLL) \
+ || defined(IOMGR_ENABLED_EPOLL)
 #if defined(IOMGR_ENABLED_SELECTBIS)
         case IO_MANAGER_SELECTBIS:
 #endif
 #if defined(IOMGR_ENABLED_POLL)
         case IO_MANAGER_POLL:
+#endif
+#if defined(IOMGR_ENABLED_EPOLL)
+        case IO_MANAGER_EPOLL:
 #endif
             markClosureTable(evac, user, &iomgr->aiop_table);
             evac(user, (StgClosure **)(void *)&iomgr->timeout_queue);
@@ -745,6 +804,10 @@ static int installUserSignalHandler(int sig, int spi, sigset_t *mask,
 #if defined(IOMGR_ENABLED_POLL)
         case IO_MANAGER_POLL:
           return installUserSignalHandlerPoll(sig, spi, mask, nocldstop);
+#endif
+#if defined(IOMGR_ENABLED_EPOLL)
+        case IO_MANAGER_EPOLL:
+          return installUserSignalHandlerEPoll(sig, spi, mask, nocldstop);
 #endif
 #if defined(IOMGR_ENABLED_MIO_POSIX)
         case IO_MANAGER_MIO_POSIX:
@@ -807,6 +870,12 @@ void pollCompletedTimeoutsOrIO(CapIOManager *iomgr)
           break;
 #endif
 
+#if defined(IOMGR_ENABLED_EPOLL)
+        case IO_MANAGER_EPOLL:
+          pollCompletedTimeoutsOrIOEPoll(iomgr);
+          break;
+#endif
+
 #if defined(IOMGR_ENABLED_WIN32_LEGACY) || \
    (defined(IOMGR_ENABLED_WINIO) && !defined(THREADED_RTS))
 #if defined(IOMGR_ENABLED_WIN32_LEGACY)
@@ -848,6 +917,12 @@ bool awaitCompletedTimeoutsOrIO(CapIOManager *iomgr)
           break;
 #endif
 
+#if defined(IOMGR_ENABLED_EPOLL)
+        case IO_MANAGER_EPOLL:
+          awaitCompletedTimeoutsOrIOEPoll(iomgr);
+          break;
+#endif
+
 #if defined(IOMGR_ENABLED_WIN32_LEGACY) || \
    (defined(IOMGR_ENABLED_WINIO) && !defined(THREADED_RTS))
 #if defined(IOMGR_ENABLED_WIN32_LEGACY)
@@ -865,6 +940,11 @@ bool awaitCompletedTimeoutsOrIO(CapIOManager *iomgr)
     ASSERT(!emptyRunQueue(iomgr->cap) ||
            getSchedState() != SCHED_RUNNING ||
            !completed);
+
+    if (!completed) {
+        debugTrace(DEBUG_iomanager, "I/O manager was interrupted");
+    }
+
     return completed;
 }
 
@@ -892,6 +972,12 @@ void interruptIOManager(CapIOManager *iomgr)
 #if defined(IOMGR_ENABLED_POLL)
         case IO_MANAGER_POLL:
             interruptIOManagerPoll(iomgr);
+            break;
+#endif
+
+#if defined(IOMGR_ENABLED_EPOLL)
+        case IO_MANAGER_EPOLL:
+            interruptIOManagerEPoll(iomgr);
             break;
 #endif
 
@@ -984,6 +1070,10 @@ IOSubmitResult syncIOWaitReady(CapIOManager      *iomgr,
         case IO_MANAGER_POLL:
             return syncIOWaitReadyPoll(iomgr, tso, rw, fd);
 #endif
+#if defined(IOMGR_ENABLED_EPOLL)
+        case IO_MANAGER_EPOLL:
+            return syncIOWaitReadyEPoll(iomgr, tso, rw, fd);
+#endif
         default:
             barf("waitRead# / waitWrite# not available for current I/O manager");
     }
@@ -1012,6 +1102,11 @@ void syncIOCancel(CapIOManager *iomgr, StgTSO *tso)
 #if defined(IOMGR_ENABLED_POLL)
         case IO_MANAGER_POLL:
             syncIOCancelPoll(iomgr, tso);
+            break;
+#endif
+#if defined(IOMGR_ENABLED_EPOLL)
+        case IO_MANAGER_EPOLL:
+            syncIOCancelEPoll(iomgr, tso);
             break;
 #endif
 #if defined(IOMGR_ENABLED_WIN32_LEGACY)
@@ -1056,12 +1151,16 @@ bool syncDelay(CapIOManager *iomgr, StgTSO *tso, HsInt us_delay)
         }
 #endif
 #if defined(IOMGR_ENABLED_SELECTBIS) \
- || defined(IOMGR_ENABLED_POLL)
+ || defined(IOMGR_ENABLED_POLL) \
+ || defined(IOMGR_ENABLED_EPOLL)
 #if defined(IOMGR_ENABLED_SELECTBIS)
         case IO_MANAGER_SELECTBIS:
 #endif
 #if defined(IOMGR_ENABLED_POLL)
         case IO_MANAGER_POLL:
+#endif
+#if defined(IOMGR_ENABLED_EPOLL)
+        case IO_MANAGER_EPOLL:
 #endif
             return syncDelayTimeout(iomgr, tso, us_delay);
 #endif
@@ -1101,12 +1200,16 @@ void syncDelayCancel(CapIOManager *iomgr, StgTSO *tso)
             break;
 #endif
 #if defined(IOMGR_ENABLED_SELECTBIS) \
- || defined(IOMGR_ENABLED_POLL)
+ || defined(IOMGR_ENABLED_POLL) \
+ || defined(IOMGR_ENABLED_EPOLL)
 #if defined(IOMGR_ENABLED_SELECTBIS)
         case IO_MANAGER_SELECTBIS:
 #endif
 #if defined(IOMGR_ENABLED_POLL)
         case IO_MANAGER_POLL:
+#endif
+#if defined(IOMGR_ENABLED_EPOLL)
+        case IO_MANAGER_EPOLL:
 #endif
             syncDelayCancelTimeout(iomgr, tso);
             break;

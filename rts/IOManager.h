@@ -32,9 +32,6 @@
  * the RTS external API, and hence are not part of the installed public
  * rts/include headers.
  *
- * These have to be defined before the #include "BeginPrivate.h", which makes
- * all the subsequent symbols local to the shared lib.
- *
  * The exported symbols here must also have entries in RtsSymbols.c
  */
 
@@ -127,6 +124,9 @@ extern RTS_PUBLIC StgWord rts_IOManagerFeatures;
 #if defined(IOMGR_BUILD_POLL) && !defined(THREADED_RTS)
     #define IOMGR_ENABLED_POLL
 #endif
+#if defined(IOMGR_BUILD_EPOLL) && !defined(THREADED_RTS)
+    #define IOMGR_ENABLED_EPOLL
+#endif
 #if defined(IOMGR_BUILD_MIO) && defined(THREADED_RTS)
 /* For MIO, it is really two separate I/O manager implementations: one for
  * Windows and one for non-Windows. This is clear from both the C code on the
@@ -170,6 +170,8 @@ extern RTS_PUBLIC StgWord rts_IOManagerFeatures;
     #define IOMGR_DEFAULT_STR "selectbis"
 #elif defined(IOMGR_DEFAULT_NON_THREADED_POLL)
     #define IOMGR_DEFAULT_STR "poll"
+#elif defined(IOMGR_DEFAULT_NON_THREADED_EPOLL)
+    #define IOMGR_DEFAULT_STR "epoll"
 #elif defined(IOMGR_DEFAULT_NON_THREADED_WINIO)
     #define IOMGR_DEFAULT_STR "winio"
 #elif defined(IOMGR_DEFAULT_NON_THREADED_WIN32_LEGACY)
@@ -198,6 +200,11 @@ extern RTS_PUBLIC StgWord rts_IOManagerFeatures;
 #else
     #define IOMGR_ENABLED_STR_POLL ""
 #endif
+#if defined(IOMGR_ENABLED_EPOLL)
+    #define IOMGR_ENABLED_STR_EPOLL " epoll"
+#else
+    #define IOMGR_ENABLED_STR_EPOLL ""
+#endif
 #if defined(IOMGR_ENABLED_MIO_POSIX) || defined(IOMGR_ENABLED_MIO_WIN32)
     #define IOMGR_ENABLED_STR_MIO " mio"
 #else
@@ -217,6 +224,7 @@ extern RTS_PUBLIC StgWord rts_IOManagerFeatures;
           IOMGR_ENABLED_STR_SELECT \
           IOMGR_ENABLED_STR_SELECTBIS \
           IOMGR_ENABLED_STR_POLL \
+          IOMGR_ENABLED_STR_EPOLL \
           IOMGR_ENABLED_STR_MIO \
           IOMGR_ENABLED_STR_WINIO \
           IOMGR_ENABLED_STR_WIN32_LEGACY
@@ -234,6 +242,9 @@ typedef enum {
 #endif
 #if defined(IOMGR_ENABLED_POLL)
     IO_MANAGER_POLL,
+#endif
+#if defined(IOMGR_ENABLED_EPOLL)
+    IO_MANAGER_EPOLL,
 #endif
 #if defined(IOMGR_ENABLED_MIO_POSIX)
     IO_MANAGER_MIO_POSIX,

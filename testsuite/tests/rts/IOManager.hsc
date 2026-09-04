@@ -626,22 +626,26 @@ recvFullBufPtcl ptcl@(FullBufPtcl sync waitus) fd = do
 
 senderEmpty :: EmptyBufPtcl -> Fd -> [Word8] -> IO ()
 senderEmpty ptcl fd xs = do
+    myThreadId >>= flip labelThread "senderEmpty"
     mapM_ (sendEmptyBufPtcl ptcl fd) xs
     shutdown fd SHUT_WR
 
 receiverEmpty :: EmptyBufPtcl -> Fd -> IO [Word8]
-receiverEmpty ptcl fd =
+receiverEmpty ptcl fd = do
+    myThreadId >>= flip labelThread "receiverEmpty"
     untilM (recvEmptyBufPtcl ptcl fd)
 
 
 senderFull :: FullBufPtcl -> Fd -> [Word8] -> IO ()
 senderFull ptcl fd xs = do
+    myThreadId >>= flip labelThread "senderFull"
     mapM_ (sendFullBufPtcl ptcl fd) xs
     finishSendFullBufPtcl ptcl
     shutdown fd SHUT_WR
 
 receiverFull :: FullBufPtcl -> Fd -> IO [Word8]
-receiverFull ptcl fd =
+receiverFull ptcl fd = do
+    myThreadId >>= flip labelThread "receiverFull"
     untilM (recvFullBufPtcl ptcl fd)
 
 
@@ -686,14 +690,15 @@ data ReadOrWriteFirst = ReadFirst | WriteFirst
 -- threads are complete.
 --
 copyBetweenFdsN :: ReadOrWriteFirst -> Int -> Fd -> Fd -> IO [[Word8]]
-copyBetweenFdsN rw n fdFrom fdTo = do
-    result <-
-      runConcurrently $
-        sequenceA
-          [ Concurrently (copyBetweenFds rw fdFrom fdTo)
-          | _i <- [0..n-1] ]
-    shutdown fdTo SHUT_WR
-    return result
+copyBetweenFdsN rw n fdFrom fdTo =
+    runConcurrently
+      (sequenceA
+         [ Concurrently (do tid <- myThreadId
+                            labelThread tid ("copyBetweenFds " ++ show i)
+                            copyBetweenFds rw fdFrom fdTo)
+         | i <- [0..n-1] ])
+
+    `finally` shutdown fdTo SHUT_WR
 
 
 copyBetweenFds :: ReadOrWriteFirst -> Fd -> Fd -> IO [Word8]
@@ -1019,7 +1024,10 @@ data Async a = Async
 async :: IO a -> IO (Async a)
 async = \action -> do
    var <- newEmptyTMVarIO
-   t <- forkFinally action (\r -> atomically $ putTMVar var r)
+   t <- forkFinally (do tid <- myThreadId
+                        labelThread tid "async worker"
+                        action)
+                    (\r -> atomically $ putTMVar var r)
    return (Async t (readTMVar var))
 
 withAsync :: IO a -> (Async a -> IO b) -> IO b

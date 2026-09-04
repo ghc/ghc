@@ -599,7 +599,8 @@ library
                      wasm/blocker.cmm
                      wasm/scheduler.cmm
       else
-         c-sources: posix/GetEnv.c
+         c-sources: posix/EPoll.c
+                    posix/GetEnv.c
                     posix/GetTime.c
                     posix/Ticker.c
                     posix/OSMem.c

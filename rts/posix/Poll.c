@@ -352,6 +352,8 @@ static void notifyIOCompletion(CapIOManager *iomgr, StgAsyncIOOp *aiop)
             IF_NONMOVING_WRITE_BARRIER_ENABLED {
                 updateRemembSetPushClosure(iomgr->cap, (StgClosure *)aiop);
             }
+            //UNNECESSARY! removeFromTables calls removeCompactClosureTable
+            // which already does this!
             break;
         }
         case NotifyMVar:

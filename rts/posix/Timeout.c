@@ -22,11 +22,11 @@
 #include <limits.h>
 
 
-/* Currently only used by the poll I/O manager, but in future may be used by
-   several in-RTS I/O managers.
+/* Used by several in-RTS I/O managers.
  */
 #if defined(IOMGR_ENABLED_SELECTBIS) \
- || defined(IOMGR_ENABLED_POLL)
+ || defined(IOMGR_ENABLED_POLL) \
+ || defined(IOMGR_ENABLED_EPOLL)
 
 bool syncDelayTimeout(CapIOManager *iomgr, StgTSO *tso, HsInt us_delay)
 {
@@ -162,8 +162,8 @@ Time timeoutWaitTime(CapIOManager *iomgr, bool wait, Time now)
 
 
 /* Convert the result of timeoutWaitTime into the timeout representation
- * used by poll(). This representation uses millisecond precision with special
- * values 0 and -1 for no wait and indefinite wait.
+ * used by poll() and epoll_wait(). This representation uses millisecond
+ * precision with special values 0 and -1 for no wait and indefinite wait.
  */
 int timeoutAsPollTimeout(Time waittime)
 {

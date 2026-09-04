@@ -1509,6 +1509,7 @@ I/O manager name Platforms RTS way
 ``select``       Posix     Non-threaded
 ``selectbis``    Posix     Non-threaded
 ``poll``         Posix(*)  Non-threaded
+``epoll``        Linux     Non-threaded
 ``mio``          All       Threaded
 ``win32-legacy`` Windows   Non-threaded
 ``winio``        Windows   Both
@@ -1617,6 +1618,21 @@ terminate.
 This I/O manager is not available on macOS due to the ``poll()`` API not
 working for all file types on macOS. Specifically the macOS man page for
 ``poll`` documents that it does not work for device files.
+
+The ``epoll`` I/O manager
+~~~~~~~~~~~~~~~~~~~~~~~~~
+This I/O manager based on the Linux ``epoll`` API. It supports waiting on I/O
+readiness for non-blocking file descriptors (i.e. not disk files). It is
+implemented within the RTS and is currently available only in the non-threaded
+RTS.
+
+It scales well for I/O readiness notification: costing O(1) in the number of
+threads that are waiting on I/O simultaneously. It scales well for timers:
+most timer operations cost O(log n) in the number of simultaneous timers.
+
+Timer resolution: this I/O manager supports nanosecond precision timers on
+Linux 5.11 or later (supporting `epoll_pwait2()`), or millisecond precision on
+older Linux versons.
 
 The ``mio`` I/O manager
 ~~~~~~~~~~~~~~~~~~~~~~~

@@ -62,7 +62,8 @@ struct _CapIOManager {
 
 #if defined(IOMGR_ENABLED_SELECT) \
  || defined(IOMGR_ENABLED_SELECTBIS) \
- || defined(IOMGR_ENABLED_POLL)
+ || defined(IOMGR_ENABLED_POLL) \
+ || defined(IOMGR_ENABLED_EPOLL)
 #if defined(HAVE_PREEMPTION)
     /* FDs for waking up the I/O manager when it is blocked waiting */
     int interrupt_fd_r, interrupt_fd_w;
@@ -86,6 +87,31 @@ struct _CapIOManager {
 #if defined(IOMGR_ENABLED_POLL)
     /* Auxiliary table with size and indexes matching the aiop_table. */
     struct pollfd *aiop_poll_table;
+#endif
+
+#if defined(IOMGR_ENABLED_EPOLL)
+    /* epoll file descriptor */
+    int epoll_fd;
+
+    /* Data structures to group all IOOpCodeWaitRead/Write AIOPs by their fd
+     * and r/w direction. We use two auxiliary tables:
+     * - aiop_fd_list_table, indexed by fd, for the list heads;
+     * - aiop_fd_list_elem_table, index by AIOP ix, for the list elements.
+     */
+    struct aiop_fd_list {
+        int read_head;      /* per-fd list head of IOOpCodeWaitRead aiops */
+        int write_head;     /* per-fd list head of IOOpCodeWaitWrite aiops */
+    } *aiop_fd_list_table;  /* indexed by fd */
+    struct aiop_fd_list_elem {
+        int next;           /* index of next aiop, or -1 for list end */
+    } *aiop_fd_list_elem_table; /* size and indexes matches the aiop_table */
+
+    /* Capacity of the tables indexed by fd, including aiop_fd_list_table
+     * and epoll_cookie_table. */
+    int fd_table_capacity;
+
+    /* Auxiliary per-fd cookie table for detecting stale epoll notifications */
+    uint16_t *epoll_cookie_table;
 #endif
 
 #if defined(IOMGR_ENABLED_WIN32_LEGACY)
@@ -169,7 +195,8 @@ INLINE_HEADER void setTsoIOOpOutcome (StgTSO *tso,
 }
 
 #if defined(IOMGR_ENABLED_SELECTBIS) \
- || defined(IOMGR_ENABLED_POLL)
+ || defined(IOMGR_ENABLED_POLL) \
+ || defined(IOMGR_ENABLED_EPOLL)
 /* Whether the poll and selectbis I/O managers must poll without waiting. The
  * special fds alone do not need it: the interrupt fd only matters when we
  * wait, and the signal pipe only when a signal is pending.

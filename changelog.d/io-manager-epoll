@@ -1,0 +1,15 @@
+section: rts
+synopsis: New epoll I/O manager
+mrs: !11588
+issues: #27781
+description:
+  Added a new I/O manager based on epoll. This is available for the
+  non-threaded RTS on Linux.
+
+  Compared to existing I/O managers in the non-threaded RTS, the epoll
+  I/O manager scales much better, costing O(1) in the number of threads
+  that are waiting on I/O simultaneously. It also supports O(log n)
+  timer operations.
+
+  For Linux, this brings the non-threaded RTS closer into line with the
+  threaded RTS in terms of I/O support and performance.
