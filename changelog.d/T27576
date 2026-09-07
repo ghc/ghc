@@ -1,0 +1,9 @@
+section: codegen
+synopsis: Recognize more AArch64 logical immediates
+description:
+  The AArch64 native code generator now uses immediate operands for
+  previously missed 32-bit logical masks, repeated 2- and 4-bit elements,
+  and bitmasks whose set bits wrap around an element boundary. This avoids
+  materializing these constants in registers for AND, OR, and XOR operations.
+issues: #27576
+mrs: !16653
