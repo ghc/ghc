@@ -27,4 +27,4 @@ foo = go SPEC
     go s (_:xs) = 1 + go s xs
 
 main :: IO ()
-main = print $ foo $(gen 1000)
+main = print $ foo $(gen 1025)

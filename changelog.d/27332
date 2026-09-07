@@ -1,0 +1,5 @@
+section: compiler
+synopsis: Increase the default of :ghc-flag:`-fmax-forced-spec-args=⟨n⟩`
+  from 333 to 1024.
+issues: #27332
+mrs: !16651

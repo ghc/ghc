@@ -982,11 +982,11 @@ as such you shouldn't need to set any of them explicitly. A flag
     function and this setting.
 
 .. ghc-flag:: -fmax-forced-spec-args=⟨n⟩
-    :shortdesc: *default: 333.* Maximum number of value arguments for forced SpecConstr specializations.
+    :shortdesc: *default: 1024.* Maximum number of value arguments for forced SpecConstr specializations.
     :type: dynamic
     :category:
 
-    :default: 512
+    :default: 1024
 
     When using ``SPEC`` from ``GHC.Types`` to force SpecConstr to fire on a function
     sometimes this can result in functions taking a ridicolously large number of arguments
