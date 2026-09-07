@@ -58,3 +58,9 @@ test('aarch64-ushr-subword', is_aarch64_codegen, compile_grep_asm, ['hs', True, 
 test('aarch64-shl-subword', is_aarch64_codegen, compile_grep_asm, ['hs', True, '-O'])
 test('aarch64-sxtw', is_aarch64_codegen, compile_grep_asm, ['cmm', True, ''])
 test('aarch64-sxth-mul2', is_aarch64_codegen, compile_grep_asm, ['cmm', True, ''])
+
+# Logical-immediate recognition and subword zero extension (#27576).
+test('T27576', is_aarch64_codegen + [only_ways(['normal', 'optasm'])],
+     compile_grep_asm, ['cmm', False, ''])
+test('T27576Run', is_aarch64_codegen + [req_cmm, extra_files(['T27576.cmm'])],
+     multi_compile_and_run, ['T27576Run', [('T27576.cmm', '')], '-O'])

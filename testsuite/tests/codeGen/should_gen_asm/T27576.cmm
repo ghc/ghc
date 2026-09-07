@@ -1,0 +1,103 @@
+#include "Cmm.h"
+
+// Legal logical immediates at the machine register width.
+T27576_or32 (W_ arg) {
+    I32 x;
+    x = %lobits32(arg);
+    return (TO_ZXW_(x | (1 :: I32)));
+}
+
+T27576_eor32_2 (W_ arg) {
+    I32 x;
+    x = %lobits32(arg);
+    return (TO_ZXW_(x ^ (0x55555555 :: I32)));
+}
+
+T27576_and32_4 (W_ arg) {
+    I32 x;
+    x = %lobits32(arg);
+    return (TO_ZXW_(x & (0x33333333 :: I32)));
+}
+
+T27576_or32_wrap (W_ arg) {
+    I32 x;
+    x = %lobits32(arg);
+    return (TO_ZXW_(x | (0x80000001 :: I32)));
+}
+
+T27576_and64_2 (W_ x) {
+    return (x & 0x5555555555555555);
+}
+
+T27576_eor64_4 (W_ x) {
+    return (x ^ 0x8888888888888888);
+}
+
+T27576_or64_wrap (W_ x) {
+    return (x | 0x8000000000000001);
+}
+
+// Subword literals must be narrowed before testing W32 encodability.
+T27576_or8_negative (W_ arg) {
+    I8 x;
+    x = %lobits8(arg);
+    return (TO_ZXW_(x | (-128 :: I8)));
+}
+
+T27576_eor8_negative (W_ arg) {
+    I8 x;
+    x = %lobits8(arg);
+    return (TO_ZXW_(x ^ (-16 :: I8)));
+}
+
+T27576_and16_negative (W_ arg) {
+    I16 x;
+    x = %lobits16(arg);
+    return (TO_ZXW_(x & (-256 :: I16)));
+}
+
+T27576_or16_negative (W_ arg) {
+    I16 x;
+    x = %lobits16(arg);
+    return (TO_ZXW_(x | (-32768 :: I16)));
+}
+
+// These are valid W32 masks even though they fill the narrower Cmm width.
+T27576_eor8_ones (W_ arg) {
+    I8 x;
+    x = %lobits8(arg);
+    return (TO_ZXW_(x ^ (-1 :: I8)));
+}
+
+T27576_eor16_ones (W_ arg) {
+    I16 x;
+    x = %lobits16(arg);
+    return (TO_ZXW_(x ^ (-1 :: I16)));
+}
+
+// Near misses must still assemble via register operands.
+T27576_invalid32 (W_ arg) {
+    I32 x;
+    x = %lobits32(arg);
+    return (TO_ZXW_(x | (0x80000005 :: I32)));
+}
+
+T27576_invalid64 (W_ x) {
+    return (x | 0x8000000000000005);
+}
+
+// Zero and all ones are not valid logical immediates at register width.
+// Zero is folded before instruction selection; retain runtime coverage.
+T27576_zero64 (W_ x) {
+    return (x ^ 0);
+}
+
+T27576_ones32 (W_ arg) {
+    I32 x;
+    x = %lobits32(arg);
+    return (TO_ZXW_(x ^ (-1 :: I32)));
+}
+
+T27576_ones64 (W_ x) {
+    return (x ^ -1);
+}
