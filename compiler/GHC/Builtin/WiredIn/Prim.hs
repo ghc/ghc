@@ -1100,7 +1100,7 @@ It is an almost-ordinary class defined as if by
 
 Within GHC, ~ is called eqTyCon, and it is defined in GHC.Builtin.WiredIn.Types.
 
-Historical note: prior to July 18 (~) was defined as a
+Historical note: prior to July 2018 (~) was defined as a
   more-ordinary class with (~~) as a superclass.  But that made it
   special in different ways; and the extra superclass selections to
   get from (~) to (~#) via (~~) were tiresome.  Now it's defined
