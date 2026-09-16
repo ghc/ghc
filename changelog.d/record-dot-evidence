@@ -1,0 +1,15 @@
+section: compiler
+synopsis: Record selector functions as evidence for ``HasField`` constraints during .hie file generation.
+description: {
+    We record the record selector ``foo`` of an expression such as ``f.foo`` as evidence for
+    solving the constraint ``HasField "foo" record ty``.
+
+    This allows us to point to the definition source location of the record selector ``foo``, allowing
+    users to jump to definition using the evidence variables.
+
+    As the field selector ``.foo`` of ``f.foo`` now has its own node in the .hie file, the type
+    reported at ``.foo`` is now the type of the selector function, e.g. ``Foo -> Int``, instead of
+    the type of the whole expression ``f.foo``.
+}
+issues: #25418
+mrs: !16694
