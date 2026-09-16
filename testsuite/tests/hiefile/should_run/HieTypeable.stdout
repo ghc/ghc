@@ -1,0 +1,119 @@
+==========================
+At point (9,12), we found:
+==========================
+┌
+│ $dTypeable at HieTypeable.hs:1:1, of type: Typeable Thing
+│     is an evidence variable bound by a let, depending on: [$dTypeable]
+│           with scope: ModuleScope
+│           
+│     Defined at <no location info>
+└
+|
+`- ┌
+   │ $dTypeable at HieTypeable.hs:1:1, of type: Typeable Thing
+   │     is an evidence variable bound by a let, depending on: [Typeable Thing]
+   │           with scope: ModuleScope
+   │           
+   │     Defined at <no location info>
+   └
+
+==========================
+At point (13,12), we found:
+==========================
+┌
+│ $dTypeable at HieTypeable.hs:1:1, of type: Typeable (Maybe Thing)
+│     is an evidence variable bound by a let, depending on: [$dTypeable,
+│                                                            $dTypeable]
+│           with scope: ModuleScope
+│           
+│     Defined at <no location info>
+└
+|
++- ┌
+|  │ $dTypeable at HieTypeable.hs:1:1, of type: Typeable Maybe
+|  │     is an evidence variable bound by a let, depending on: [Typeable Maybe]
+|  │           with scope: ModuleScope
+|  │           
+|  │     Defined at <no location info>
+|  └
+|
+`- ┌
+   │ $dTypeable at HieTypeable.hs:1:1, of type: Typeable Thing
+   │     is an evidence variable bound by a let, depending on: [Typeable Thing]
+   │           with scope: ModuleScope
+   │           
+   │     Defined at <no location info>
+   └
+
+==========================
+At point (17,12), we found:
+==========================
+┌
+│ $dTypeable at HieTypeable.hs:1:1, of type: Typeable (Thing -> Bool)
+│     is an evidence variable bound by a let, depending on: [$dTypeable,
+│                                                            $dTypeable, $dTypeable]
+│           with scope: ModuleScope
+│           
+│     Defined at <no location info>
+└
+|
++- ┌
+|  │ $dTypeable at HieTypeable.hs:1:1, of type: Typeable 'Many
+|  │     is an evidence variable bound by a let, depending on: [Typeable Many]
+|  │           with scope: ModuleScope
+|  │           
+|  │     Defined at <no location info>
+|  └
+|
++- ┌
+|  │ $dTypeable at HieTypeable.hs:1:1, of type: Typeable Thing
+|  │     is an evidence variable bound by a let, depending on: [Typeable Thing]
+|  │           with scope: ModuleScope
+|  │           
+|  │     Defined at <no location info>
+|  └
+|
+`- ┌
+   │ $dTypeable at HieTypeable.hs:1:1, of type: Typeable Bool
+   │     is an evidence variable bound by a let, depending on: [Typeable Bool]
+   │           with scope: ModuleScope
+   │           
+   │     Defined at <no location info>
+   └
+
+==========================
+At point (21,14), we found:
+==========================
+┌
+│ $dTypeable at HieTypeable.hs:21:1-28, of type: Typeable (Maybe a)
+│     is an evidence variable bound by a let, depending on: [$dTypeable,
+│                                                            $dTypeable]
+│           with scope: LocalScope HieTypeable.hs:21:1-28
+│           bound at: HieTypeable.hs:21:1-28
+│     Defined at <no location info>
+└
+|
++- ┌
+|  │ $dTypeable at HieTypeable.hs:1:1, of type: Typeable Maybe
+|  │     is an evidence variable bound by a let, depending on: [Typeable Maybe]
+|  │           with scope: ModuleScope
+|  │           
+|  │     Defined at <no location info>
+|  └
+|
+`- ┌
+   │ $dTypeable at HieTypeable.hs:21:1-28, of type: Typeable a
+   │     is an evidence variable bound by a let, depending on: [$dTypeable]
+   │           with scope: LocalScope HieTypeable.hs:21:1-28
+   │           bound at: HieTypeable.hs:21:1-28
+   │     Defined at <no location info>
+   └
+   |
+   `- ┌
+      │ $dTypeable at HieTypeable.hs:21:1-28, of type: Typeable a
+      │     is an evidence variable bound by a HsWrapper
+      │           with scope: LocalScope HieTypeable.hs:21:1-28
+      │           bound at: HieTypeable.hs:21:1-28
+      │     Defined at <no location info>
+      └
+
