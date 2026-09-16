@@ -1,0 +1,38 @@
+==========================
+At point (13,10), we found:
+==========================
+┌
+│ $dIP at HasCallStackIds.hs:13:1-15, of type: HasCallStack
+│     is an evidence variable bound by a let, depending on: [$dIP]
+│           with scope: LocalScope HasCallStackIds.hs:13:1-15
+│           bound at: HasCallStackIds.hs:13:1-15
+│     Defined at <no location info>
+└
+|
+`- ┌
+   │ $dIP at HasCallStackIds.hs:13:1-15, of type: HasCallStack
+   │     is an evidence variable bound by a let, depending on: [$dIP]
+   │           with scope: LocalScope HasCallStackIds.hs:13:1-15
+   │           bound at: HasCallStackIds.hs:13:1-15
+   │     Defined at <no location info>
+   └
+   |
+   `- ┌
+      │ $dIP at HasCallStackIds.hs:13:1-15, of type: HasCallStack
+      │     is an evidence variable bound by a HsWrapper
+      │           with scope: LocalScope HasCallStackIds.hs:13:1-15
+      │           bound at: HasCallStackIds.hs:13:1-15
+      │     Defined at <no location info>
+      └
+
+==========================
+At point (17,7), we found:
+==========================
+┌
+│ $dKnownSymbol at HasCallStackIds.hs:1:1, of type: KnownSymbol "hello"
+│     is an evidence variable bound by a let, depending on: []
+│           with scope: ModuleScope
+│           
+│     Defined at <no location info>
+└
+

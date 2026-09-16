@@ -11,37 +11,42 @@ module GHC.Iface.Ext.Types where
 
 import GHC.Prelude
 
-import GHC.Settings.Config
-import GHC.Utils.Binary
 import GHC.Data.FastString
-import GHC.Iface.Type
-import GHC.Unit.Module            ( Module )
-import GHC.Types.Name
-import GHC.Utils.Outputable hiding ( (<>) )
-import GHC.Types.SrcLoc
-import GHC.Types.Avail
-import qualified GHC.Utils.Outputable as O ( (<>) )
-import GHC.Utils.Panic
-import GHC.Core.ConLike           ( ConLike(..) )
-import GHC.Core.TyCo.Rep          ( Type(..) )
-import GHC.Core.Type              ( coreFullView, isFunTy, Var (..) )
-import GHC.Core.TyCon             ( isTypeSynonymTyCon, isClassTyCon, isFamilyTyCon )
-import GHC.Types.Id               ( Id, isRecordSelector, isClassOpId )
-import GHC.Types.TyThing          ( TyThing (..) )
-import GHC.Types.Var              ( isTyVar, isFUNArg, cmpForAllTyFlagExactly )
 
-import qualified Data.Array as A
-import qualified Data.Map as M
-import qualified Data.Set as S
-import Data.ByteString            ( ByteString )
-import Data.Data                  ( Data )
-import Data.Semigroup             ( Semigroup(..) )
-import Data.Word                  ( Word8 )
-import Control.Applicative        ( (<|>) )
-import Data.Coerce                ( coerce  )
-import Data.Function              ( on )
-import qualified Data.Semigroup as S
+import GHC.Core.ConLike (ConLike (..))
+import GHC.Core.Predicate (isEvId)
+import GHC.Core.TyCo.Rep (Type (..))
+import GHC.Core.TyCon (isClassTyCon, isFamilyTyCon, isTypeSynonymTyCon)
+import GHC.Core.Type (Var (..), coreFullView, isFunTy)
+import GHC.Iface.Type
+import GHC.Settings.Config
+import GHC.Types.Avail
+import GHC.Types.Id (Id, idDetails, isClassOpId, isLocalId, isRecordSelector)
+import GHC.Types.Id.Info (IdDetails (..), recSelParentName)
+import GHC.Types.Name
+import GHC.Types.SrcLoc
+import GHC.Types.TyThing (TyThing (..))
+import GHC.Types.Var (cmpForAllTyFlagExactly, isFUNArg, isTyVar)
+import qualified GHC.Types.Var as Var
+import GHC.Unit.Module (Module)
+import GHC.Utils.Binary
+import GHC.Utils.Outputable hiding ((<>))
+import qualified GHC.Utils.Outputable as O ((<>))
+import GHC.Utils.Panic
+
 import Language.Haskell.Syntax.Module.Name
+
+import Control.Applicative ((<|>))
+import qualified Data.Array as A
+import Data.ByteString (ByteString)
+import Data.Coerce (coerce)
+import Data.Data (Data)
+import Data.Function (on)
+import qualified Data.Map as M
+import Data.Semigroup (Semigroup (..))
+import qualified Data.Semigroup as S
+import qualified Data.Set as S
+import Data.Word (Word8)
 
 type Span = RealSrcSpan
 
@@ -618,17 +623,94 @@ instance Outputable EvVarSource where
   ppr (EvInstBind True cls) = text "bound due to a superclass of " <+> ppr cls
   ppr (EvLetBind deps) = text "bound by a let, depending on:" <+> ppr deps
 
+-- | Evidence binding dependency with additional details.
+data EvBindDep
+  = EvidenceVar Name
+    -- ^ Generic evidence bind dependency.
+  | EvidenceRecordField
+    -- ^ Evidence dependency on a record selector.
+    --
+    -- This is for example generated with @-XOverloadedRecordDot@, where
+    -- the evidence includes a reference to which record selector is used
+    -- to implement @getField@.
+      Name
+      -- ^ 'Name' of the record selector
+      Name
+      -- ^ 'Name' of the parent type.
+  | EvidenceTypeable
+    -- ^ Typeable evidence dependency
+      Name
+      -- ^ Name of the type of 'Typeable' dependency.
+
+instance Outputable EvBindDep where
+  ppr = \ case
+    EvidenceVar n -> ppr n
+    EvidenceRecordField sel parent -> ppr sel <+> text "of record" <+> ppr parent
+    EvidenceTypeable ty -> text "Typeable" <+> ppr ty
+
+-- | Generate an 'EvBindDep' from an 'Id'.
+--
+-- Only certain 'Id's are usable evidence binding dependencies.
+-- The following 'Id's, we can do something useful with:
+--
+-- * any 'isEvId': by definition, a usable evidence.
+--   * Non-local ids are usually generated without any usable source spans.
+-- * 'RecSelId': used for record dot syntax.
+-- * 'DFunId': Dictionary function such as @$fShowList@
+-- * 'ClassOpId': if used as superclass selectors such as @$dEq = $p1Ord \@a $dOrd@
+mkEvBindDep_maybe :: Id -> Maybe EvBindDep
+mkEvBindDep_maybe v = case idDetails v of
+  RecSelId{sel_tycon}       -> Just $ EvidenceRecordField n (recSelParentName sel_tycon)
+  DFunId{}                  -> Just $ EvidenceVar n
+  ClassOpId{} | isEvId v    -> Just $ EvidenceVar n
+  _ | isLocalId v, isEvId v -> Just $ EvidenceVar n
+  _                         -> Nothing
+  where
+    n = Var.varName v
+
+evBindDepName :: EvBindDep -> Name
+evBindDepName = \ case
+  EvidenceVar n -> n
+  EvidenceRecordField selector _record -> selector
+  EvidenceTypeable ty -> ty
+
+evBindDepHieName :: EvBindDep -> HieName
+evBindDepHieName = toHieName . evBindDepName
+
+instance Binary EvBindDep where
+  put_ bh = \ case
+    EvidenceVar n -> do
+      putByte bh 0
+      put_ bh n
+    EvidenceRecordField sel parent -> do
+      putByte bh 1
+      put_ bh sel
+      put_ bh parent
+    EvidenceTypeable ty -> do
+      putByte bh 2
+      put_ bh ty
+
+  get bh =
+    getByte bh >>= \ case
+      0 -> EvidenceVar <$> get bh
+      1 -> EvidenceRecordField <$> get bh <*> get bh
+      2 -> EvidenceTypeable <$> get bh
+      t -> fail $ "EvBindDep: Unknown tag: " ++ show t
+
 -- | Eq/Ord instances compare on the converted HieName,
 -- as non-exported names may have different uniques after
 -- a roundtrip
-newtype EvBindDeps = EvBindDeps { getEvBindDeps :: [Name] }
+newtype EvBindDeps = EvBindDeps { getEvBindDeps :: [EvBindDep] }
   deriving Outputable
 
+evBindDepsNames :: EvBindDeps -> [Name]
+evBindDepsNames = map evBindDepName . getEvBindDeps
+
 instance Eq EvBindDeps where
-  (==) = coerce ((==) `on` map toHieName)
+  (==) = coerce ((==) `on` map evBindDepHieName)
 
 instance Ord EvBindDeps where
-  compare = coerce (compare `on` map toHieName)
+  compare = coerce (compare `on` map evBindDepHieName)
 
 instance Binary EvBindDeps where
   put_ bh (EvBindDeps xs) = put_ bh xs
