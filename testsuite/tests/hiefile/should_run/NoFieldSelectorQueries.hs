@@ -37,13 +37,13 @@ multi1b = valD.c
 --             ^
 --             6
 multi1c :: C -> Float
-multi1c someC = someC.c -- Where does this point to?
+multi1c someC = someC.c
 --                    ^
 --                    7
 multi3 = valE.e
 --            ^
 --            8
-multi4 = valD.e -- This is a run-time error, but where does it point to?
+multi4 = valD.e
 --            ^
 --            9
 

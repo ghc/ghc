@@ -3,8 +3,6 @@ module Main where
 
 import TestUtils
 import GHC.Records
-import GHC.TypeLits
-import Data.Tree
 
 data Thing = Thing {field1 :: Char, field2 :: Bool}
   deriving (Show, Eq)
@@ -44,17 +42,17 @@ prefixNested x = (.nested1.field1) x
 
 
 points =
-  [ (13,17)
-  , (16,25)
-  , (16,27)
-  , (23,17)
-  , (23,25)
-  , (27,20)
-  , (27,28)
-  , (33,22)
-  , (37,14)
-  , (41,21)
-  , (41,30)
+  [ (11,17)
+  , (14,25)
+  , (14,27)
+  , (21,17)
+  , (21,25)
+  , (25,20)
+  , (25,28)
+  , (31,22)
+  , (35,14)
+  , (39,21)
+  , (39,30)
   ]
 
 main = do

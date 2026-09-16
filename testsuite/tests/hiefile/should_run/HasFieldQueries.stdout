@@ -1,80 +1,59 @@
 ==========================
-At point (13,17), we found:
+At point (11,17), we found:
 ==========================
 ┌
 │ $dHasField at HasFieldQueries.hs:1:1, of type: HasField "field1" Thing Char
-│     is an evidence variable bound by a let, depending on: [C:HasField,
-│                                                            field1]
+│     is an evidence variable bound by a let, depending on: [field1 of record Thing]
 │           with scope: ModuleScope
 │           
 │     Defined at <no location info>
 └
 |
-+- ┌
-|  │ C:HasField at HasFieldQueries.hs:1:1, of type: forall {k} (x :: k) r a. (r -> a) -> HasField x r a
-|  │     is a usage of an external evidence variable
-|  │     Defined in `GHC.Internal.Records'
-|  └
-|
 `- ┌
    │ field1 at HasFieldQueries.hs:1:1, of type: Thing -> Char
    │     is a usage of an external evidence variable
-   │     Defined at HasFieldQueries.hs:9:21
+   │     Defined at HasFieldQueries.hs:7:21
    └
 
 ==========================
-At point (16,25), we found:
+At point (14,25), we found:
 ==========================
 ==========================
-At point (16,27), we found:
+At point (14,27), we found:
 ==========================
 ┌
-│ $dHasField at HasFieldQueries.hs:16:1-32, of type: HasField "field1" Thing Char
-│     is an evidence variable bound by a let, depending on: [C:HasField,
-│                                                            field1]
-│           with scope: LocalScope HasFieldQueries.hs:16:1-32
-│           bound at: HasFieldQueries.hs:16:1-32
+│ $dHasField at HasFieldQueries.hs:14:1-32, of type: HasField "field1" Thing Char
+│     is an evidence variable bound by a let, depending on: [field1 of record Thing]
+│           with scope: LocalScope HasFieldQueries.hs:14:1-32
+│           bound at: HasFieldQueries.hs:14:1-32
 │     Defined at <no location info>
 └
 |
-+- ┌
-|  │ C:HasField at HasFieldQueries.hs:1:1, of type: forall {k} (x :: k) r a. (r -> a) -> HasField x r a
-|  │     is a usage of an external evidence variable
-|  │     Defined in `GHC.Internal.Records'
-|  └
-|
 `- ┌
    │ field1 at HasFieldQueries.hs:1:1, of type: Thing -> Char
    │     is a usage of an external evidence variable
-   │     Defined at HasFieldQueries.hs:9:21
+   │     Defined at HasFieldQueries.hs:7:21
    └
 
 ==========================
-At point (23,17), we found:
+At point (21,17), we found:
 ==========================
 ┌
 │ $dHasField at HasFieldQueries.hs:1:1, of type: HasField "nested1" NestedThing Thing
-│     is an evidence variable bound by a let, depending on: [C:HasField,
-│                                                            nested1]
+│     is an evidence variable bound by a let, depending on: [nested1 of record NestedThing]
 │           with scope: ModuleScope
 │           
 │     Defined at <no location info>
 └
-|
-+- ┌
-|  │ C:HasField at HasFieldQueries.hs:1:1, of type: forall {k} (x :: k) r a. (r -> a) -> HasField x r a
-|  │     is a usage of an external evidence variable
-|  │     Defined in `GHC.Internal.Records'
-|  └
 |
 `- ┌
    │ nested1 at HasFieldQueries.hs:1:1, of type: NestedThing -> Thing
    │     is a usage of an external evidence variable
-   │     Defined at HasFieldQueries.hs:20:34
+   │     Defined at HasFieldQueries.hs:18:34
    └
 
 ==========================
-At point (23,25), we found:
+At point (21,25), we found:
 ==========================
 ┌
 │ $dHasField at HasFieldQueries.hs:1:1, of type: HasField "field1" Thing Char
@@ -86,84 +65,77 @@ At point (23,25), we found:
 |
 `- ┌
    │ $dHasField at HasFieldQueries.hs:1:1, of type: HasField "field1" Thing Char
-   │     is an evidence variable bound by a let, depending on: [C:HasField,
-   │                                                            field1]
+   │     is an evidence variable bound by a let, depending on: [field1 of record Thing]
    │           with scope: ModuleScope
    │           
    │     Defined at <no location info>
    └
    |
-   +- ┌
-   |  │ C:HasField at HasFieldQueries.hs:1:1, of type: forall {k} (x :: k) r a. (r -> a) -> HasField x r a
-   |  │     is a usage of an external evidence variable
-   |  │     Defined in `GHC.Internal.Records'
-   |  └
-   |
    `- ┌
       │ field1 at HasFieldQueries.hs:1:1, of type: Thing -> Char
       │     is a usage of an external evidence variable
-      │     Defined at HasFieldQueries.hs:9:21
+      │     Defined at HasFieldQueries.hs:7:21
       └
 
 ==========================
-At point (27,20), we found:
+At point (25,20), we found:
 ==========================
 ┌
-│ $dHasField at HasFieldQueries.hs:27:1-40, of type: HasField "nested1" r r
+│ $dHasField at HasFieldQueries.hs:25:1-40, of type: HasField "nested1" r r
 │     is an evidence variable bound by a let, depending on: [$dHasField]
-│           with scope: LocalScope HasFieldQueries.hs:27:1-40
-│           bound at: HasFieldQueries.hs:27:1-40
+│           with scope: LocalScope HasFieldQueries.hs:25:1-40
+│           bound at: HasFieldQueries.hs:25:1-40
 │     Defined at <no location info>
 └
 |
 `- ┌
-   │ $dHasField at HasFieldQueries.hs:27:1-40, of type: HasField "nested1" r r
+   │ $dHasField at HasFieldQueries.hs:25:1-40, of type: HasField "nested1" r r
    │     is an evidence variable bound by a type signature
-   │           with scope: LocalScope HasFieldQueries.hs:27:1-40
-   │           bound at: HasFieldQueries.hs:27:1-40
+   │           with scope: LocalScope HasFieldQueries.hs:25:1-40
+   │           bound at: HasFieldQueries.hs:25:1-40
    │     Defined at <no location info>
    └
 
 ==========================
-At point (27,28), we found:
+At point (25,28), we found:
 ==========================
 ┌
-│ $dHasField at HasFieldQueries.hs:27:1-40, of type: HasField "field2" r Bool
+│ $dHasField at HasFieldQueries.hs:25:1-40, of type: HasField "field2" r Bool
 │     is an evidence variable bound by a let, depending on: [$dHasField]
-│           with scope: LocalScope HasFieldQueries.hs:27:1-40
-│           bound at: HasFieldQueries.hs:27:1-40
+│           with scope: LocalScope HasFieldQueries.hs:25:1-40
+│           bound at: HasFieldQueries.hs:25:1-40
 │     Defined at <no location info>
 └
 |
 `- ┌
-   │ $dHasField at HasFieldQueries.hs:27:1-40, of type: HasField "field2" r Bool
+   │ $dHasField at HasFieldQueries.hs:25:1-40, of type: HasField "field2" r Bool
    │     is an evidence variable bound by a type signature
-   │           with scope: LocalScope HasFieldQueries.hs:27:1-40
-   │           bound at: HasFieldQueries.hs:27:1-40
+   │           with scope: LocalScope HasFieldQueries.hs:25:1-40
+   │           bound at: HasFieldQueries.hs:25:1-40
    │     Defined at <no location info>
    └
 
 ==========================
-At point (33,22), we found:
+At point (31,22), we found:
 ==========================
 ┌
-│ $dHasField at HasFieldQueries.hs:33:1-27, of type: HasField "field1" x Char
+│ $dHasField at HasFieldQueries.hs:31:1-27, of type: HasField "field1" x Char
 │     is an evidence variable bound by a let, depending on: [$dHasField]
-│           with scope: LocalScope HasFieldQueries.hs:33:1-27
-│           bound at: HasFieldQueries.hs:33:1-27
+│           with scope: LocalScope HasFieldQueries.hs:31:1-27
+│           bound at: HasFieldQueries.hs:31:1-27
 │     Defined at <no location info>
 └
 |
 `- ┌
-   │ $dHasField at HasFieldQueries.hs:33:1-27, of type: HasField "field1" x Char
+   │ $dHasField at HasFieldQueries.hs:31:1-27, of type: HasField "field1" x Char
    │     is an evidence variable bound by a HsWrapper
-   │           with scope: LocalScope HasFieldQueries.hs:33:1-27
-   │           bound at: HasFieldQueries.hs:33:1-27
+   │           with scope: LocalScope HasFieldQueries.hs:31:1-27
+   │           bound at: HasFieldQueries.hs:31:1-27
    │     Defined at <no location info>
    └
 
 ==========================
-At point (37,14), we found:
+At point (35,14), we found:
 ==========================
 ┌
 │ $dHasField at HasFieldQueries.hs:1:1, of type: HasField "field1" Thing Char
@@ -175,70 +147,49 @@ At point (37,14), we found:
 |
 `- ┌
    │ $dHasField at HasFieldQueries.hs:1:1, of type: HasField "field1" Thing Char
-   │     is an evidence variable bound by a let, depending on: [C:HasField,
-   │                                                            field1]
+   │     is an evidence variable bound by a let, depending on: [field1 of record Thing]
    │           with scope: ModuleScope
    │           
    │     Defined at <no location info>
    └
    |
-   +- ┌
-   |  │ C:HasField at HasFieldQueries.hs:1:1, of type: forall {k} (x :: k) r a. (r -> a) -> HasField x r a
-   |  │     is a usage of an external evidence variable
-   |  │     Defined in `GHC.Internal.Records'
-   |  └
-   |
    `- ┌
       │ field1 at HasFieldQueries.hs:1:1, of type: Thing -> Char
       │     is a usage of an external evidence variable
-      │     Defined at HasFieldQueries.hs:9:21
+      │     Defined at HasFieldQueries.hs:7:21
       └
 
 ==========================
-At point (41,21), we found:
+At point (39,21), we found:
 ==========================
 ┌
 │ $dHasField at HasFieldQueries.hs:1:1, of type: HasField "nested1" NestedThing Thing
-│     is an evidence variable bound by a let, depending on: [C:HasField,
-│                                                            nested1]
+│     is an evidence variable bound by a let, depending on: [nested1 of record NestedThing]
 │           with scope: ModuleScope
 │           
 │     Defined at <no location info>
 └
-|
-+- ┌
-|  │ C:HasField at HasFieldQueries.hs:1:1, of type: forall {k} (x :: k) r a. (r -> a) -> HasField x r a
-|  │     is a usage of an external evidence variable
-|  │     Defined in `GHC.Internal.Records'
-|  └
 |
 `- ┌
    │ nested1 at HasFieldQueries.hs:1:1, of type: NestedThing -> Thing
    │     is a usage of an external evidence variable
-   │     Defined at HasFieldQueries.hs:20:34
+   │     Defined at HasFieldQueries.hs:18:34
    └
 
 ==========================
-At point (41,30), we found:
+At point (39,30), we found:
 ==========================
 ┌
 │ $dHasField at HasFieldQueries.hs:1:1, of type: HasField "field1" Thing Char
-│     is an evidence variable bound by a let, depending on: [C:HasField,
-│                                                            field1]
+│     is an evidence variable bound by a let, depending on: [field1 of record Thing]
 │           with scope: ModuleScope
 │           
 │     Defined at <no location info>
 └
 |
-+- ┌
-|  │ C:HasField at HasFieldQueries.hs:1:1, of type: forall {k} (x :: k) r a. (r -> a) -> HasField x r a
-|  │     is a usage of an external evidence variable
-|  │     Defined in `GHC.Internal.Records'
-|  └
-|
 `- ┌
    │ field1 at HasFieldQueries.hs:1:1, of type: Thing -> Char
    │     is a usage of an external evidence variable
-   │     Defined at HasFieldQueries.hs:9:21
+   │     Defined at HasFieldQueries.hs:7:21
    └
 
