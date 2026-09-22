@@ -369,8 +369,10 @@ Constraint tuples may be mixed with conventional syntax: ::
       m Int
     f = pure 5
 
-The new type constructors are exported only from the library
+The new type constructors are exported from the library
 ``ghc-experimental``, by the modules ``Data.Tuple.Experimental``,
 ``Data.Sum.Experimental`` and ``Prelude.Experimental``.
+Following `CLC Proposal #442 <https://github.com/haskell/core-libraries-committee/issues/442>`__ a subset of type constructors is also exported from the module ``Data.Tuple`` in the library ``base``.
+
 
 Please refer to `GHC Proposal #475 <https://github.com/ghc-proposals/ghc-proposals/blob/master/proposals/0475-tuple-syntax.rst>`__ for the full specification of effects and interactions.
