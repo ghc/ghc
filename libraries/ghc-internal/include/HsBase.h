@@ -123,8 +123,18 @@
 
 #if defined(_WIN32)
 /* in Win32Utils.c */
-extern void maperrno (void);
-extern int maperrno_func(DWORD dwErrorCode);
+
+// dllexport is required due to usage in:
+// * libraries/process/cbits/win32/runProcess.c
+// See issue #28294
+__attribute__((dllexport)) extern void maperrno (void);
+
+// dllexport is required due to usage in:
+// * libraries/base/src/System/IO.hs
+// * libraries/file-io/windows/System/File/Platform.hsc
+// See issue #28294
+__attribute__((dllexport)) extern int maperrno_func(DWORD dwErrorCode);
+
 extern HsWord64 getMonotonicUSec(void);
 #endif
 

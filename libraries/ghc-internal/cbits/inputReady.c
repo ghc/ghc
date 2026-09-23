@@ -149,7 +149,13 @@ compute_WaitForSingleObject_timeout(bool infinite, Time remaining)
  * Returns:
  *   1 => Input ready, 0 => not ready, -1 => error
  * On error, sets `errno`.
+ *
+ * dllexport is required due to usage in:
+ * * libraries/base/src/Control/Concurrent.hs
+ * * libraries/ghc-internal/src/GHC/Internal/IO/FD.hs
+ * See issue #28294
  */
+ __attribute__((dllexport))
 int
 fdReady(int fd, bool write, int64_t msecs, bool isSock)
 {
