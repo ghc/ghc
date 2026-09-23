@@ -513,22 +513,31 @@ hostIsThreaded :: Bool
 hostIsThreaded = rtsIsThreaded_ /= 0
 
 #if !defined(javascript_HOST_ARCH)
+{-# NOINLINE c_open #-}
+c_open :: CFilePath -> CInt -> CMode -> IO CInt
+c_open = _c_open
 foreign import ccall unsafe "HsBase.h __hscore_open"
-   c_open :: CFilePath -> CInt -> CMode -> IO CInt
+   _c_open :: CFilePath -> CInt -> CMode -> IO CInt
 
 -- |
 --
 -- @since base-4.16.0.0
+{-# NOINLINE c_interruptible_open_ #-}
+c_interruptible_open_ :: CFilePath -> CInt -> CMode -> IO CInt
+c_interruptible_open_ = _c_interruptible_open_
 foreign import ccall interruptible "HsBase.h __hscore_open"
-   c_interruptible_open_ :: CFilePath -> CInt -> CMode -> IO CInt
+   _c_interruptible_open_ :: CFilePath -> CInt -> CMode -> IO CInt
 
 -- |
 --
 -- @since base-4.16.0.0
 foreign import ccall unsafe "rts_isThreaded" rtsIsThreaded_ :: Int
 
+{-# NOINLINE c_safe_open_ #-}
+c_safe_open_ :: CFilePath -> CInt -> CMode -> IO CInt
+c_safe_open_ = _c_safe_open_
 foreign import ccall safe "HsBase.h __hscore_open"
-   c_safe_open_ :: CFilePath -> CInt -> CMode -> IO CInt
+   _c_safe_open_ :: CFilePath -> CInt -> CMode -> IO CInt
 
 foreign import ccall unsafe "HsBase.h __hscore_fstat"
    c_fstat :: CInt -> Ptr CStat -> IO CInt
@@ -742,8 +751,12 @@ foreign import capi unsafe "HsBase.h _unlink"
 foreign import capi unsafe "HsBase.h _utime"
    c_utime :: CString -> Ptr CUtimbuf -> IO CInt
 
+
+{-# NOINLINE c_getpid #-}
+c_getpid :: IO CPid
+c_getpid = _c_getpid
 foreign import capi unsafe "HsBase.h _getpid"
-   c_getpid :: IO CPid
+   _c_getpid :: IO CPid
 #else
 -- We use CAPI as on some OSs (eg. Linux) this is wrapped by a macro
 -- which redirects to the 64-bit-off_t versions when large file
@@ -828,8 +841,11 @@ foreign import capi unsafe "HsBase.h utime"
 c_getpid :: IO CPid
 c_getpid = pure 1
 #else
+{-# NOINLINE c_getpid #-}
+c_getpid :: IO CPid
+c_getpid = _c_getpid
 foreign import ccall unsafe "HsBase.h getpid"
-   c_getpid :: IO CPid
+   _c_getpid :: IO CPid
 #endif
 #endif
 
@@ -914,18 +930,48 @@ c_waitpid _ _ _ = ioError (ioeSetLocation unsupportedOperation "waitpid")
 
 #if !defined(javascript_HOST_ARCH)
 -- POSIX flags only:
-foreign import ccall unsafe "HsBase.h __hscore_o_rdonly" o_RDONLY :: CInt
-foreign import ccall unsafe "HsBase.h __hscore_o_wronly" o_WRONLY :: CInt
-foreign import ccall unsafe "HsBase.h __hscore_o_rdwr"   o_RDWR   :: CInt
-foreign import ccall unsafe "HsBase.h __hscore_o_append" o_APPEND :: CInt
-foreign import ccall unsafe "HsBase.h __hscore_o_creat"  o_CREAT  :: CInt
-foreign import ccall unsafe "HsBase.h __hscore_o_excl"   o_EXCL   :: CInt
-foreign import ccall unsafe "HsBase.h __hscore_o_trunc"  o_TRUNC  :: CInt
+{-# NOINLINE o_RDONLY #-}
+o_RDONLY :: CInt
+o_RDONLY = _o_RDONLY
+foreign import ccall unsafe "HsBase.h __hscore_o_rdonly" _o_RDONLY :: CInt
+{-# NOINLINE o_WRONLY #-}
+o_WRONLY :: CInt
+o_WRONLY = _o_WRONLY
+foreign import ccall unsafe "HsBase.h __hscore_o_wronly" _o_WRONLY :: CInt
+{-# NOINLINE o_RDWR #-}
+o_RDWR :: CInt
+o_RDWR = _o_RDWR
+foreign import ccall unsafe "HsBase.h __hscore_o_rdwr"   _o_RDWR   :: CInt
+{-# NOINLINE o_APPEND #-}
+o_APPEND :: CInt
+o_APPEND = _o_APPEND
+foreign import ccall unsafe "HsBase.h __hscore_o_append" _o_APPEND :: CInt
+{-# NOINLINE o_CREAT #-}
+o_CREAT :: CInt
+o_CREAT = _o_CREAT
+foreign import ccall unsafe "HsBase.h __hscore_o_creat"  _o_CREAT  :: CInt
+{-# NOINLINE o_EXCL #-}
+o_EXCL :: CInt
+o_EXCL = _o_EXCL
+foreign import ccall unsafe "HsBase.h __hscore_o_excl"   _o_EXCL   :: CInt
+{-# NOINLINE o_TRUNC #-}
+o_TRUNC :: CInt
+o_TRUNC = _o_TRUNC
+foreign import ccall unsafe "HsBase.h __hscore_o_trunc"  _o_TRUNC  :: CInt
 
 -- non-POSIX flags.
-foreign import ccall unsafe "HsBase.h __hscore_o_noctty"   o_NOCTTY   :: CInt
-foreign import ccall unsafe "HsBase.h __hscore_o_nonblock" o_NONBLOCK :: CInt
-foreign import ccall unsafe "HsBase.h __hscore_o_binary"   o_BINARY   :: CInt
+{-# NOINLINE o_NOCTTY #-}
+o_NOCTTY :: CInt
+o_NOCTTY = _o_NOCTTY
+foreign import ccall unsafe "HsBase.h __hscore_o_noctty"   _o_NOCTTY   :: CInt
+{-# NOINLINE o_NONBLOCK #-}
+o_NONBLOCK :: CInt
+o_NONBLOCK = _o_NONBLOCK
+foreign import ccall unsafe "HsBase.h __hscore_o_nonblock" _o_NONBLOCK :: CInt
+{-# NOINLINE o_BINARY #-}
+o_BINARY :: CInt
+o_BINARY = _o_BINARY
+foreign import ccall unsafe "HsBase.h __hscore_o_binary"   _o_BINARY   :: CInt
 
 foreign import capi unsafe "sys/stat.h S_ISREG"  c_s_isreg  :: CMode -> CInt
 foreign import capi unsafe "sys/stat.h S_ISCHR"  c_s_ischr  :: CMode -> CInt
