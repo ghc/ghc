@@ -25,6 +25,7 @@ module GHC.Types.InlinePragma
   , alwaysInlineConLikePragma
   , dfunInlinePragma
   , neverInlinePragma
+  , opaqueInlinePragma
     -- *** Field accessors
   , inlinePragmaActivation
   , inlinePragmaSaturation
@@ -220,13 +221,16 @@ defaultInlinePragma =
         , inl_inline = NoUserInlinePrag }
 
 -- | The default 'InlinePragma' definition for the "parser pass" of GHC.
-alwaysInlinePragma, neverInlinePragma, alwaysConLikePragma, alwaysInlineConLikePragma, dfunInlinePragma
+alwaysInlinePragma, neverInlinePragma, opaqueInlinePragma, alwaysConLikePragma, alwaysInlineConLikePragma, dfunInlinePragma
   :: forall p. IsPass p => InlinePragma (GhcPass p)
 
 
 alwaysInlinePragma        = (defaultInlinePragma @p) { inl_inline = Inline }
 neverInlinePragma         = (defaultInlinePragma @p) { inl_act    = NeverActive }
 alwaysConLikePragma       = (defaultInlinePragma @p) { inl_rule   = ConLike }
+opaqueInlinePragma        = (defaultInlinePragma @p) { inl_act    = NeverActive
+                                                     , inl_inline = Opaque
+                                                     }
 alwaysInlineConLikePragma = (alwaysInlinePragma  @p) { inl_rule   = ConLike }
 
 -- A DFun has an always-active inline activation so that

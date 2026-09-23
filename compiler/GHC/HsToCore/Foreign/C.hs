@@ -32,7 +32,8 @@ import GHC.HsToCore.Types (ds_next_wrapper_num)
 import GHC.Hs
 
 import GHC.Types.Id
-import GHC.Types.InlinePragma ( ActivationX(NeverActive) )
+import GHC.Types.Id.Info (setInlinePragInfo)
+import GHC.Types.InlinePragma ( ActivationX(NeverActive), opaqueInlinePragma )
 import GHC.Types.Literal
 import GHC.Types.ForeignStubs
 import GHC.Types.SourceText
@@ -333,7 +334,31 @@ dsFCall fn_id co fcall mDeclHeader = do
                                                 StableSystemSrc (length args)
                                                 wrap_rhs'
 
-    return ([(work_id, work_rhs), (fn_id_w_inl, wrap_rhs')], mempty, CStub cDoc [] [])
+        -- On Windows (with dynamic linking) we must not inline foreign c calls.
+        --
+        -- We always link a against the transitive closure of unit dependencies,
+        -- including extra-libraries. A foreign call inlined from another
+        -- package links fine whenever some DLL in that closure exports the
+        -- symbol. The plan for windows dynamic linking is to explicitly export
+        -- symbols (disabling llvm's auto export). Hence symbols defined in c
+        -- bits (without a dllexport attribute) will not be exported by any dll
+        -- and so cross package inlining may fail. As ghc doesn't know if a
+        -- foreign c import is exported from any dll, we conservatively mark it
+        -- as opaque to avoid any cross package inlining. Opaque is needed (as
+        -- opposed to just noinline) to defeat inlining caused by
+        -- specialization.
+        --
+        -- Cmm symbols are all marked externaly visible and so will be
+        -- explicitly exported. This means we do not need to mark foreign prim
+        -- imports as opaque in the same way we do for foreign c imports.
+        foreignCallsMustNotInline =
+          platformOS (targetPlatform dflags) == OSMinGW32
+          && (gopt Opt_ExternalDynamicRefs dflags || dynamicTooState dflags /= DT_Dont)
+        work_id' = if foreignCallsMustNotInline
+          then modifyIdInfo (\info -> setInlinePragInfo info opaqueInlinePragma) work_id
+          else work_id
+
+    return ([(work_id', work_rhs), (fn_id_w_inl, wrap_rhs')], mempty, CStub cDoc [] [])
 
 
 toCName :: Id -> String
