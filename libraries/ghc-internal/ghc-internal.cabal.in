@@ -372,6 +372,7 @@ Library
         GHC.Internal.Unicode.Char.UnicodeData.SimpleUpperCaseMapping
         GHC.Internal.System.Environment.ExecutablePath
 
+    cpp-options: -DCOMPILING_GHC_INTERNAL
 
     ----------------------------------------
     -- Bignum configuration

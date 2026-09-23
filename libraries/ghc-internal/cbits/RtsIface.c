@@ -7,7 +7,12 @@
  */
 
 #include "Rts.h"
+#include "HsBase.h"
 
+// `init_ghc_hs_iface` is dllexported as it is used directly by the RTS. It's
+// also used by ghc when linking executables in order to pull in ghc-internal as
+// a dependency. see Note [RTS/ghc-internal interface]
+GHC_INTERNAL_PUB
 void init_ghc_hs_iface(void);
 
 // Forward declarations

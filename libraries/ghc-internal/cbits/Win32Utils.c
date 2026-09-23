@@ -93,11 +93,20 @@ static struct errentry errtable[] = {
 #define MIN_EACCES_RANGE ERROR_WRITE_PROTECT
 #define MAX_EACCES_RANGE ERROR_SHARING_BUFFER_EXCEEDED
 
+// dllexport is required due to usage in:
+// * libraries/process/cbits/win32/runProcess.c
+// See issue #28294
+GHC_INTERNAL_PUB
 void maperrno(void)
 {
     errno = maperrno_func(GetLastError());
 }
 
+// dllexport is required due to usage in:
+// * libraries/base/src/System/IO.hs
+// * libraries/file-io/windows/System/File/Platform.hsc
+// See issue #28294
+GHC_INTERNAL_PUB
 int maperrno_func(DWORD dwErrorCode)
 {
     int i;
@@ -138,6 +147,10 @@ LPWSTR base_getErrorMessage(DWORD err)
     return what;
 }
 
+// dllexport is required due to usage in:
+// * libraries/Win32/System/Win32/Types.hsc
+// See issue #28294
+GHC_INTERNAL_PUB
 int get_unique_file_info_hwnd(HANDLE h, HsWord64 *dev, HsWord64 *ino)
 {
     BY_HANDLE_FILE_INFORMATION info;
@@ -166,7 +179,14 @@ BOOL file_exists(LPCTSTR path)
     return r != INVALID_FILE_ATTRIBUTES;
 }
 
-/* If true then caller needs to free tempFileName.  */
+/* If true then caller needs to free tempFileName.
+ *
+ * dllexport is required due to usage in:
+ * * libraries/base/src/System/IO.hs
+ * * libraries/file-io/windows/System/File/Platform.hsc
+ * See issue #28294
+ */
+GHC_INTERNAL_PUB
 bool __createUUIDTempFileErrNo (wchar_t* pathName, wchar_t* prefix,
                                 wchar_t* suffix, wchar_t** tempFileName)
 {
@@ -248,6 +268,13 @@ ACCESS_MASK __get_handle_access_mask (HANDLE handle)
   return 0;
 }
 
+/*
+ * dllexport is required due to usage in:
+ * * libraries/base/src/System/IO.hs
+ * * libraries/file-io/windows/System/File/Platform.hsc
+ * See issue #28294
+ */
+GHC_INTERNAL_PUB
 bool getTempFileNameErrorNo (wchar_t* pathName, wchar_t* prefix,
                              wchar_t* suffix, uint32_t uUnique,
                              wchar_t* tempFileName)

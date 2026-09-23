@@ -121,6 +121,12 @@
 #include <vfork.h>
 #endif
 
+#if defined(COMPILING_GHC_INTERNAL)
+#define GHC_INTERNAL_PUB __attribute__((dllexport))
+#else
+#define GHC_INTERNAL_PUB /**/
+#endif
+
 #if defined(_WIN32)
 /* in Win32Utils.c */
 extern void maperrno (void);
