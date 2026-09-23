@@ -8,6 +8,10 @@
 
 #include "Rts.h"
 
+// `init_ghc_hs_iface` is dllexported as it's used directly by the RTS
+// and also used when linking to pull in ghc-internal as a dependency.
+// see Note [RTS/ghc-internal interface]
+__attribute__((dllexport))
 void init_ghc_hs_iface(void);
 
 // Forward declarations
