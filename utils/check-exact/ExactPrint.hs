@@ -69,7 +69,7 @@ import Language.Haskell.Syntax.Module.Name
 import Control.Monad (forM, when, unless)
 import Control.Monad.Identity (Identity(..))
 import qualified Control.Monad.Reader as Reader
-import Control.Monad.RWS (MonadReader, RWST, evalRWST, tell, modify, get, gets, ask)
+import Control.Monad.RWS.CPS (MonadReader, RWST, evalRWST, tell, modify', get, gets, ask)
 import Control.Monad.Trans (lift)
 import Data.Data ( Data )
 import Data.Dynamic
@@ -106,7 +106,7 @@ makeDeltaAst ast = fst $ runIdentity (runEP deltaOptions (markAnnotated ast))
 
 type EP w m a = RWST (EPOptions m w) (EPWriter w) EPState m a
 
-runEP :: (Monad m)
+runEP :: (Monad m, Monoid w)
       => EPOptions m w
       -> EP w m a -> m (a, w)
 runEP epReader action = do
@@ -163,13 +163,30 @@ stringOptions = epOptions return return
 deltaOptions :: EPOptions Identity ()
 deltaOptions = epOptions (\_ -> return ()) (\_ -> return ())
 
-data EPWriter w = EPWriter { output :: !w }
+-- Note: EPWriter
+--
+-- We use the CPS 'RWST' to be strict in the writer type. However, this
+-- makes performance beholden to the behavior of 'mappend' on the chosen
+-- type. For commonly-used types such as 'String' and 'Text', repeatedly
+-- appending to a growing accumulator results in quadratic cost. Instead,
+-- we store the writer as a reversed list of items so 'tell' is a constant
+-- time 'cons'. We then 'mconcat' the items in 'output', since 'mconcat'
+-- implementations for common monoids are optimized to be linear time.
+--
+-- We do not use 'Endo' because it still builds a tree of mappends,
+-- whereas 'mconcat' for 'Text'/'ByteString' can allocate a single
+-- buffer upfront. We do not use 'Builder' because it would be exposed
+-- to the public-facing API.
+newtype EPWriter a = EPWriter { chunks :: [a] }
 
-instance Monoid w => Semigroup (EPWriter w) where
-  (EPWriter a) <> (EPWriter b) = EPWriter (a <> b)
+output :: Monoid a => EPWriter a -> a
+output = mconcat . reverse . chunks
 
-instance Monoid w => Monoid (EPWriter w) where
-  mempty = EPWriter mempty
+instance Semigroup (EPWriter w) where
+  EPWriter a <> EPWriter b = EPWriter (b ++ a)
+
+instance Monoid (EPWriter w) where
+  mempty = EPWriter []
 
 -- ---------------------------------------------------------------------
 
@@ -247,7 +264,8 @@ setAnchorAn (L (EpAnn _ an _) a) anc ts cs = (L (EpAnn anc (setTrailing an ts) c
 
 -- | Key entry point.  Switches to an independent AST element with its
 -- own annotation, calculating new offsets, etc
-markAnnotated :: (Monad m, Monoid w, ExactPrint a) => a -> EP w m a
+-- markAnnotated :: (Monad m, Monoid w, ExactPrint a) => a -> EP w m a
+markAnnotated :: (Monad m, ExactPrint a) => a -> EP w m a
 markAnnotated a = enterAnn (getAnnotationEntry a) a -- See Note [Exact print main loop]
 
 {-
@@ -586,7 +604,7 @@ fromAnn' an = case fromAnn an of
 astId :: (Typeable a) => a -> String
 astId a = show (typeOf a)
 
-cua :: (Monad m, Monoid w) => CanUpdateAnchor -> EP w m [a] -> EP w m [a]
+cua :: (Monad m) => CanUpdateAnchor -> EP w m [a] -> EP w m [a]
 cua CanUpdateAnchor   f = f
 cua NoCanUpdateAnchor _ = return []
 
@@ -598,7 +616,8 @@ cua NoCanUpdateAnchor _ = return []
 -- Print.exactPC functions and effectively does the delta processing
 -- immediately followed by the print processing.  JIT ghc-exactprint.
 -- See Note [Exact print main loop]
-enterAnn :: (Monad m, Monoid w, ExactPrint a) => Entry -> a -> EP w m a
+-- enterAnn :: (Monad m, Monoid w, ExactPrint a) => Entry -> a -> EP w m a
+enterAnn :: (Monad m, ExactPrint a) => Entry -> a -> EP w m a
 enterAnn NoEntryVal a = do
   p <- getPosP
   debugM $ "enterAnn:starting:NO ANN:(p,a) =" ++ show (p, astId a)
@@ -704,7 +723,7 @@ enterAnn !(Entry anchor' trailing_anns cs flush canUpdateAnchor) a = do
   let spanStart = ss2pos curAnchor
   when (priorEndAfterComments < spanStart) (do
     debugM $ "enterAnn.dPriorEndPosition:spanStart=" ++ show spanStart
-    modify (\s -> s { dPriorEndPosition    = spanStart } ))
+    modify' (\s -> s { dPriorEndPosition    = spanStart } ))
 
   debugM $ "enterAnn: (anchor', curAnchor):" ++ show (anchor', rs2range curAnchor)
   -- debugM $ "enterAnn: (dLHS,spanStart,pec,edp)=" ++ show (off,spanStart,priorEndAfterComments,edp)
@@ -797,7 +816,7 @@ splitAfterTrailingAnns tas cs = (before, after)
 
 -- ---------------------------------------------------------------------
 
-addCommentsA :: (Monad m, Monoid w) => [LEpaComment] -> EP w m ()
+addCommentsA :: (Monad m) => [LEpaComment] -> EP w m ()
 addCommentsA csNew = addComments False (concatMap tokComment csNew)
 
 {-
@@ -816,7 +835,7 @@ By definition it is the current anchor, so work against that. And that
 also means that the first entry comment that has moved should not have
 a line offset.
 -}
-addComments :: (Monad m, Monoid w) => Bool -> [Comment] -> EP w m ()
+addComments :: (Monad m) => Bool -> [Comment] -> EP w m ()
 addComments sortNeeded csNew = do
   debugM $ "addComments:csNew" ++ show csNew
   cs <- getUnallocatedComments
@@ -837,7 +856,8 @@ noDelta c = case commentLoc c of
 
 -- | Just before we print out the EOF comments, flush the remaining
 -- ones in the state.
-flushComments :: (Monad m, Monoid w) => [LEpaComment] -> EP w m ()
+-- flushComments :: (Monad m, Monoid w) => [LEpaComment] -> EP w m ()
+flushComments :: (Monad m) => [LEpaComment] -> EP w m ()
 flushComments !trailing_anns = do
   debugM $ "flushComments entered: " ++ showAst trailing_anns
   addCommentsA trailing_anns
@@ -851,7 +871,7 @@ flushComments !trailing_anns = do
 
 -- ---------------------------------------------------------------------
 
-epTokensToComments :: (Monad m, Monoid w)
+epTokensToComments :: (Monad m)
   => String -> [EpToken tok] -> EP w m ()
 epTokensToComments kw toks
   = addComments True (concatMap (\(EpTok ss) -> [mkKWComment kw (epaToNoCommentsLocation ss)]) toks)
@@ -859,7 +879,7 @@ epTokensToComments kw toks
 -- ---------------------------------------------------------------------
 
 -- Temporary function to simply reproduce the "normal" pretty printer output
-withPpr :: (Monad m, Monoid w, Outputable a) => a -> EP w m a
+withPpr :: (Monad m, Outputable a) => a -> EP w m a
 withPpr a = do
   ss <- getAnchorU
   debugM $ "withPpr: ss=" ++ show ss
@@ -876,22 +896,23 @@ withPpr a = do
 class (Typeable a) => ExactPrint a where
   getAnnotationEntry :: a -> Entry
   setAnnotationAnchor :: a -> EpaLocation -> [TrailingAnn] -> EpAnnComments -> a
-  exact :: (Monad m, Monoid w) => a -> EP w m a
+  -- exact :: (Monad m, Monoid w) => a -> EP w m a
+  exact :: (Monad m) => a -> EP w m a
 
 -- ---------------------------------------------------------------------
 -- Start of utility functions
 -- ---------------------------------------------------------------------
 
-printSourceTextAA :: (Monad m, Monoid w) => SourceText -> String -> EP w m ()
+printSourceTextAA :: (Monad m) => SourceText -> String -> EP w m ()
 printSourceTextAA (NoSourceText) txt   = printStringAdvanceA  txt >> return ()
 printSourceTextAA (SourceText   txt) _ = printStringAdvanceA  (unpackFS txt) >> return ()
 
 -- ---------------------------------------------------------------------
 
-printStringAtRs :: (Monad m, Monoid w) => RealSrcSpan -> String -> EP w m EpaLocation
+printStringAtRs :: (Monad m) => RealSrcSpan -> String -> EP w m EpaLocation
 printStringAtRs pa str = printStringAtRsC CaptureComments pa str
 
-printStringAtRsC :: (Monad m, Monoid w)
+printStringAtRsC :: (Monad m)
   => CaptureComments -> RealSrcSpan -> String -> EP w m EpaLocation
 printStringAtRsC capture pa str = do
   debugM $ "printStringAtRsC: pa=" ++ showAst pa
@@ -912,19 +933,19 @@ printStringAtRsC capture pa str = do
   debugM $ "printStringAtRsC: (EpaDelta p' (map comment2LEpaComment cs'))=" ++ showAst (EpaDelta noSrcSpan p' (map comment2LEpaComment cs'))
   return (EpaDelta (RealSrcSpan pa Strict.Nothing) p' (map comment2LEpaComment cs'))
 
-printStringAtRs' :: (Monad m, Monoid w) => RealSrcSpan -> String -> EP w m ()
+printStringAtRs' :: (Monad m) => RealSrcSpan -> String -> EP w m ()
 printStringAtRs' pa str = printStringAtRsC NoCaptureComments pa str >> return ()
 
 -- ---------------------------------------------------------------------
 
-printStringAtMLoc' :: (Monad m, Monoid w)
+printStringAtMLoc' :: (Monad m)
   => Maybe EpaLocation -> String -> EP w m (Maybe EpaLocation)
 printStringAtMLoc' (Just aa) s = Just <$> printStringAtAA aa s
 printStringAtMLoc' Nothing s = do
   printStringAtLsDelta (SameLine 1) s
   return (Just (EpaDelta noSrcSpan (SameLine 1) []))
 
-printStringAtMLocL :: (Monad m, Monoid w)
+printStringAtMLocL :: (Monad m)
   => a -> Lens a (Maybe EpaLocation) -> String -> EP w m a
 printStringAtMLocL an l s = do
   r <- go (view l an) s
@@ -935,18 +956,18 @@ printStringAtMLocL an l s = do
       printStringAtLsDelta (SameLine 1) str
       return (Just (EpaDelta noSrcSpan (SameLine 1) []))
 
-printStringAdvanceA :: (Monad m, Monoid w) => String -> EP w m ()
+printStringAdvanceA :: (Monad m) => String -> EP w m ()
 printStringAdvanceA str = printStringAtAA (EpaDelta noSrcSpan (SameLine 0) []) str >> return ()
 
-printStringAtA :: (Monad m, Monoid w) => EpAnn a -> String -> EP w m (EpAnn a)
+printStringAtA :: (Monad m) => EpAnn a -> String -> EP w m (EpAnn a)
 printStringAtA ann s = do
   l' <- printStringAtAA (entry ann) s
   return ann { entry = l' }
 
-printStringAtAA :: (Monad m, Monoid w) => EpaLocation -> String -> EP w m EpaLocation
+printStringAtAA :: (Monad m) => EpaLocation -> String -> EP w m EpaLocation
 printStringAtAA el str = printStringAtAAC CaptureComments el str
 
-printStringAtAAC :: (Monad m, Monoid w)
+printStringAtAAC :: (Monad m)
   => CaptureComments -> EpaLocation -> String -> EP w m EpaLocation
 printStringAtAAC capture (EpaSpan (RealSrcSpan r _)) s = printStringAtRsC capture r s
 printStringAtAAC _capture l@(EpaSpan (UnhelpfulSpan UnhelpfulNoLocationInfo)) _s = return l
@@ -968,7 +989,7 @@ printStringAtAAC capture (EpaDelta ss d cs) s = do
 
 -- ---------------------------------------------------------------------
 
-markExternalSourceTextA :: (Monad m, Monoid w) => EpAnn a -> SourceText -> String -> EP w m (EpAnn a)
+markExternalSourceTextA :: (Monad m) => EpAnn a -> SourceText -> String -> EP w m (EpAnn a)
 markExternalSourceTextA ann src txt = do
   l' <- mark_source_text ann src txt
   return (ann { entry = l'})
@@ -978,20 +999,20 @@ markExternalSourceTextA ann src txt = do
 
 -- ---------------------------------------------------------------------
 
-markEpToken :: forall m w tok . (Monad m, Monoid w, KnownSymbol tok)
+markEpToken :: forall m w tok . (Monad m, KnownSymbol tok)
   => EpToken tok -> EP w m (EpToken tok)
 markEpToken (EpTok aa) = do
   aa' <- printStringAtAA aa (symbolVal (Proxy @tok))
   return (EpTok aa')
 
-markEpToken1 :: forall m w tok . (Monad m, Monoid w, KnownSymbol tok)
+markEpToken1 :: forall m w tok . (Monad m, KnownSymbol tok)
   => [EpToken tok] -> EP w m [EpToken tok]
 markEpToken1 [] = return []
 markEpToken1 (h:t) = do
   h' <- markEpToken h
   return (h':t)
 
-markEpUniToken :: forall m w tok utok . (Monad m, Monoid w, KnownSymbol tok, KnownSymbol utok)
+markEpUniToken :: forall m w tok utok . (Monad m, KnownSymbol tok, KnownSymbol utok)
   => EpUniToken tok utok -> EP w m (EpUniToken tok utok)
 markEpUniToken (EpUniTok aa isUnicode)  = do
   aa' <- case isUnicode of
@@ -1001,7 +1022,7 @@ markEpUniToken (EpUniTok aa isUnicode)  = do
 
 -- | Used only when printing semis in a layout context. It needs to
 -- | consume the extraDP
-markEpTokenExtra :: forall m w tok . (Monad m, Monoid w, KnownSymbol tok)
+markEpTokenExtra :: forall m w tok . (Monad m, KnownSymbol tok)
   => EpToken tok -> EP w m (EpToken tok)
 markEpTokenExtra (EpTok aa) = do
   med <- getListLayoutAnchor
@@ -1042,23 +1063,23 @@ markEpTokenExtra (EpTok aa) = do
 
 -- ---------------------------------------------------------------------
 
-markAnnOpen' :: (Monad m, Monoid w)
+markAnnOpen' :: (Monad m)
   => Maybe EpaLocation -> SourceText -> String -> EP w m (Maybe EpaLocation)
 markAnnOpen' ms NoSourceText txt   = printStringAtMLoc' ms txt
 markAnnOpen' ms (SourceText txt) _ = printStringAtMLoc' ms $ unpackFS txt
 
-markAnnOpen'' :: (Monad m, Monoid w)
+markAnnOpen'' :: (Monad m)
   => EpaLocation -> SourceText -> String -> EP w m EpaLocation
 markAnnOpen'' el NoSourceText txt   = printStringAtAA el txt
 markAnnOpen'' el (SourceText txt) _ = printStringAtAA el $ unpackFS txt
 
 -- ---------------------------------------------------------------------
 
-markOpeningParen, markClosingParen :: (Monad m, Monoid w) => AnnParen -> EP w m AnnParen
+markOpeningParen, markClosingParen :: (Monad m) => AnnParen -> EP w m AnnParen
 markOpeningParen an = markParenO an
 markClosingParen an = markParenC an
 
-markParenO :: (Monad m, Monoid w) => AnnParen -> EP w m AnnParen
+markParenO :: (Monad m) => AnnParen -> EP w m AnnParen
 markParenO (AnnParens o c) = do
   o' <- markEpToken o
   return (AnnParens o' c)
@@ -1066,7 +1087,7 @@ markParenO (AnnParensHash o c) = do
   o' <- markEpToken o
   return (AnnParensHash o' c)
 
-markParenC :: (Monad m, Monoid w) => AnnParen -> EP w m AnnParen
+markParenC :: (Monad m) => AnnParen -> EP w m AnnParen
 markParenC (AnnParens o c) = do
   c' <- markEpToken c
   return (AnnParens o c')
@@ -1419,7 +1440,7 @@ lepl_case k parent = fmap (\new -> parent { epl_case = new })
 --   loc <- mapM (markKwA kw) (view l a)
 --   return (set l loc a)
 
-markLensTok :: (Monad m, Monoid w, KnownSymbol sym)
+markLensTok :: (Monad m, KnownSymbol sym)
   => EpAnn a -> Lens a (EpToken sym) -> EP w m (EpAnn a)
 markLensTok (EpAnn anc a cs) l = do
   new <- markEpToken (view l a)
@@ -1427,11 +1448,11 @@ markLensTok (EpAnn anc a cs) l = do
 
 -- ---------------------------------------------------------------------
 
-markLensFun' :: (Monad m, Monoid w)
+markLensFun' :: (Monad m)
   => EpAnn ann -> Lens ann t -> (t -> EP w m t) -> EP w m (EpAnn ann)
 markLensFun' epann l f = markLensFun epann (lepa . l) f
 
-markLensFun :: (Monad m, Monoid w)
+markLensFun :: (Monad m)
   => ann -> Lens ann t -> (t -> EP w m t) -> EP w m ann
 markLensFun a l f = do
   t' <- f (view l a)
@@ -1439,12 +1460,12 @@ markLensFun a l f = do
 
 -- -------------------------------------
 
-markEpaLocationAll :: (Monad m, Monoid w)
+markEpaLocationAll :: (Monad m)
   => [EpaLocation] -> String -> EP w m [EpaLocation]
 markEpaLocationAll locs str = mapM (\l -> printStringAtAA l str) locs
 
 -- | Print a keyword encoded in a 'TrailingAnn'
-markKwT :: (Monad m, Monoid w) => TrailingAnn -> EP w m TrailingAnn
+markKwT :: (Monad m) => TrailingAnn -> EP w m TrailingAnn
 markKwT (AddSemiAnn tok)    = AddSemiAnn    <$> markEpToken tok
 markKwT (AddCommaAnn tok)   = AddCommaAnn   <$> markEpToken tok
 markKwT (AddVbarAnn tok)    = AddVbarAnn    <$> markEpToken tok
@@ -1452,7 +1473,7 @@ markKwT (AddDarrowAnn tok)  = AddDarrowAnn  <$> markEpUniToken tok
 
 -- ---------------------------------------------------------------------
 
-markAnnListA :: (Monad m, Monoid w)
+markAnnListA :: (Monad m)
   => AnnList
   -> EP w m a
   -> EP w m (AnnList, a)
@@ -1490,14 +1511,14 @@ markAnnListA (AnnList la semis) action = do
 
 -- ---------------------------------------------------------------------
 
-printCommentsBefore :: (Monad m, Monoid w) => RealSrcSpan -> EP w m ()
+printCommentsBefore :: (Monad m) => RealSrcSpan -> EP w m ()
 printCommentsBefore ss = do
   cs <- commentAllocationBefore ss
   debugM $ "printCommentsBefore: (ss): " ++ showPprUnsafe (rs2range ss)
   -- debugM $ "printComments: (ss,comment locations): " ++ showPprUnsafe (rs2range ss,map commentLoc cs)
   mapM_ printOneComment cs
 
-printCommentsIn :: (Monad m, Monoid w) => RealSrcSpan -> EP w m ()
+printCommentsIn :: (Monad m) => RealSrcSpan -> EP w m ()
 printCommentsIn ss = do
   cs <- commentAllocationIn ss
   debugM $ "printCommentsIn: (ss): " ++ showPprUnsafe (rs2range ss)
@@ -1507,7 +1528,7 @@ printCommentsIn ss = do
 
 -- ---------------------------------------------------------------------
 
-printOneComment :: (Monad m, Monoid w) => Comment -> EP w m ()
+printOneComment :: (Monad m) => Comment -> EP w m ()
 printOneComment c@(Comment _str loc _r _mo) = do
   debugM $ "printOneComment:c=" ++ showGhc c
   dp <-case loc of
@@ -1534,7 +1555,7 @@ printOneComment c@(Comment _str loc _r _mo) = do
   updateAndApplyComment c dp'
   printQueuedComment c dp'
 
-updateAndApplyComment :: (Monad m, Monoid w) => Comment -> DeltaPos -> EP w m ()
+updateAndApplyComment :: (Monad m) => Comment -> DeltaPos -> EP w m ()
 updateAndApplyComment (Comment str anc pp mo) dp = do
   applyComment (Comment str anc' pp mo)
   where
@@ -1545,7 +1566,7 @@ updateAndApplyComment (Comment str anc pp mo) dp = do
 
 -- ---------------------------------------------------------------------
 
-commentAllocationBefore :: (Monad m, Monoid w) => RealSrcSpan -> EP w m [Comment]
+commentAllocationBefore :: (Monad m) => RealSrcSpan -> EP w m [Comment]
 commentAllocationBefore ss = do
   cs <- getUnallocatedComments
   -- Note: The CPP comment injection may change the file name in the
@@ -1561,7 +1582,7 @@ commentAllocationBefore ss = do
   -- debugM $ "commentAllocation:(ss,earlier,later)" ++ show (rs2range ss,earlier,later)
   return earlier
 
-commentAllocationIn :: (Monad m, Monoid w) => RealSrcSpan -> EP w m [Comment]
+commentAllocationIn :: (Monad m) => RealSrcSpan -> EP w m [Comment]
 commentAllocationIn ss = do
   cs <- getUnallocatedComments
   -- Note: The CPP comment injection may change the file name in the
@@ -1859,7 +1880,7 @@ instance ExactPrint (ImportDecl GhcPs) where
     return (ImportDecl (XImportDeclPass an2 msrc impl)
                      modname' mpkg src st safeflag qualFlag mAs' hiding')
 
-markEpAnnLevel :: (Monad m, Monoid w) => EpAnnLevel -> EP w m EpAnnLevel
+markEpAnnLevel :: (Monad m) => EpAnnLevel -> EP w m EpAnnLevel
 markEpAnnLevel (EpAnnLevelSplice tok) = EpAnnLevelSplice <$> markEpToken tok
 markEpAnnLevel (EpAnnLevelQuote tok) = EpAnnLevelQuote <$> markEpToken tok
 
@@ -1964,7 +1985,7 @@ instance ExactPrint (DataFamInstDecl GhcPs) where
 
 -- ---------------------------------------------------------------------
 
-exactDataFamInstDecl :: (Monad m, Monoid w)
+exactDataFamInstDecl :: (Monad m)
                      => DataFamInstDecl GhcPs
                      -> EP w m (DataFamInstDecl GhcPs)
 exactDataFamInstDecl
@@ -1984,7 +2005,7 @@ exactDataFamInstDecl
                                 , feqn_rhs    = defn' }))
                     `debug` ("exactDataFamInstDecl: defn' derivs:" ++ showAst (dd_derivs defn'))
   where
-    pp_hdr :: (Monad m, Monoid w)
+    pp_hdr :: (Monad m)
            => Maybe (LHsContext GhcPs)
            -> EP w m ( ([EpToken "("], [EpToken ")"] )
                      , LocatedN RdrName
@@ -2123,7 +2144,7 @@ instance ExactPrint (WarnDecl GhcPs) where
     c' <- markEpToken c
     return (Warning (o',c') ns_spec' lns' (DeprecatedTxt src ls'))
 
-exactNsSpec :: (Monad m, Monoid w) => NamespaceSpecifier GhcPs -> EP w m (NamespaceSpecifier GhcPs)
+exactNsSpec :: (Monad m) => NamespaceSpecifier GhcPs -> EP w m (NamespaceSpecifier GhcPs)
 exactNsSpec (NoNamespaceSpecifier x) = pure (NoNamespaceSpecifier x)
 exactNsSpec (TypeNamespaceSpecifier type_) = do
   type_' <- markEpToken type_
@@ -2183,7 +2204,7 @@ instance ExactPrint (RuleDecl GhcPs) where
     rhs' <- markAnnotated rhs
     return (HsRule ((ann_act', ann_eq'),nsrc) (L ln' n) act bndrs' lhs' rhs')
 
-markActivation :: (Monad m, Monoid w)
+markActivation :: (Monad m)
   => ActivationAnn -> ActivationGhc -> EP w m ActivationAnn
 markActivation (ActivationAnn o src c t v) act = do
   case act of
@@ -2313,7 +2334,7 @@ instance (ExactPrint body) => ExactPrint (FamEqn GhcPs body) where
 -- ---------------------------------------------------------------------
 
 exactHsFamInstLHS ::
-      (Monad m, Monoid w)
+      (Monad m)
    => [EpToken "("]
    -> [EpToken ")"]
    -> LocatedN RdrName
@@ -2332,7 +2353,7 @@ exactHsFamInstLHS ops cps thing bndrs typats fixity mb_ctxt = do
   (ops', cps', thing', typats') <- exact_pats ops cps typats
   return ((ops', cps'), thing', bndrs', typats', mb_ctxt')
   where
-    exact_pats :: (Monad m, Monoid w)
+    exact_pats :: (Monad m)
       => [EpToken "("] -> [EpToken ")"] -> HsFamEqnPats GhcPs
       -> EP w m ([EpToken "("], [EpToken ")"], LocatedN RdrName, HsFamEqnPats GhcPs)
     exact_pats ops1 cps1 (patl:patr:pats)
@@ -2577,7 +2598,7 @@ instance ExactPrint (Match GhcPs (LocatedA (HsExpr GhcPs))) where
 
 -- ---------------------------------------------------------------------
 
-exactMatch :: (Monad m, Monoid w, ExactPrint (GRHSs GhcPs body))
+exactMatch :: (Monad m, ExactPrint (GRHSs GhcPs body))
            => (Match GhcPs body) -> EP w m (Match GhcPs body)
 exactMatch (Match an mctxt pats grhss) = do
 
@@ -2833,7 +2854,7 @@ instance ExactPrint (NamespaceSpecifier GhcPs) where
 
 -- ---------------------------------------------------------------------
 
-exactVarSig :: (Monad m, Monoid w, ExactPrint a)
+exactVarSig :: (Monad m, ExactPrint a)
   => TokDcolon -> [LocatedN RdrName] -> a -> EP w m (TokDcolon, [LocatedN RdrName], a)
 exactVarSig dc vars ty = do
   vars' <- mapM markAnnotated vars
@@ -2958,7 +2979,7 @@ instance ExactPrint (GRHS GhcPs (LocatedA (HsCmd GhcPs))) where
 
 -- ---------------------------------------------------------------------
 
-exactHole :: (Monad m, Monoid w) => HoleKind -> EP w m HoleKind
+exactHole :: (Monad m) => HoleKind -> EP w m HoleKind
 exactHole (HoleVar n) = do
   n' <- markAnnotated n
   return (HoleVar n')
@@ -3270,7 +3291,7 @@ instance ExactPrint (HsExpr GhcPs) where
 
 -- ---------------------------------------------------------------------
 
-exactDo :: (Monad m, Monoid w, ExactPrint a, Typeable t, Traversable t, ExactPrint (LocatedA (t a)))
+exactDo :: (Monad m, ExactPrint a, Typeable t, Traversable t, ExactPrint (LocatedA (t a)))
         => DoAnn -> HsDoFlavour -> LocatedA (t a)
         -> EP w m (DoAnn, LocatedA (t a))
 exactDo (an,l) (DoExpr m)    stmts = exactMdo l m "do" >>=
@@ -3282,7 +3303,7 @@ exactDo (an,l) (MDoExpr m)   stmts = exactMdo l m  "mdo" >>=
 exactDo (an,l) ListComp      stmts = markMaybeDodgyStmts (an,l) stmts
 exactDo (an,l) MonadComp     stmts = markMaybeDodgyStmts (an,l) stmts
 
-exactMdo :: (Monad m, Monoid w)
+exactMdo :: (Monad m)
   => EpaLocation -> Maybe HsModuleName -> String -> EP w m EpaLocation
 -- exactMdo an Nothing            kw = markLensFun an lal_rest (\l -> printStringAtAA l kw)
 exactMdo l Nothing            kw = printStringAtAA l kw
@@ -3290,7 +3311,7 @@ exactMdo l (Just module_name) kw = printStringAtAA l n
     where
       n = (hsModuleNameString module_name) ++ "." ++ kw
 
-markMaybeDodgyStmts :: (Monad m, Monoid w, Typeable t, Traversable t, ExactPrint a, ExactPrint (LocatedA (t a)))
+markMaybeDodgyStmts :: (Monad m, Typeable t, Traversable t, ExactPrint a, ExactPrint (LocatedA (t a)))
   => DoAnn -> LocatedA (t a) -> EP w m (DoAnn, LocatedA (t a))
 markMaybeDodgyStmts (an,l) s@(L ls stmts) =
   if notDodgy s
@@ -3658,7 +3679,7 @@ instance ExactPrint (ParStmtBlock GhcPs GhcPs) where
     stmts' <- mapM markAnnotated stmts
     return (ParStmtBlock a stmts' b c)
 
-exactTransStmt :: (Monad m, Monoid w)
+exactTransStmt :: (Monad m)
   => AnnTransStmt -> Maybe (LHsExpr GhcPs) -> (LHsExpr GhcPs) -> TransForm
   -> EP w m (AnnTransStmt, Maybe (LHsExpr GhcPs), (LHsExpr GhcPs))
 exactTransStmt (AnnTransStmt at ag ab au) by using ThenForm = do
@@ -3854,7 +3875,7 @@ instance ExactPrint (FamilyDecl GhcPs) where
             return (tdcolon, tequal', TyVarSig x tv_bndr')
 
 
-exactFlavour :: (Monad m, Monoid w) => (EpToken "data", EpToken "type") -> FamilyInfo GhcPs -> EP w m (EpToken "data", EpToken "type")
+exactFlavour :: (Monad m) => (EpToken "data", EpToken "type") -> FamilyInfo GhcPs -> EP w m (EpToken "data", EpToken "type")
 exactFlavour (td,tt) DataFamily {}         = (\td' -> (td',tt)) <$> markEpToken td
 exactFlavour (td,tt) OpenTypeFamily {}     = (td,)              <$> markEpToken tt
 exactFlavour (td,tt) (ClosedTypeFamily {}) = (td,)              <$> markEpToken tt
@@ -3862,7 +3883,7 @@ exactFlavour (td,tt) (ClosedTypeFamily {}) = (td,)              <$> markEpToken 
 -- ---------------------------------------------------------------------
 
 exactDataDefn
-  :: (Monad m, Monoid w)
+  :: (Monad m)
   => (Maybe (LHsContext GhcPs) -> EP w m (r
                                          , LocatedN RdrName
                                          , a
@@ -3915,7 +3936,7 @@ exactDataDefn exactHdr
                              , dd_cons = condecls', dd_derivs = derivings' }))
 
 
-exactVanillaDeclHead :: (Monad m, Monoid w)
+exactVanillaDeclHead :: (Monad m)
                      => LocatedN RdrName
                      -> LHsQTyVars GhcPs
                      -> LexicalFixity
@@ -3964,7 +3985,7 @@ instance ExactPrint (InjectivityAnn GhcPs) where
 -- ---------------------------------------------------------------------
 
 class Typeable flag => ExactPrintTVFlag flag where
-  exactTVDelimiters :: (Monad m, Monoid w)
+  exactTVDelimiters :: (Monad m)
     => AnnTyVarBndr -> flag
     -> EP w m (HsTyVarBndr flag GhcPs)
     -> EP w m (AnnTyVarBndr, flag, HsTyVarBndr flag GhcPs)
@@ -4290,7 +4311,7 @@ instance ExactPrint (LocatedN RdrName) where
     return (L (EpAnn anc ann' cs) n)
 
 
-markNameAdornmentO :: (Monad m, Monoid w) => NameAdornment -> EP w m NameAdornment
+markNameAdornmentO :: (Monad m) => NameAdornment -> EP w m NameAdornment
 markNameAdornmentO (NameParens o c) = do
   o' <- markEpToken o
   return (NameParens o' c)
@@ -4305,7 +4326,7 @@ markNameAdornmentO (NameSquare o c) = do
   return (NameSquare o' c)
 markNameAdornmentO NameNoAdornment      = return NameNoAdornment
 
-markNameAdornmentC :: (Monad m, Monoid w) => NameAdornment -> EP w m NameAdornment
+markNameAdornmentC :: (Monad m) => NameAdornment -> EP w m NameAdornment
 markNameAdornmentC (NameParens o c) = do
   c' <- markEpToken c
   return (NameParens o c')
@@ -4320,7 +4341,7 @@ markNameAdornmentC (NameSquare o c) = do
   return (NameSquare o c')
 markNameAdornmentC NameNoAdornment      = return NameNoAdornment
 
-printUnicode :: (Monad m, Monoid w) => EpaLocation -> RdrName -> EP w m EpaLocation
+printUnicode :: (Monad m) => EpaLocation -> RdrName -> EP w m EpaLocation
 printUnicode anc n = do
   let str = case (showPprUnsafe n) of
             -- TODO: unicode support?
@@ -4333,7 +4354,7 @@ printUnicode anc n = do
     EpaDelta _ _ _cs  -> error "printUnicode should not capture comments"
 
 
-markName :: (Monad m, Monoid w)
+markName :: (Monad m)
   => NameAdornment -> Maybe (EpaLocation,RdrName)
   -> EP w m (NameAdornment, Maybe (EpaLocation,RdrName))
 markName adorn mname = do
@@ -4347,7 +4368,7 @@ markName adorn mname = do
   adorn1 <- markNameAdornmentC adorn0
   return (adorn1, mname')
 
-markTrailing :: (Monad m, Monoid w) => [TrailingAnn] -> EP w m [TrailingAnn]
+markTrailing :: (Monad m) => [TrailingAnn] -> EP w m [TrailingAnn]
 markTrailing ts = do
   p <- getPosP
   debugM $ "markTrailing:" ++ showPprUnsafe (p,ts)
@@ -4356,7 +4377,7 @@ markTrailing ts = do
 -- ---------------------------------------------------------------------
 
 -- based on pp_condecls in Decls.hs
-exact_condecls :: (Monad m, Monoid w)
+exact_condecls :: (Monad m)
   => EpToken "=" -> AnnList
   -> LocatedA (DataDefnCons (LConDecl GhcPs))
   -> EP w m (EpToken "=", AnnList, LocatedA (DataDefnCons (LConDecl GhcPs)))
@@ -4571,7 +4592,7 @@ instance ExactPrint (HsConDeclField GhcPs) where
     (mult, (an, t)) <- markModifiedFunArrOf cdf_multiplicity ((,) <$> exactBang cdf_ext cdf_bang <*> markAnnotated cdf_type)
     return (cdf { cdf_ext = an, cdf_multiplicity = mult, cdf_type = t })
 
-markModifiedFunArrOf :: (Monad m, Monoid w, ExactPrint a)
+markModifiedFunArrOf :: (Monad m, ExactPrint a)
                      => HsModifiedFunArrOf a GhcPs
                      -> EP w m b
                      -> EP w m (HsModifiedFunArrOf a GhcPs, b)
@@ -4593,7 +4614,7 @@ markModifiedFunArrOf (HsModifiedFunArr _ mods arr) tyM = do
     HsStandardArr (EpColon _) -> True
     HsLinearArr _ -> False
 
-exactBang :: (Monoid w, Monad m) => XConDeclField GhcPs -> SrcStrictness -> EP w m (XConDeclField GhcPs)
+exactBang :: (Monad m) => XConDeclField GhcPs -> SrcStrictness -> EP w m (XConDeclField GhcPs)
 exactBang ((o,c,tk), mt) str = do
   (o',c') <-
     case mt of
@@ -5019,7 +5040,7 @@ sourceTextToString (SourceText txt) _ = unpackFS txt
 
 -- ---------------------------------------------------------------------
 
-exactUserCon :: (Monad m, Monoid w, ExactPrint con)
+exactUserCon :: (Monad m, ExactPrint con)
   => con -> HsConPatDetails GhcPs
   -> EP w m (con, HsConPatDetails GhcPs)
 exactUserCon c (InfixCon x p1 p2) = do
@@ -5032,7 +5053,7 @@ exactUserCon c details = do
   details' <- exactConArgs details
   return (c', details')
 
-exactConArgs :: (Monad m, Monoid w)
+exactConArgs :: (Monad m)
   => HsConPatDetails GhcPs -> EP w m (HsConPatDetails GhcPs)
 exactConArgs (PrefixCon x pats) = do
   pats' <- mapM markAnnotated pats
@@ -5058,7 +5079,7 @@ entryFromLocatedA (L la _) = fromAnn la
 -- before output.
 -- NOTE: despite the name, this is the ghc-exactprint final output for
 -- the PRINT phase.
-printStringAtLsDelta :: (Monad m, Monoid w) => DeltaPos -> String -> EP w m ()
+printStringAtLsDelta :: (Monad m) => DeltaPos -> String -> EP w m ()
 printStringAtLsDelta cl s = do
   p <- getPosP
   colOffset <- getLayoutOffsetP
@@ -5078,7 +5099,7 @@ isGoodDeltaWithOffset dp colOffset = isGoodDelta (deltaPos l c)
 
 -- | Print a comment, using the current layout offset to convert the
 -- @DeltaPos@ to an absolute position.
-printQueuedComment :: (Monad m, Monoid w) => Comment -> DeltaPos -> EP w m ()
+printQueuedComment :: (Monad m) => Comment -> DeltaPos -> EP w m ()
 printQueuedComment Comment{commentContents} dp = do
   p <- getPosP
   d <- getPriorEndD
@@ -5306,28 +5327,28 @@ resolveLayoutStack (f:rest) c =
     Just _  -> f:rest
 resolveLayoutStack [] _ = []
 
-setLayoutBoth :: (Monad m, Monoid w) => EP w m a -> EP w m a
+setLayoutBoth :: (Monad m) => EP w m a -> EP w m a
 setLayoutBoth action = do
   oldLHS <- getLayoutOffsetD
   oldAnchorOffset <- getLayoutOffsetP
-  debugM $ "setLayoutBoth: (oldLHS,oldAnchorOffset)=" ++ show (oldLHS,oldAnchorOffset)
-  modify (\a -> a { dLayout = (LayoutFrame (effectiveLayout (dLayout a)) Nothing:dLayout a)
-                  , pLayout = (LayoutFrame (effectiveLayout (pLayout a)) Nothing:pLayout a)} )
+  debugM $ "pushLayout: (oldLHS,oldAnchorOffset)=" ++ show (oldLHS,oldAnchorOffset)
+  modify' (\a -> a { dLayout = (LayoutFrame (effectiveLayout (dLayout a)) Nothing:dLayout a)
+                   , pLayout = (LayoutFrame (effectiveLayout (pLayout a)) Nothing:pLayout a)} )
   let reset = do
         debugM $ "pushLayout:reset: (oldLHS,oldAnchorOffset)=" ++ show (oldLHS,oldAnchorOffset)
-        modify (\a -> a { dLayout = popLayoutStack (dLayout a)
-                        , pLayout = popLayoutStack (pLayout a) })
+        modify' (\a -> a { dLayout = popLayoutStack (dLayout a)
+                         , pLayout = popLayoutStack (pLayout a) })
   action <* reset
 
 ------------------------------------------------------------------------
 
-getPosP :: (Monad m, Monoid w) => EP w m Pos
+getPosP :: (Monad m) => EP w m Pos
 getPosP = gets pPos
 
-setPosP :: (Monad m, Monoid w) => Pos -> EP w m ()
+setPosP :: (Monad m) => Pos -> EP w m ()
 setPosP l = do
   debugM $ "setPosP:" ++ show l
-  modify (\s -> s {pPos = l})
+  modify' (\s -> s {pPos = l})
 
 -- ---------------------------------------------------------------------
 
@@ -5335,25 +5356,25 @@ setPosP l = do
 
 -- | Start a new layout frame, with the anchor for the items to be
 --   printed for this layout
-pushListLayout :: (Monad m, Monoid w) => EpaLocation -> EP w m ()
+pushListLayout :: (Monad m) => EpaLocation -> EP w m ()
 pushListLayout d = do
   debugM $ "pushListLayout:" ++ showAst d
-  modify (\s -> s { uListLayout = (ListLayoutFrame (Just d) Nothing):uListLayout s })
+  modify' (\s -> s { uListLayout = (ListLayoutFrame (Just d) Nothing):uListLayout s })
   stack <- gets uListLayout
   debugM $ "pushListLayout:stack" ++ showAst stack
 
 -- | One-shot read of the layout list anchor, so it can be updated on the first
 -- print where it is active
-getListLayoutAnchor :: (Monad m, Monoid w) => EP w m (Maybe EpaLocation)
+getListLayoutAnchor :: (Monad m) => EP w m (Maybe EpaLocation)
 getListLayoutAnchor = do
   r <- peekListLayoutAnchor
   debugM $ "getListLayoutAnchor:" ++ showAst r
   let reset [] = []
       reset (ListLayoutFrame _ rr:t) = (ListLayoutFrame Nothing rr):t
-  modify (\s -> s { uListLayout = reset (uListLayout s) })
+  modify' (\s -> s { uListLayout = reset (uListLayout s) })
   return r
 
-peekListLayoutAnchor :: (Monad m, Monoid w) => EP w m (Maybe EpaLocation)
+peekListLayoutAnchor :: (Monad m) => EP w m (Maybe EpaLocation)
 peekListLayoutAnchor = do
   let val [] = Nothing
       val (ListLayoutFrame a _:_) = a
@@ -5363,19 +5384,19 @@ peekListLayoutAnchor = do
   return (val stack)
 
 
-setListLayoutReturn :: (Monad m, Monoid w) => EpaLocation -> EP w m ()
+setListLayoutReturn :: (Monad m) => EpaLocation -> EP w m ()
 setListLayoutReturn d = do
   debugM $ "setListLayoutReturn:" ++ showAst d
   -- TODO:AZ: do we need to gate this so it only updates a Nothing?
   let update [] = []
       update (ListLayoutFrame a _:t) = ListLayoutFrame a (Just d):t
-  modify (\s -> s { uListLayout = update (uListLayout s) })
+  modify' (\s -> s { uListLayout = update (uListLayout s) })
   stack <- gets uListLayout
   debugM $ "setListLayoutReturn:stack:" ++ showAst stack
 
 -- | Ends a layout frame, returning the anchor if it has been updated
 -- | to be a delta
-popListLayout :: (Monad m, Monoid w) => EP w m (Maybe EpaLocation)
+popListLayout :: (Monad m) => EP w m (Maybe EpaLocation)
 popListLayout = do
   let pop [] = []
       pop (_:t) = t
@@ -5383,7 +5404,7 @@ popListLayout = do
   let r = case cur of
             (h:_) -> llfAnchorReturn h
             [] -> Nothing
-  modify (\s -> s { uListLayout = pop (uListLayout s) })
+  modify' (\s -> s { uListLayout = pop (uListLayout s) })
   debugM $ "popListLayout:r" ++ showAst r
   stack <- gets uListLayout
   debugM $ "popListLayout:stack:" ++ showAst stack
@@ -5391,121 +5412,121 @@ popListLayout = do
 
 -- ---------------------------------------------------------------------
 
-getPriorEndD :: (Monad m, Monoid w) => EP w m Pos
+getPriorEndD :: (Monad m) => EP w m Pos
 getPriorEndD = gets dPriorEndPosition
 
-getAnchorU :: (Monad m, Monoid w) => EP w m RealSrcSpan
+getAnchorU :: (Monad m) => EP w m RealSrcSpan
 getAnchorU = gets uAnchorSpan
 
-getAcceptSpan ::(Monad m, Monoid w) => EP w m Bool
+getAcceptSpan ::(Monad m) => EP w m Bool
 getAcceptSpan = gets pAcceptSpan
 
-setAcceptSpan ::(Monad m, Monoid w) => Bool -> EP w m ()
+setAcceptSpan ::(Monad m) => Bool -> EP w m ()
 setAcceptSpan f =
-  modify (\s -> s { pAcceptSpan = f })
+  modify' (\s -> s { pAcceptSpan = f })
 
-setPriorEndD :: (Monad m, Monoid w) => Pos -> EP w m ()
+setPriorEndD :: (Monad m) => Pos -> EP w m ()
 setPriorEndD pe = do
   setPriorEndNoLayoutD pe
 
-setPriorEndNoLayoutD :: (Monad m, Monoid w) => Pos -> EP w m ()
+setPriorEndNoLayoutD :: (Monad m) => Pos -> EP w m ()
 setPriorEndNoLayoutD pe = do
   debugM $ "setPriorEndNoLayoutD:pe=" ++ show pe
-  modify (\s -> s { dPriorEndPosition = pe })
+  modify' (\s -> s { dPriorEndPosition = pe })
 
-setPriorEndASTD :: (Monad m, Monoid w) => RealSrcSpan -> EP w m ()
+setPriorEndASTD :: (Monad m) => RealSrcSpan -> EP w m ()
 setPriorEndASTD pe = setPriorEndASTPD (rs2range pe)
 
-setPriorEndASTPD :: (Monad m, Monoid w) => (Pos,Pos) -> EP w m ()
+setPriorEndASTPD :: (Monad m) => (Pos,Pos) -> EP w m ()
 setPriorEndASTPD pe@(fm,to) = do
   debugM $ "setPriorEndASTD:pe=" ++ show pe
   setLayoutStartD (snd fm)
-  modify (\s -> s { dPriorEndPosition = to } )
+  modify' (\s -> s { dPriorEndPosition = to } )
 
-setLayoutStartD :: (Monad m, Monoid w) => Int -> EP w m ()
+setLayoutStartD :: (Monad m) => Int -> EP w m ()
 setLayoutStartD p = do
   dMarkLayout <- queryLayoutStack <$> gets dLayout
   when dMarkLayout $ do
     debugM $ "setLayoutStartD: setting dLHS=" ++ show p
-    modify (\s -> s { dLayout = resolveLayoutStack (dLayout s) (LayoutStartCol p)})
+    modify' (\s -> s { dLayout = resolveLayoutStack (dLayout s) (LayoutStartCol p)})
 
-getLayoutOffsetD :: (Monad m, Monoid w) => EP w m LayoutStartCol
+getLayoutOffsetD :: (Monad m) => EP w m LayoutStartCol
 getLayoutOffsetD = effectiveLayout <$> gets dLayout
 
-setAnchorU :: (Monad m, Monoid w) => RealSrcSpan -> EP w m ()
+setAnchorU :: (Monad m) => RealSrcSpan -> EP w m ()
 setAnchorU rss = do
   debugM $ "setAnchorU:" ++ show (rs2range rss)
-  modify (\s -> s { uAnchorSpan = rss })
+  modify' (\s -> s { uAnchorSpan = rss })
 
-getEofPos :: (Monad m, Monoid w) => EP w m (Maybe (RealSrcSpan, RealSrcSpan))
+getEofPos :: (Monad m) => EP w m (Maybe (RealSrcSpan, RealSrcSpan))
 getEofPos = gets epEof
 
-setEofPos :: (Monad m, Monoid w) => Maybe (RealSrcSpan, RealSrcSpan) -> EP w m ()
-setEofPos l = modify (\s -> s {epEof = l})
+setEofPos :: (Monad m) => Maybe (RealSrcSpan, RealSrcSpan) -> EP w m ()
+setEofPos l = modify' (\s -> s {epEof = l})
 
 -- ---------------------------------------------------------------------
 
-getUnallocatedComments :: (Monad m, Monoid w) => EP w m [Comment]
+getUnallocatedComments :: (Monad m) => EP w m [Comment]
 getUnallocatedComments = gets epComments
 
-putUnallocatedComments :: (Monad m, Monoid w) => [Comment] -> EP w m ()
-putUnallocatedComments !cs = modify (\s -> s { epComments = cs } )
+putUnallocatedComments :: (Monad m) => [Comment] -> EP w m ()
+putUnallocatedComments !cs = modify' (\s -> s { epComments = cs } )
 
 -- | Push a fresh stack frame for the applied comments gatherer
-pushAppliedComments  :: (Monad m, Monoid w) => EP w m ()
+pushAppliedComments  :: (Monad m) => EP w m ()
 pushAppliedComments = do
   debugM "pushAppliedComments"
-  modify (\s -> s { epCommentsApplied = []:(epCommentsApplied s) })
+  modify' (\s -> s { epCommentsApplied = []:(epCommentsApplied s) })
 
 -- | Return the comments applied since the last call
 -- takeAppliedComments, and clear them, not popping the stack
-takeAppliedComments :: (Monad m, Monoid w) => EP w m [Comment]
+takeAppliedComments :: (Monad m) => EP w m [Comment]
 takeAppliedComments = do
   !ccs <- gets epCommentsApplied
   case ccs of
     [] -> do
-      modify (\s -> s { epCommentsApplied = [] })
+      modify' (\s -> s { epCommentsApplied = [] })
       return []
     h:t -> do
-      modify (\s -> s { epCommentsApplied = []:t })
+      modify' (\s -> s { epCommentsApplied = []:t })
       debugM $ "takeAppliedComments:h=" ++ showAst (reverse h)
       return (reverse h)
 
 -- | Return the comments applied since the last call
 -- takeAppliedComments, and clear them, popping the stack
-takeAppliedCommentsPop :: (Monad m, Monoid w) => EP w m [Comment]
+takeAppliedCommentsPop :: (Monad m) => EP w m [Comment]
 takeAppliedCommentsPop = do
   !ccs <- gets epCommentsApplied
   case ccs of
     [] -> do
-      modify (\s -> s { epCommentsApplied = [] })
+      modify' (\s -> s { epCommentsApplied = [] })
       return []
     h:t -> do
-      modify (\s -> s { epCommentsApplied = t })
+      modify' (\s -> s { epCommentsApplied = t })
       debugM $ "takeAppliedCommentsPop:h=" ++ showAst (reverse h)
       return (reverse h)
 
 -- | Mark a comment as being applied.  This is used to update comments
 -- when doing delta processing
-applyComment :: (Monad m, Monoid w) => Comment -> EP w m ()
+applyComment :: (Monad m) => Comment -> EP w m ()
 applyComment c = do
   !ccs <- gets epCommentsApplied
   case ccs of
-    []    -> modify (\s -> s { epCommentsApplied = [[c]] } )
-    (h:t) -> modify (\s -> s { epCommentsApplied = (c:h):t } )
+    []    -> modify' (\s -> s { epCommentsApplied = [[c]] } )
+    (h:t) -> modify' (\s -> s { epCommentsApplied = (c:h):t } )
 
-getLayoutOffsetP :: (Monad m, Monoid w) => EP w m LayoutStartCol
+getLayoutOffsetP :: (Monad m) => EP w m LayoutStartCol
 getLayoutOffsetP = effectiveLayout <$> gets pLayout
 
-setLayoutOffsetP :: (Monad m, Monoid w) => LayoutStartCol -> EP w m ()
+setLayoutOffsetP :: (Monad m) => LayoutStartCol -> EP w m ()
 setLayoutOffsetP c = do
   debugM $ "setLayoutOffsetP:" ++ show c
-  modify (\s -> s { pLayout = resolveLayoutStack (pLayout s) c})
+  modify' (\s -> s { pLayout = resolveLayoutStack (pLayout s) c})
 
 
 -- ---------------------------------------------------------------------
 
-advance :: (Monad m, Monoid w) => DeltaPos -> EP w m ()
+advance :: (Monad m) => DeltaPos -> EP w m ()
 advance dp = do
   p <- getPosP
   colOffset <- getLayoutOffsetP
@@ -5525,7 +5546,7 @@ advance dp = do
 
 -- ---------------------------------------------------------------------
 
-adjustDeltaForOffsetM :: (Monad m, Monoid w) => DeltaPos -> EP w m DeltaPos
+adjustDeltaForOffsetM :: (Monad m) => DeltaPos -> EP w m DeltaPos
 adjustDeltaForOffsetM dp = do
   colOffset <- getLayoutOffsetD
   return (adjustDeltaForOffset colOffset dp)
@@ -5533,7 +5554,7 @@ adjustDeltaForOffsetM dp = do
 -- ---------------------------------------------------------------------
 -- Printing functions
 
-printString :: (Monad m, Monoid w) => Bool -> String -> EP w m ()
+printString :: (Monad m) => Bool -> String -> EP w m ()
 printString layout str = do
   pMarkLayout <- queryLayoutStack <$> gets pLayout
   EPState{pPos = (_,c) } <- get
@@ -5549,7 +5570,7 @@ printString layout str = do
   d <- getPriorEndD
   colOffsetP <- getLayoutOffsetP
   colOffsetD <- getLayoutOffsetD
-  -- debugM $ "printString:(p,colOffsetP,strDP,cr)="  ++ show (p,colOffsetP,strDP,cr)
+  -- debugM $ "printString:(p,colOffset,strDP,cr)="  ++ show (p,colOffset,strDP,cr)
   if cr == 0
     then do
       setPosP      (undelta p strDP colOffsetP)
@@ -5565,12 +5586,12 @@ printString layout str = do
 
   --
   if not layout && c == 0
-    then lift (epWhitespacePrint str) >>= \s -> tell EPWriter { output = s}
-    else lift (epTokenPrint      str) >>= \s -> tell EPWriter { output = s}
+    then lift (epWhitespacePrint str) >>= \s -> tell (EPWriter [s])
+    else lift (epTokenPrint      str) >>= \s -> tell (EPWriter [s])
 
 --------------------------------------------------------
 
-printStringAdvance :: (Monad m, Monoid w) => String -> EP w m ()
+printStringAdvance :: (Monad m) => String -> EP w m ()
 printStringAdvance str = do
   ss <- getAnchorU
   _ <- printStringAtRs ss str
@@ -5578,7 +5599,7 @@ printStringAdvance str = do
 
 --------------------------------------------------------
 
-newLine :: (Monad m, Monoid w) => EP w m ()
+newLine :: (Monad m) => EP w m ()
 newLine = do
     (l,_) <- getPosP
     (ld,_) <- getPriorEndD
@@ -5586,20 +5607,20 @@ newLine = do
     setPosP (l+1,1)
     setPriorEndNoLayoutD (ld+1,1)
 
-padUntil :: (Monad m, Monoid w) => Pos -> EP w m ()
+padUntil :: (Monad m) => Pos -> EP w m ()
 padUntil (l,c) = do
     (l1,c1) <- getPosP
     if | l1 == l && c1 <= c -> printString False $ replicate (c - c1) ' '
        | l1 < l             -> newLine >> padUntil (l,c)
        | otherwise          -> return ()
 
-printWhitespace :: (Monad m, Monoid w) => Pos -> EP w m ()
+printWhitespace :: (Monad m) => Pos -> EP w m ()
 printWhitespace = padUntil
 
-printCommentAt :: (Monad m, Monoid w) => Pos -> String -> EP w m ()
+printCommentAt :: (Monad m) => Pos -> String -> EP w m ()
 printCommentAt p str = do
   debugM $ "printCommentAt: (pos,str)" ++ show (p,str)
   printWhitespace p >> printString False str
 
-printStringAt :: (Monad m, Monoid w) => Pos -> String -> EP w m ()
+printStringAt :: (Monad m) => Pos -> String -> EP w m ()
 printStringAt p str = printWhitespace p >> printString True str
