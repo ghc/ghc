@@ -188,9 +188,6 @@ AC_FUNC_ALLOCA
 dnl ** working vfork?
 AC_FUNC_FORK
 
-dnl ** determine whether or not const works
-AC_C_CONST
-
 dnl ** are we big endian?
 AC_C_BIGENDIAN
 FPTOOLS_FLOAT_WORD_ORDER_BIGENDIAN
