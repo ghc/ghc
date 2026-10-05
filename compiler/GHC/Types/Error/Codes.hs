@@ -419,6 +419,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "OverlappingInstances"                          = 43085
   GhcDiagnosticCode "UnsafeOverlap"                                 = 36705
   GhcDiagnosticCode "MultiplicityCoercionsNotSupported"             = 59840
+  GhcDiagnosticCode "InvalidMainReturn"                             = 42176
   -- Type mismatch errors
   GhcDiagnosticCode "BasicMismatch"                                 = 18872
   GhcDiagnosticCode "TypeEqMismatch"                                = 83865
@@ -682,6 +683,7 @@ type family GhcDiagnosticCode c = n | n -> c where
   GhcDiagnosticCode "TcRnDefaultedCallStack"                        = 39361
   GhcDiagnosticCode "TcRnImplicitImportOfPrelude"                   = 20540
   GhcDiagnosticCode "TcRnMissingMain"                               = 67120
+  GhcDiagnosticCode "TcRnAmbiguousMainReturn"                       = 31337
   GhcDiagnosticCode "TcRnGhciUnliftedBind"                          = 17999
   GhcDiagnosticCode "TcRnGhciMonadLookupFail"                       = 44990
   GhcDiagnosticCode "TcRnArityMismatch"                             = 27346

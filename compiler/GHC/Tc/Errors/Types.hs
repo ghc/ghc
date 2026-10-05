@@ -55,6 +55,7 @@ module GHC.Tc.Errors.Types (
   , SolverReportErrCtxt(..)
   , getUsefulGivens
   , TcSolverReportMsg(..)
+  , MainReturnProblem(..)
   , CannotUnifyVariableReason(..)
   , MismatchMsg(..)
   , MismatchEA(..)
@@ -4219,6 +4220,26 @@ data TcRnMessage where
     -> !OccName -- ^ the expected name of the main function
     -> TcRnMessage
 
+   {-| TcRnAmbiguousMainReturn is a warning, controlled by @-Wambiguous-main-return@,
+       that occurs when the result of the main IO action is discarded.
+
+       Example:
+
+         main :: IO Int
+         main = pure 1
+
+       Test cases:
+         MainReturn_constrained_disabled, MainReturn_exit_code_alias_disabled,
+         MainReturn_exit_code_bottom_disabled, MainReturn_exit_code_disabled,
+         MainReturn_family_always_exit_disabled,
+         MainReturn_family_invalid_disabled, MainReturn_family_stuck_disabled,
+         MainReturn_int_disabled, MainReturn_newtype_disabled
+  -}
+  TcRnAmbiguousMainReturn
+    :: !Name
+    -> !Type
+    -> TcRnMessage
+
   {-| TcRnGhciUnliftedBind is an error that occurs when a user attempts to
       bind an unlifted value in GHCi.
 
@@ -5756,7 +5777,14 @@ data TcSolverReportMsg
 
   | MultiplicityCoercionsNotSupported
 
+  | InvalidMainReturn Type MainReturnProblem
+
   deriving Generic
+
+data MainReturnProblem =
+    UnsupportedMainReturn
+  | UndeterminedMainReturn
+  | AmbiguousMainReturn AmbiguityInfo
 
 data MismatchMsg
   =  -- | Couldn't unify two types or kinds.

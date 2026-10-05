@@ -29,7 +29,8 @@ import GHC.Tc.Errors.Ppr
 import GHC.Tc.Types.Constraint
 import GHC.Tc.Types.CtLoc
 import GHC.Tc.Utils.TcMType
-import GHC.Tc.Utils.Env (tcLookupId, tcLookupDataCon)
+import GHC.Tc.Utils.Env (tcLookupId, tcLookupDataCon, tcLookupKnownOccClass)
+import GHC.Builtin.KnownOccs (mainResultClassOcc)
 import GHC.Tc.Zonk.Type
 import GHC.Tc.Utils.TcType
 import GHC.Tc.Zonk.TcType
@@ -61,7 +62,7 @@ import qualified GHC.LanguageExtensions as LangExt
 import GHC.Core.PatSyn (PatSyn)
 import GHC.Core.Predicate
 import GHC.Core.Type
-import GHC.Core.Class (className)
+import GHC.Core.Class (className, Class)
 import GHC.Core.ConLike (isExistentialRecordField, ConLike (..))
 import GHC.Core.Coercion
 import GHC.Core.DataCon
@@ -86,8 +87,9 @@ import qualified GHC.Data.Strict as Strict
 
 import Language.Haskell.Syntax.Basic (FieldLabelString(..))
 
-import Control.Monad      ( when, foldM, forM_ )
+import Control.Monad      ( when, foldM, forM_, filterM, unless )
 import Data.Bifunctor     ( bimap )
+import Data.Bool          ( bool )
 import Data.Foldable      ( toList )
 import Data.Function      ( on )
 import Data.Functor.Classes ( liftCompare )
@@ -2472,7 +2474,11 @@ mkDictErr ctxt orig_items@(item1 :| others)
 -- Different dictionary error messages are reported depending on the number of
 -- matches and unifiers:
 --
---   - No matches, regardless of unifiers: report "No instance for ...".
+--   - No matches:
+--       - For MainResult constraints, report an invalid main result type without exposing
+--         the internal class. Use the presence of unifiers and ambiguous type variables to
+--         distinguish unsupported result types from ones we cannot determine.
+--       - Otherwise, report "No instance for ...", regardless of unifiers.
 --   - Two or more matches, regardless of unifiers: report "Overlapping instances for ...",
 --     and show the matching and unifying instances.
 --   - One match, one or more unifiers: report "Overlapping instances for", show the
@@ -2482,13 +2488,14 @@ mk_dict_err :: HasCallStack => SolverReportErrCtxt -> (ErrorItem, ClsInstLookupR
             -> TcM TcSolverReportMsg
 mk_dict_err ctxt (item, (matches, pot_unifiers, unsafe_overlapped))
   = case (NE.nonEmpty matches, NE.nonEmpty unsafe_overlapped) of
-  (Nothing, _)  -> do -- No matches but perhaps several unifiers
-    { (_, rel_binds, item) <- relevantBindings True ctxt item
-    ; candidate_insts <- get_candidate_instances
-    ; mb_noBuiltinInst_msg <- getNoBuiltinInstMsg item
-    ; return $ CannotResolveInstance item unifiers candidate_insts rel_binds
-                                     mb_noBuiltinInst_msg
-    }
+  (Nothing, _) -> do
+    (_, rel_binds, item) <- relevantBindings True ctxt item
+    let cannot_resolve = do
+          candidate_insts <- get_candidate_instances
+          mb_noBuiltinInst_msg <- getNoBuiltinInstMsg item
+          pure $ CannotResolveInstance item unifiers candidate_insts
+                                       rel_binds mb_noBuiltinInst_msg
+    invalid_main_return_err item unifiers >>= maybe cannot_resolve pure
 
   -- Some matches => overlap errors
   (Just matchesNE, Nothing) -> return $
@@ -2525,6 +2532,26 @@ mk_dict_err ctxt (item, (matches, pot_unifiers, unsafe_overlapped))
             same_occ_names = nameOccName n1 == nameOccName n2
         in different_names && same_occ_names
       | otherwise = False
+
+    invalid_main_return_err item unifiers
+      | ClassPred cls [ty] <- classifyPredType (errorItemPred item)
+      = let err = InvalidMainReturn ty (main_return_problem ty unifiers)
+        in bool Nothing (Just err) <$> isMainResultClass cls
+      | otherwise = pure Nothing
+
+    main_return_problem ty unifiers
+      | null unifiers = UnsupportedMainReturn
+      | null ambigs || any isRuntimeUnkSkol ambigs = UndeterminedMainReturn
+      | otherwise = AmbiguousMainReturn (Ambiguity True (kvs, tvs))
+      where
+        (kvs, tvs) = ambigTkvsOfTy ty
+        ambigs = kvs ++ tvs
+
+isMainResultClass :: Class -> TcM Bool
+isMainResultClass cls =
+  allM id [ pure $ getOccName cls == mainResultClassOcc
+          , xoptM LangExt.MeaningfulMainReturn
+          , (cls ==) <$> tcLookupKnownOccClass mainResultClassOcc ]
 
 {- Note [Report candidate instances]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3000,14 +3027,21 @@ warnDefaulting wanteds@(ct:_) the_tv default_ty
        ; env0 <- liftZonkM $ tcInitTidyEnv
             -- don't want to report all the superclass constraints, which
             -- add unhelpful clutter
-       ; let filtered = filter (not . isWantedSuperclassOrigin . ctOrigin) wanteds
-             tidy_env = tidyFreeTyCoVars env0 $
+       ; filtered <- filterM (fmap not . is_main_result_ct) $
+                     filter (not . isWantedSuperclassOrigin . ctOrigin) wanteds
+       ; let tidy_env = tidyFreeTyCoVars env0 $
                         tyCoVarsOfCtsList (listToBag filtered)
              tidy_wanteds = map (tidyCt tidy_env) filtered
              tidy_tv = lookupVarEnv (snd tidy_env) the_tv
              diag = TcRnWarnDefaulting tidy_wanteds tidy_tv default_ty
              loc = ctLoc ct
-       ; setCtLocM loc $ diagnosticTc warn_default diag }
+       -- Defaulting the result type of main is intentional with MeaningfulMainReturn.
+       -- Don't warn unless other reportable constraints remain.
+       ; unless (null filtered) $ setCtLocM loc $ diagnosticTc warn_default diag }
+  where
+    is_main_result_ct ct
+      | ClassPred cls [_] <- classifyPredType (ctPred ct) = isMainResultClass cls
+      | otherwise = pure False
 
 {-
 Note [Runtime skolems]

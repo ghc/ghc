@@ -53,6 +53,7 @@ import Data.Maybe (Maybe (Nothing))
 import Data.Eq ((==))
 import GHC.Internal.Num as Rebindable (Num, fromInteger)
 import GHC.Internal.Types as Rebindable (IO, unpackCString#, unpackCStringUtf8#)
+import GHC.Internal.Stack ()
 import qualified GHC.Internal.Stack.Types as Rebindable (SrcLoc(..), pushCallStack, emptyCallStack)
 import Control.Exception.Base (throwIO)
 

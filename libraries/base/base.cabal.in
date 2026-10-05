@@ -310,6 +310,7 @@ Library
     other-modules:
         Data.List.NubOrdSet
         GHC.Essentials
+        GHC.MainResult
         System.CPUTime.Unsupported
         System.CPUTime.Utils
     if os(windows)

@@ -94,13 +94,13 @@ import GHC.Rename.Names
 import GHC.Rename.Env
 import GHC.Rename.Module
 import GHC.Rename.Doc
-import GHC.Rename.Utils ( mkNameClashErr, mkRnSyntaxExpr )
+import GHC.Rename.Utils ( mkNameClashErr, mkRnSyntaxExpr, wrapGenSpan, genHsApps, genLHsVar )
 
 import GHC.Iface.Decl    ( coAxiomToIfaceDecl )
 import GHC.Iface.Env     ( externaliseName )
 import GHC.Iface.Load
 
-import GHC.Builtin.WiredIn.Types ( mkListTy, anyTypeOfKind )
+import GHC.Builtin.WiredIn.Types ( mkListTy, anyTypeOfKind, unitTy )
 import GHC.Builtin.Modules( mAIN_NAME, gHC_PRIM, rOOT_MAIN, isWiredInOnlyModule )
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.KnownOccs
@@ -168,6 +168,7 @@ import GHC.Unit.Module.ModSummary
 import GHC.Unit.Module.ModIface
 import GHC.Unit.Module.ModDetails
 import GHC.Unit.Module.Deps
+import GHC.Unit.Module.Imported
 import GHC.Driver.Downsweep
 
 import GHC.Data.FastString
@@ -484,12 +485,24 @@ isTypeSubsequenceOf (t1:t1s) (t2:t2s)
 
 tcRnImports :: HscEnv -> [(LImportDecl GhcPs, SDoc)] -> TcM ([NonEmpty ClassDefaults], TcGblEnv)
 tcRnImports hsc_env import_decls
-  = do  { (rn_imports, imp_user_spec, rdr_env, imports) <- rnImports import_decls
+  = do  { (rn_imports, imp_user_spec, rdr_env, user_imports) <- rnImports import_decls
+        ; this_mod <- getModule
+        ; meaningful_main <- xoptM LangExt.MeaningfulMainReturn
+        ; imports <-
+            if meaningful_main && this_mod == mainModIs (hsc_HUE hsc_env)
+            then do
+              name <- getName <$> tcLookupKnownOccClass mainResultClassOcc
+              iface <- initIfaceTcRn $ loadSysInterface (text "MainResult") (nameModule name)
+              pure $ user_imports `plusImportAvails`
+                calculateAvails (hsc_home_unit hsc_env)
+                                (hsc_all_home_unit_ids hsc_env)
+                                iface False NotBoot ImportedBySystem
+            else pure user_imports
+
         -- Get the default declarations for the classes imported by this module
         -- and group them by class.
         ; tc_defaults <-(NE.groupBy ((==) `on` cd_class) . (concatMap defaultList))
                         <$> tcGetClsDefaults (M.keys $ imp_mods imports)
-        ; this_mod <- getModule
         ; gbl_env <- getGblEnv
         ; let unitId = homeUnitId $ hsc_home_unit hsc_env
               mnwib = GWIB (moduleName this_mod)(hscSourceToIsBoot (tcg_src gbl_env))
@@ -591,11 +604,11 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
       --    and affects how names are rendered in error messages
       --  * the local env exposes the local Ids to simplifyTop,
       --    so that we get better error messages (monomorphism restriction)
-      ; tcg_env <- {-# SCC "simplifyTop" #-}
+      ; (tcg_env, mb_main) <- {-# SCC "simplifyTop" #-}
                    restoreEnvs (tcg_env, tcl_env) $
-                   do { lie_main <- checkMainType tcg_env
+                   do { (mb_main, lie_main) <- checkMainType tcg_env
                       ; ev_binds <- simplifyTop (lie `andWC` lie_main)
-                      ; return (tcg_env `addEvBinds` ev_binds) }
+                      ; return (tcg_env `addEvBinds` ev_binds, mb_main) }
 
         -- Emit Typeable bindings
       ; tcg_env <- restoreEnvs (tcg_env, tcl_env) $
@@ -647,9 +660,10 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
       -- the tcg_exports created by rnExports
       ; tcg_env
            <- restoreEnvs (tcg_env, tcl_env) $
-              do { (tcg_env, lie) <- captureTopConstraints $
-                                     checkMain explicit_mod_hdr export_ies
+              do { ((tcg_env, ignored_result), lie) <- captureTopConstraints $
+                                     checkMain explicit_mod_hdr export_ies mb_main
                  ; ev_binds <- simplifyTop lie
+                 ; forM_ ignored_result $ uncurry warnAmbiguousMainReturn
                  ; return (tcg_env `addEvBinds` ev_binds) }
 
       ; failIfErrsM    -- Stop now if if there have been errors
@@ -679,6 +693,18 @@ tcRnSrcDecls explicit_mod_hdr export_ies decls
                           , tcg_patsyns   = pat_syns'  ++ patsyns_mf } } ;
 
       ; return tcg_env' }
+
+warnAmbiguousMainReturn :: Name -> TcType -> TcM ()
+warnAmbiguousMainReturn main_name res_ty =
+  whenM (woptM Opt_WarnAmbiguousMainReturn) . setSrcSpan (getSrcSpan main_name) $ do
+    res_ty <- liftZonkM $ zonkTcType res_ty
+    fam_envs <- tcGetFamInstEnvs
+    void_ty <- mkTyConTy <$> tcLookupKnownOccTyCon voidTyConOcc
+    let ty = reductionReducedType $ normaliseType fam_envs Nominal res_ty
+        can_ignore = maybe False isMetaTyVar (getTyVar_maybe ty)
+                  || tcEqType ty unitTy
+                  || tcEqType ty void_ty
+    unless can_ignore $ addDiagnostic (TcRnAmbiguousMainReturn main_name res_ty)
 
 zonkTcGblEnv :: TcGblEnv
              -> TcM (TypeEnv, Bag EvBind, LHsBinds GhcTc,
@@ -1871,7 +1897,7 @@ checkWiredInOnlyModule tcg_env
   | otherwise
   = return ()
 
-checkMainType :: TcGblEnv -> TcRn WantedConstraints
+checkMainType :: TcGblEnv -> TcRn (Maybe (Name, LHsBind GhcTc), WantedConstraints)
 -- If this is the Main module, and it defines a function main,
 --   check that its type is of form IO tau.
 -- If not, do nothing
@@ -1879,15 +1905,23 @@ checkMainType :: TcGblEnv -> TcRn WantedConstraints
 checkMainType tcg_env
   = do { hsc_env <- getTopEnv
        ; if tcg_mod tcg_env /= mainModIs (hsc_HUE hsc_env)
-         then return emptyWC else
+         then return (Nothing, emptyWC) else
 
     do { rdr_env <- getGlobalRdrEnv
+       ; meaningful <- xoptM LangExt.MeaningfulMainReturn
        ; let dflags    = hsc_dflags hsc_env
              main_occ  = getMainOcc dflags
              main_gres = lookupGRE rdr_env (LookupOccName main_occ SameNameSpace)
        ; case filter isLocalGRE main_gres of {
-            []         -> return emptyWC ;
-            (_:_:_)    -> return emptyWC ;
+            []         -> return (Nothing, emptyWC) ;
+            (_:_:_)    -> return (Nothing, emptyWC) ;
+            [main_gre]
+              | meaningful ->
+                do { let main_name = greName main_gre
+                   ; ((main_bind, mb_result), lie) <-
+                       captureTopConstraints $ generateMainBinding main_name
+                   ; pure $ assert (isNothing mb_result)
+                                   (Just (main_name, main_bind), lie) } ;
             [main_gre] ->
 
     do { let main_name = greName main_gre
@@ -1899,18 +1933,19 @@ checkMainType tcg_env
                                       , uo_expected  = io_ty
                                       , uo_thing     = Nothing
                                       , uo_invisible = Nothing }
-       ; (_, lie)  <- captureTopConstraints       $
+       ; (_, lie)  <- captureTopConstraints $
                       setMainCtxt main_name io_ty $
                       tcSubTypeSigma eq_orig ctxt main_ty io_ty
-       ; return lie } } } }
+       ; return (Nothing, lie) } } } }
 
 checkMain :: Bool              -- False => no 'module M(..) where' header at all
           -> Maybe [LIE GhcPs] -- Export specs of Main module
-          -> TcM TcGblEnv
+          -> Maybe (Name, LHsBind GhcTc)
+          -> TcM (TcGblEnv, Maybe (Name, TcType))
 -- If we are in module Main, check that 'main' is exported,
 -- and generate the runMainIO binding that calls it
 -- See Note [Dealing with main]
-checkMain explicit_mod_hdr export_ies
+checkMain explicit_mod_hdr export_ies mb_main
  = do { hsc_env  <- getTopEnv
       ; tcg_env <- getGblEnv
 
@@ -1926,18 +1961,26 @@ checkMain explicit_mod_hdr export_ies
 
       ; if | tcg_mod tcg_env /= main_mod
            -> -- Not the main module
-              return tcg_env
+              return (tcg_env, Nothing)
 
            | [main_name] <- exported_mains
-           -> -- The module indeed exports a function called 'main'
-              generateMainBinding tcg_env main_name
+           -- The module indeed exports a function called 'main'
+           -> do { (main_bind, mb_result) <- case mb_main of
+                     Just (name, bind)
+                       | name == main_name -> return (bind, Nothing)
+                     _ -> generateMainBinding main_name
+                 ; return (tcg_env { tcg_main  = Just main_name
+                                   , tcg_binds = tcg_binds tcg_env ++ [main_bind]
+                                   , tcg_dus   = tcg_dus tcg_env
+                                                 `plusDU` usesOnly (unitFN main_name) }
+                          , mb_result) }
 
            | otherwise
            -> assert (null exported_mains) $
               -- A fully-checked export list can't contain more
               -- than one function with the same OccName
               do { complain_no_main dflags main_mod main_occ
-                 ; return tcg_env } }
+                 ; return (tcg_env, Nothing) } }
   where
     complain_no_main dflags main_mod main_occ
       = unless (interactive && not explicit_mod_hdr) $
@@ -1959,7 +2002,7 @@ getMainOcc dflags = case mainFunIs dflags of
                       Just fn -> mkVarOccFS (mkFastString fn)
                       Nothing -> mkVarOccFS (fsLit "main")
 
-generateMainBinding :: TcGblEnv -> Name -> TcM TcGblEnv
+generateMainBinding :: Name -> TcM (LHsBind GhcTc, Maybe (Name, TcType))
 -- There is a single exported 'main' function, called 'foo' (say),
 -- which may be locally defined or imported
 -- Define and typecheck the binding
@@ -1967,11 +2010,27 @@ generateMainBinding :: TcGblEnv -> Name -> TcM TcGblEnv
 -- This wraps the user's main function in the top-level stuff
 -- defined in runMainIO (eg catching otherwise un-caught exceptions)
 -- See Note [Dealing with main]
-generateMainBinding tcg_env main_name = do
+generateMainBinding main_name = do
     { traceTc "checkMain found" (ppr main_name)
-    ; (io_ty, res_ty) <- getIOType
     ; let loc = getSrcSpan main_name
-          main_expr_rn = L (noAnnSrcSpan loc) (mkHsVar (L (noAnnSrcSpan loc) main_name))
+          main_var_rn = L (noAnnSrcSpan loc) (mkHsVar (L (noAnnSrcSpan loc) main_name))
+
+    ; meaningful <- xoptM LangExt.MeaningfulMainReturn
+    ; (io_ty, res_ty, main_expr_rn) <-
+        if meaningful
+          then do
+            { io_tycon <- tcLookupKnownKeyTyCon ioTyConKey
+            ; bind_io <- tcLookupKnownOccId bindIOIdOcc
+            ; handle_result <- tcLookupKnownOccId handleMainResultClassOpOcc
+            ; let expr = wrapGenSpan $ genHsApps (idName bind_io)
+                           [ genLHsVar main_name
+                           , genLHsVar (idName handle_result)
+                           ]
+            ; return (mkTyConApp io_tycon [unitTy], unitTy, expr) }
+          else do
+            { (io_ty, res_ty) <- getIOType
+            ; return (io_ty, res_ty, main_var_rn) }
+
     ; (ev_binds, main_expr) <- setMainCtxt main_name io_ty $
                                tcCheckMonoExpr main_expr_rn io_ty
 
@@ -1992,13 +2051,11 @@ generateMainBinding tcg_env main_name = do
                     mkHsDictLet ev_binds main_expr
           ; main_bind = mkVarBind root_main_id rhs }
 
-    ; return (tcg_env { tcg_main  = Just main_name
-                      , tcg_binds = tcg_binds tcg_env
-                                    ++ [main_bind]
-                      , tcg_dus   = tcg_dus tcg_env
-                                    `plusDU` usesOnly (unitFN main_name) })
-                    -- Record the use of 'main', so that we don't
-                    -- complain about it being defined but not used
+    ; let ignored_result
+            | meaningful = Nothing
+            | otherwise  = Just (main_name, res_ty)
+
+    ; return (main_bind, ignored_result)
     }
 
 getIOType :: TcM (TcType, TcType)

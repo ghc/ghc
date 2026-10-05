@@ -1,0 +1,14 @@
+MeaningfulMainReturn.hs:106:1: warning: [GHC-31337] [-Wambiguous-main-return (in -Wdefault)]
+    The main IO action ‘mainNumeric’ returns a value of type ‘Integer’, which is ignored.
+
+MeaningfulMainReturn.hs:106:1: warning: [GHC-18042] [-Wtype-defaults (in -Wall)]
+    • Defaulting the type variable ‘t0’ to type ‘Integer’ in the following constraint
+        Num t0 arising from a use of ‘mainNumeric’
+    • In the expression: mainNumeric
+      When checking the type of the main IO action ‘mainNumeric’
+
+MeaningfulMainReturn.hs:106:1: warning: [GHC-18042] [-Wtype-defaults (in -Wall)]
+    • Defaulting the type variable ‘t0’ to type ‘Integer’ in the following constraint
+        Num t0
+    • When checking the type of the main IO action ‘mainNumeric’
+

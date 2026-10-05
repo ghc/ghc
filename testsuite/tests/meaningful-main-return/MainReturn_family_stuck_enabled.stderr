@@ -1,0 +1,8 @@
+MeaningfulMainReturn.hs:62:1: error: [GHC-42176]
+    • Ambiguous type variable ‘a0’ in the result type ‘FamilyResult
+                                                         a0’ of the main IO action.
+      With ‘-XMeaningfulMainReturn’ its result type must be ‘()’,
+                                                            ‘Void’ or ‘ExitCode’.
+      Probable fix: give the main IO action a more specific type signature.
+    • When checking the type of the main IO action ‘mainFamilyUnconstrained’
+

@@ -1979,6 +1979,11 @@ instance Diagnostic TcRnMessage where
         defOrExp :: SDoc
         defOrExp | explicit_export_list = text "exported by"
                  | otherwise            = text "defined in"
+    TcRnAmbiguousMainReturn main_name result_ty
+      -> mkSimpleDecorated $
+         text "The" <+> ppMainFn (nameOccName main_name)
+        <+> text "returns a value of type" <+> quotes (ppr result_ty) <> comma
+        <+> text "which is ignored."
     TcRnGhciUnliftedBind id
       -> mkSimpleDecorated $
          sep [ text "GHCi can't bind a variable of unlifted type:"
@@ -2709,6 +2714,8 @@ instance Diagnostic TcRnMessage where
       -> WarningWithFlag Opt_WarnImplicitPrelude
     TcRnMissingMain {}
       -> ErrorWithoutFlag
+    TcRnAmbiguousMainReturn {}
+      -> WarningWithFlag Opt_WarnAmbiguousMainReturn
     TcRnGhciUnliftedBind {}
       -> ErrorWithoutFlag
     TcRnGhciMonadLookupFail {}
@@ -3448,6 +3455,8 @@ instance Diagnostic TcRnMessage where
     TcRnImplicitImportOfPrelude {}
       -> noHints
     TcRnMissingMain {}
+      -> noHints
+    TcRnAmbiguousMainReturn {}
       -> noHints
     TcRnGhciUnliftedBind {}
       -> noHints
@@ -4481,6 +4490,28 @@ pprTcSolverReportMsg _ (UnsafeOverlap item match unsafe_overlapped) =
     (clas, tys) = getClassPredTys pred
 
 pprTcSolverReportMsg _ MultiplicityCoercionsNotSupported = text "GHC bug #19517: GHC currently does not support programs using GADTs or type families to witness equality of multiplicities"
+
+pprTcSolverReportMsg _ (InvalidMainReturn ty prob)
+  | UnsupportedMainReturn <- prob
+  = text "The main IO action returns a value of type"
+      <+> quotes (ppr ty) <> comma
+      <+> text "but" <+> requirement "with"
+  | UndeterminedMainReturn <- prob
+  = text "Could not determine whether the result type"
+      <+> quotes (ppr ty)
+      <+> text "of the main IO action is valid."
+      $$ requirement "With"
+  | (AmbiguousMainReturn amb) <- prob
+  = pprAmbiguityInfo amb
+      <+> text "in the result type" <+> quotes (ppr ty)
+      <+> text "of the main IO action."
+      $$ requirement "With"
+      $$ text "Probable fix: give the main IO action a more specific type signature."
+  where
+    requirement with =
+      text with <+> quotes (text "-XMeaningfulMainReturn")
+        <+> text "its result type must be"
+        <+> quotedListWithOr (map text ["()", "Void", "ExitCode"]) <> dot
 
 pprCannotUnifyVariableReason :: SolverReportErrCtxt -> CannotUnifyVariableReason -> SDoc
 pprCannotUnifyVariableReason ctxt (CannotUnifyWithPolytype item tv1 ty2 mb_tv_info) =
@@ -5577,6 +5608,8 @@ tcSolverReportMsgHints ctxt = \case
    -> noHints
   MultiplicityCoercionsNotSupported {}
    -> noHints
+  InvalidMainReturn {}
+    -> noHints
 
 noBuiltinInstanceHints :: NoBuiltinInstanceMsg -> [GhcHint]
 noBuiltinInstanceHints = \case
