@@ -1,0 +1,6 @@
+section: packaging
+synopsis:
+  Fix linker errors such as ``cannot find -lnuma`` when a GHC configured with
+  ``--with-ffi-libraries`` links executables.
+issues: #27926
+mrs: !16791
