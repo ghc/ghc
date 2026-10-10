@@ -1,0 +1,15 @@
+section: compiler
+synopsis: HIE files record strictness annotations and unpackedness pragmas on
+  constructor fields again, now as separate nodes.
+description:
+  A strictness annotation (``!`` or ``~``) on a constructor field now produces
+  a node annotated ``(SrcStrict, SrcStrictness)`` or ``(SrcLazy,
+  SrcStrictness)``, and an ``{-# UNPACK #-}`` or ``{-# NOUNPACK #-}`` pragma
+  produces a node annotated ``(SrcUnpack, SrcUnpackedness)`` or ``(SrcNoUnpack,
+  SrcUnpackedness)``. Each node spans from the annotation to the end of the
+  field type, so for ``{-# UNPACK #-} !Int`` the type node is nested in the
+  strictness node, which is nested in the unpackedness node. GHC 9.14 had no
+  nodes for these annotations. Up to GHC 9.12, a single node annotated
+  ``(HsBangTy, HsType)`` spanned the annotations and the field type.
+mrs: !16792
+issues: #27928

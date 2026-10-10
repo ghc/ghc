@@ -1827,11 +1827,24 @@ instance ToHie (LocatedA [LocatedA (HsConDeclRecField GhcRn)]) where
     ]
 
 instance ToHie (HsConDeclField GhcRn) where
-  toHie (CDF { cdf_multiplicity, cdf_type, cdf_doc }) = concatM
-    [ toHie cdf_multiplicity
+  toHie (CDF { cdf_ext = ((prag_open, _, bang), _)
+             , cdf_unpack, cdf_bang, cdf_multiplicity, cdf_type, cdf_doc }) = concatM
+    [ annotation cdf_unpack prag_open
+    , annotation cdf_bang bang
+    , toHie cdf_multiplicity
     , toHie cdf_type
     , toHie cdf_doc
     ]
+    where
+      -- Ends with the type so that the type nests inside it (as in a bang
+      -- pattern) and a point query at the start of the type selects the type.
+      annotation :: Data a => a -> EpaLocation -> HieM [HieAST Type]
+      annotation x loc
+        | isGoodSrcSpan span = makeNode x (span `combineSrcSpans` tySpan)
+        | otherwise = pure []
+        where span = getHasLoc loc
+
+      tySpan = getLocA cdf_type
 
 instance ToHie (TScoped (HsWildCardBndrs GhcRn (LocatedA (HsSigType GhcRn)))) where
   toHie (TS sc (HsWC names a)) = concatM $
