@@ -1,0 +1,4 @@
+threadWaitRead: exception
+threadWaitWrite: exception
+threadWaitReadSTM: exception
+threadWaitWriteSTM: exception
