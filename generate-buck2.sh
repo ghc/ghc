@@ -1,0 +1,79 @@
+#!/bin/sh
+# Generate the files that `cabal buck2` needs before it can generate the buck2
+# build of GHC, after ./configure. Hadrian generates the same files from the
+# same templates and values.
+
+set -eu
+
+cd "$(dirname "$0")"
+
+config=hadrian/cfg/system.config
+if [ ! -f "$config" ] || [ ! -f VERSION ]; then
+    echo "$0: run ./configure first" >&2
+    exit 1
+fi
+
+# The value of a setting in the configuration that ./configure wrote.
+config_value() {
+    value=$(sed -n "s/^$1 *= *//p" "$config")
+    if [ -z "$value" ]; then
+        echo "$0: $config has no $1: re-run ./configure" >&2
+        exit 1
+    fi
+    echo "$value"
+}
+
+project_version=$(config_value project-version)
+project_version_munged=$(config_value project-version-munged)
+project_version_for_lib=$(config_value project-version-for-lib)
+
+# Generate a file from its template, with the substitutions that Hadrian
+# makes (see templateRules in hadrian/src/Rules/Generate.hs), so that the file
+# is the same whichever of the two generated it. Further arguments are more
+# sed expressions. The file is only written if its contents change, so that
+# cabal and buck2 don't see a change when there isn't one.
+generate_file() {
+    output=$1
+    template=$2
+    shift 2
+    sed -e "s|@ProjectVersion@|$project_version|g" \
+        -e "s|@ProjectVersionMunged@|$project_version_munged|g" \
+        -e "s|@ProjectVersionForLib@|$project_version_for_lib|g" \
+        "$@" "$template" > "$output.tmp"
+    if cmp -s "$output.tmp" "$output"; then
+        rm -f "$output.tmp"
+    else
+        mv "$output.tmp" "$output"
+    fi
+}
+
+# The .cabal files of the packages whose version is GHC's own. These are
+# generated here rather than by ./configure, so that a change to a template
+# doesn't need ./configure to be run again.
+for cabal_file in \
+    compiler/ghc.cabal \
+    driver/ghci/ghci-wrapper.cabal \
+    ghc/ghc-bin.cabal \
+    libraries/base/base.cabal \
+    libraries/ghc-boot/ghc-boot.cabal \
+    libraries/ghc-experimental/ghc-experimental.cabal \
+    libraries/ghc-heap/ghc-heap.cabal \
+    libraries/ghc-internal/ghc-internal.cabal \
+    libraries/ghci/ghci.cabal \
+    libraries/template-haskell/template-haskell.cabal \
+    utils/ghc-pkg/ghc-pkg.cabal \
+    utils/remote-iserv/remote-iserv.cabal \
+    utils/runghc/runghc.cabal
+do
+    generate_file "$cabal_file" "$cabal_file.in"
+done
+
+# ghc-boot-th and ghc-boot-th-next come from one template. Each has its own
+# package name suffix and source directory: see Note [Bootstrapping Template
+# Haskell].
+generate_file libraries/ghc-boot-th/ghc-boot-th.cabal \
+    libraries/ghc-boot-th/ghc-boot-th.cabal.in \
+    -e 's|@Suffix@||g' -e 's|@SourceRoot@|.|g'
+generate_file libraries/ghc-boot-th-next/ghc-boot-th-next.cabal \
+    libraries/ghc-boot-th/ghc-boot-th.cabal.in \
+    -e 's|@Suffix@|-next|g' -e 's|@SourceRoot@|ghc-boot-th|g'
