@@ -431,6 +431,7 @@ library
                  LibdwPool.c
                  Messages.c
                  OldARMAtomic.c
+                 OldTimer.c
                  PathUtils.c
                  Pool.c
                  Printer.c
