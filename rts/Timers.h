@@ -13,11 +13,14 @@
  *  + eventlog flushing
  *  + idle GC
  *
+ * See also Timer.h for the interface to individual timers.
+ *
  * ---------------------------------------------------------------------------*/
 
 #pragma once
 
 void initTimers(void);
+void startTimers(void);
 void exitTimers(void);
 
 void pauseTimers(void);
