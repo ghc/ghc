@@ -15,3 +15,6 @@
 // Returns false on timeout, true otherwise.
 bool waitConditionTimedAbsolute (Condition* cond, Mutex* mutex, Time expiry);
 
+int createPThread( OSThreadId *tid, const char *name,
+                   OSThreadProc *startProc, void *param,
+                   pthread_attr_t *attr);

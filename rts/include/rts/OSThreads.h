@@ -240,10 +240,6 @@ typedef void* OSThreadProcAttr OSThreadProc(void *);
 
 extern RTS_PUBLIC int  createOSThread        ( OSThreadId* tid, const char *name,
                                     OSThreadProc *startProc, void *param);
-#if !defined(mingw32_HOST_OS)
-extern RTS_PUBLIC int  createAttachedOSThread( OSThreadId *tid, const char *name,
-                                    OSThreadProc *startProc, void *param);
-#endif
 extern RTS_PUBLIC bool osThreadIsAlive       ( OSThreadId id );
 extern RTS_PUBLIC void interruptOSThread     ( OSThreadId id );
 extern RTS_PUBLIC void joinOSThread          ( OSThreadId id );

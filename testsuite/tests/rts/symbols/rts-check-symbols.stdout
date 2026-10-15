@@ -73,7 +73,6 @@ Observed> collect_pointers Code
 Observed> compact_nfdata_full_sizeW Code
 Observed> containsSpan Code
 Observed> continuation_sizeW Code
-Observed> createAttachedOSThread Code
 Observed> createGenThread Code
 Observed> createIOThread Code
 Observed> createOSThread Code
