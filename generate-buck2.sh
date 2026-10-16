@@ -1,7 +1,11 @@
 #!/bin/sh
-# Generate the files that `cabal buck2` needs before it can generate the buck2
-# build of GHC, after ./configure. Hadrian generates the same files from the
-# same templates and values.
+# Generate the buck2 build of GHC with `cabal buck2`, after ./configure: stage0
+# (cabal.project) is built by the GHC that configure was given (--with-ghc),
+# and stage1 (cabal.project.stage1) by the GHC that the build makes.
+#
+# Further arguments are passed to `cabal buck2` (--keep-going, say). To use a
+# cabal-buck2 that isn't `cabal buck2` (a development build), set CABAL_BUCK2
+# to its executable.
 
 set -eu
 
@@ -23,6 +27,7 @@ config_value() {
     echo "$value"
 }
 
+ghc=$(config_value system-ghc)
 project_version=$(config_value project-version)
 project_version_munged=$(config_value project-version-munged)
 project_version_for_lib=$(config_value project-version-for-lib)
@@ -93,3 +98,14 @@ generate_file rts/include/ghcversion.h rts/include/ghcversion.h.in \
     -e "s|@ProjectVersionInt@|$project_version_int|g" \
     -e "s|@ProjectPatchLevel1@|$project_patch_level1|g" \
     -e "s|@ProjectPatchLevel2@|$project_patch_level2|g"
+
+if [ -n "${CABAL_BUCK2:-}" ]; then
+    set -- "$CABAL_BUCK2" buck2 "$@"
+else
+    set -- cabal buck2 "$@"
+fi
+
+exec "$@" \
+    --with-compiler="$ghc" \
+    --enable-custom-setup \
+    --later-stage "stage1:$(cat VERSION):cabal.project.stage1"
