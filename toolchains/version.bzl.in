@@ -1,0 +1,3 @@
+# The version of the GHC that the build makes. generate-buck2.sh writes this
+# file from the version that ./configure found.
+GHC_VERSION = "@ProjectVersion@"
