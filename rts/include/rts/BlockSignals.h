@@ -33,13 +33,17 @@
  * This is exported from the RTS but should no longer be used. It is likely to
  * be removed in future.
  */
-RTS_PUBLIC void blockUserSignals(void);
+RTS_PUBLIC void blockUserSignals(void)
+       __attribute__((deprecated("blockUserSignals should no longer be used, "
+                                 "use pthread_sigmask or similar.")));
 
 /*
  * Function: unblockUserSignals()
  *
  * The inverse of blockUserSignals(); re-enable the deliver of console events.
  */
-RTS_PUBLIC void unblockUserSignals(void);
+RTS_PUBLIC void unblockUserSignals(void)
+       __attribute__((deprecated("unblockUserSignals should no longer be "
+                                 "used, use pthread_sigmask or similar.")));
 
 #endif
