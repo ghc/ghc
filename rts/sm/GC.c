@@ -314,13 +314,6 @@ GarbageCollect (struct GcConfig config,
 
   ACQUIRE_SM_LOCK;
 
-#if defined(RTS_USER_SIGNALS)
-  if (RtsFlags.MiscFlags.install_signal_handlers) {
-    // block signals
-    blockUserSignals();
-  }
-#endif
-
   // gen_workspace must be aligned to the cacheline for performance reasons.
   ASSERT((sizeof(gen_workspace) % GEN_WORKSPACE_ALIGNMENT) == 0);
 
@@ -1156,13 +1149,6 @@ GarbageCollect (struct GcConfig config,
              N, n_gc_active_threads,
              par_max_copied, par_balanced_copied,
              any_work, scav_find_work, max_n_todo_overflow);
-
-#if defined(RTS_USER_SIGNALS)
-  if (RtsFlags.MiscFlags.install_signal_handlers) {
-    // unblock signals again
-    unblockUserSignals();
-  }
-#endif
 
   RELEASE_SM_LOCK;
 
