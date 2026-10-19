@@ -44,24 +44,40 @@ void
 resetTerminalSettings (void)
 {
 #if HAVE_TERMIOS_H
-    // Reset the terminal settings on the standard file descriptors,
-    // if we changed them.  See System.Posix.Internals.tcSetAttr for
-    // more details, including the reason we temporarily disable
-    // SIGTTOU here.
-    {
-        int fd;
-        sigset_t sigset, old_sigset;
-        sigemptyset(&sigset);
-        sigaddset(&sigset, SIGTTOU);
-        sigprocmask(SIG_BLOCK, &sigset, &old_sigset);
-        for (fd = 0; fd <= 2; fd++) {
-            struct termios* ts =
-                (struct termios*)__hscore_get_saved_termios(fd);
-            if (ts != NULL) {
-                tcsetattr(fd,TCSANOW,ts);
-            }
+    /* Reset the terminal settings on the standard file descriptors,
+     * if we changed them.
+     *
+     * Posix specifies:
+     *
+     * > If tcsetattr() is called from a process which is a member of
+     * > a background process group on a fildes associated with its
+     * > controlling terminal:
+     * >  * If the calling thread is blocking SIGTTOU signals or the
+     * >    process is ignoring SIGTTOU signals, the operation completes
+     * >    normally and no signal is sent.
+     * >  * Otherwise, a SIGTTOU signal shall be sent to the process
+     * >    group.
+     *
+     * We don't want it killing us with a signal so we mask SIGTTOU
+     * around the call to tcsetattr. The fact that setting the signal
+     * mask is effective is not an exception to the general advice in
+     * Note [pthread_sigmask and the ineffectiveness of masking signals].
+     * There is nothing special about SIGTTOU, it is simply that,
+     * depending on the masking state, tcsetattr chooses whether or not
+     * to _send a signal_.
+     *
+     * See also ghc-internal:System.Posix.Internals.tcSetAttr
+     */
+    sigset_t sigset, old_sigset;
+    sigemptyset(&sigset);
+    sigaddset(&sigset, SIGTTOU);
+    pthread_sigmask(SIG_BLOCK, &sigset, &old_sigset);
+    for (int fd = 0; fd <= 2; fd++) {
+        struct termios* ts = __hscore_get_saved_termios(fd);
+        if (ts != NULL) {
+            tcsetattr(fd,TCSANOW,ts);
         }
-        sigprocmask(SIG_SETMASK, &old_sigset, NULL);
     }
+    pthread_sigmask(SIG_SETMASK, &old_sigset, NULL);
 #endif
 }
