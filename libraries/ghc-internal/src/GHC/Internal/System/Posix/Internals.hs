@@ -63,6 +63,7 @@ import GHC.Internal.IO.IOMode
 import GHC.Internal.IO.Exception
 import GHC.Internal.IO.Device
 import GHC.Internal.Ptr
+import GHC.Internal.Conc.Bound (runInBoundThread)
 
 #if defined(javascript_HOST_ARCH)
 import GHC.Internal.Int (Int64)
@@ -308,6 +309,11 @@ setCooked fd cooked =
 
 tcSetAttr :: FD -> (Ptr CTermios -> IO a) -> IO a
 tcSetAttr fd fun =
+     -- We temporarily manipulte the OS thread's signal mask below using
+     -- c_sigprocmask. The signal mask is of course thread local state,
+     -- so this must be done within a single OS thread.
+     runInBoundThread $
+
      allocaBytes sizeof_termios  $ \p_tios -> do
         throwErrnoIfMinus1Retry_ "tcSetAttr"
            (c_tcgetattr fd p_tios)
@@ -878,8 +884,30 @@ foreign import capi unsafe "signal.h sigemptyset"
 foreign import capi unsafe "signal.h sigaddset"
    c_sigaddset :: Ptr CSigset -> CInt -> IO CInt
 
-foreign import capi unsafe "signal.h sigprocmask"
-   c_sigprocmask :: CInt -> Ptr CSigset -> Ptr CSigset -> IO CInt
+-- This actually calls @pthread_sigmask@, which is the more modern
+-- version specified by Posix. @pthread_sigmask@ is specified to act
+-- on the signal mask of the calling OS thread.
+--
+-- Masking signals this way is generally not effective in a
+-- multi-threaded process. See Note [pthread_sigmask and the
+-- ineffectiveness of masking signals]. 'tcSetAttr' is an exception:
+-- tcsetattr() checks the signal mask of the calling thread to see if
+-- SIGTTOU is masked.
+--
+c_sigprocmask :: CInt -> Ptr CSigset -> Ptr CSigset -> IO CInt
+c_sigprocmask how sigset old_sigset = do
+    -- pthread_sigmask returns the error number, rather than returning -1 and
+    -- setting errno as sigprocmask does. Callers of c_sigprocmask expect the
+    -- sigprocmask convention.
+    r <- pthread_sigmask how sigset old_sigset
+    if r == 0 then return 0
+              else set_errno r >> return (-1)
+
+foreign import ccall unsafe "signal.h pthread_sigmask"
+   pthread_sigmask :: CInt -> Ptr CSigset -> Ptr CSigset -> IO CInt
+
+foreign import ccall unsafe "HsBase.h __hscore_set_errno"
+   set_errno :: CInt -> IO ()
 #endif
 
 #if !defined(HAVE_TERMIOS_H)
