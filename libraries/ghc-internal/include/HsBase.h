@@ -457,6 +457,20 @@ INLINE size_t __hscore_sizeof_siginfo_t (void)
 {
     return sizeof(siginfo_t);
 }
+
+/* pthread_sigmask returns the error number, rather than returning -1 and
+ * setting errno as sigprocmask does. Callers of c_sigprocmask expect the
+ * sigprocmask convention. */
+INLINE int __hscore_pthread_sigmask (int how, const sigset_t *set,
+                                     sigset_t *oldset)
+{
+    int r = pthread_sigmask(how, set, oldset);
+    if (r != 0) {
+        errno = r;
+        return -1;
+    }
+    return 0;
+}
 #endif
 
 INLINE int

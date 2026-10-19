@@ -55,6 +55,9 @@ test('ioref001',
      ['+RTS -K64m -RTS'])
 
 test('echo001', set_stdin("echo001.hs"), compile_and_run, [''])
+test('SigprocmaskError',
+     [when(opsys('mingw32'), skip), when(arch('wasm32'), skip), js_skip],
+     compile_and_run, [''])
 
 test('hTell001', normal, compile_and_run, [''])
 
