@@ -63,6 +63,7 @@ import GHC.Internal.IO.IOMode
 import GHC.Internal.IO.Exception
 import GHC.Internal.IO.Device
 import GHC.Internal.Ptr
+import GHC.Internal.Conc.Bound (rtsSupportsBoundThreads, runInBoundThread)
 
 #if defined(javascript_HOST_ARCH)
 import GHC.Internal.Int (Int64)
@@ -308,6 +309,12 @@ setCooked fd cooked =
 
 tcSetAttr :: FD -> (Ptr CTermios -> IO a) -> IO a
 tcSetAttr fd fun =
+     -- We temporarily manipulate the OS thread's signal mask below using
+     -- c_sigprocmask. The signal mask is of course thread local state,
+     -- so this must be done within a single OS thread.
+     -- In the non-threaded RTS there is only one thread anyway.
+     (if rtsSupportsBoundThreads then runInBoundThread else id) $
+
      allocaBytes sizeof_termios  $ \p_tios -> do
         throwErrnoIfMinus1Retry_ "tcSetAttr"
            (c_tcgetattr fd p_tios)
@@ -332,14 +339,14 @@ tcSetAttr fd fun =
                  c_sigemptyset p_sigset
              throwErrnoIfMinus1_ "sigaddset" $
                  c_sigaddset   p_sigset const_sigttou
-             throwErrnoIfMinus1_ "sigprocmask" $
-                 c_sigprocmask const_sig_block p_sigset p_old_sigset
-             r <- fun p_tios  -- do the business
-             throwErrnoIfMinus1Retry_ "tcSetAttr" $
-                 c_tcsetattr fd const_tcsanow p_tios
-             throwErrnoIfMinus1_ "sigprocmask" $
-                 c_sigprocmask const_sig_setmask p_old_sigset nullPtr
-             return r
+             bracket
+                 (      pthread_sigmask const_sig_block p_sigset p_old_sigset)
+                 (\_ -> pthread_sigmask const_sig_setmask p_old_sigset nullPtr)
+                 (\_ -> do
+                     r <- fun p_tios  -- do the business
+                     throwErrnoIfMinus1Retry_ "tcSetAttr" $
+                         c_tcsetattr fd const_tcsanow p_tios
+                     return r)
 
 foreign import ccall unsafe "HsBase.h __hscore_get_saved_termios"
    get_saved_termios :: CInt -> IO (Ptr CTermios)
@@ -598,8 +605,8 @@ foreign import javascript unsafe "h$base_sigemptyset"
    c_sigemptyset :: Ptr CSigset -> IO CInt
 foreign import javascript unsafe "h$base_sigaddset"
    c_sigaddset :: Ptr CSigset -> CInt -> IO CInt
-foreign import javascript unsafe "h$base_sigprocmask"
-   c_sigprocmask :: CInt -> Ptr CSigset -> Ptr CSigset -> IO CInt
+foreign import javascript unsafe "h$base_pthread_sigmask"
+   c_pthread_sigmask :: CInt -> Ptr CSigset -> Ptr CSigset -> IO CInt
 foreign import javascript unsafe "h$base_tcgetattr"
    c_tcgetattr :: CInt -> Ptr CTermios -> IO CInt
 foreign import javascript unsafe "h$base_tcsetattr"
@@ -878,9 +885,41 @@ foreign import capi unsafe "signal.h sigemptyset"
 foreign import capi unsafe "signal.h sigaddset"
    c_sigaddset :: Ptr CSigset -> CInt -> IO CInt
 
-foreign import capi unsafe "signal.h sigprocmask"
-   c_sigprocmask :: CInt -> Ptr CSigset -> Ptr CSigset -> IO CInt
+
+foreign import ccall unsafe "signal.h pthread_sigmask"
+   c_pthread_sigmask :: CInt -> Ptr CSigset -> Ptr CSigset -> IO CInt
+
+foreign import ccall unsafe "HsBase.h __hscore_set_errno"
+   set_errno :: CInt -> IO ()
 #endif
+
+-- | @pthread_sigmask@ is specified to act on the signal mask of the calling
+-- OS thread (not the whole process). It must therefore be used in a bound
+-- thread.
+--
+-- In a multi-threaded process masking signals is generally not effective as
+-- a way to prevent the delivery of signals. See Note [pthread_sigmask and the
+-- ineffectiveness of masking signals]. However use with 'c_tcSetAttr' is
+-- effective: @tcsetattr()@ decides its behaviour based on checking the signal
+-- mask of the calling thread (to see if @SIGTTOU@ is masked).
+--
+pthread_sigmask :: CInt -> Ptr CSigset -> Ptr CSigset -> IO ()
+pthread_sigmask how sigset old_sigset = do
+    -- pthread_sigmask returns 0 or an errno, it does not set errno
+    r <- c_pthread_sigmask how sigset old_sigset
+    if r == 0
+      then return ()
+      else ioError (errnoToIOError "pthread_sigmask" (Errno r) Nothing Nothing)
+
+-- | Compatability wrapper. Prefer 'pthread_sigmask' in new code.
+c_sigprocmask :: CInt -> Ptr CSigset -> Ptr CSigset -> IO CInt
+c_sigprocmask how sigset old_sigset = do
+    -- pthread_sigmask returns the error number, rather than returning -1 and
+    -- setting errno as sigprocmask does. Callers of c_sigprocmask expect the
+    -- sigprocmask convention.
+    r <- c_pthread_sigmask how sigset old_sigset
+    if r == 0 then return 0
+              else set_errno r >> return (-1)
 
 #if !defined(HAVE_TERMIOS_H)
 

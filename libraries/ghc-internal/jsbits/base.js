@@ -723,7 +723,7 @@ function h$base_sigaddset(sigset, sigset_off, sig) {
     return 0;
     // throw "h$base_sigaddset";
 }
-function h$base_sigprocmask(sig, sigset1, sigset1_off, sigset2, sigset2_off) {
+function h$base_pthread_sigmask(sig, sigset1, sigset1_off, sigset2, sigset2_off) {
     return 0;
     // throw "h$base_sigprocmask";
 }

@@ -28,3 +28,4 @@ module System.Posix.Internals
   ) where
 
 import GHC.Internal.System.Posix.Internals
+  hiding (pthread_sigmask, c_pthread_sigmask, set_errno)
