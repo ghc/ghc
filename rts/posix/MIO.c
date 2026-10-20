@@ -21,6 +21,7 @@
 #include "MIO.h"
 #include "IOManager.h"
 #include "IOManagerInternals.h"
+#include "UserSignals.h"
 
 #if defined(HAVE_ERRNO_H)
 # include <errno.h>
@@ -71,14 +72,21 @@ void timerManagerNotifySignal(int sig, siginfo_t *info)
 
 
 #if defined(IOMGR_ENABLED_MIO_POSIX)
-void initCapabilityIOManagerMIO(CapIOManager *iomgr, bool after_fork STG_UNUSED)
+void initCapabilityIOManagerMIO(CapIOManager *iomgr, bool after_fork)
 {
     iomgr->control_fd = -1;
+
+    /* Signal handlers are shared across all caps. Only init once. */
+    if (iomgr->cap->no == 0 && !after_fork) {
+        initUserSignals();
+    }
 }
 
-void freeCapabilityIOManagerMIO(CapIOManager *iomgr STG_UNUSED, bool after_fork STG_UNUSED)
+void freeCapabilityIOManagerMIO(CapIOManager *iomgr, bool after_fork)
 {
-    /* nothing for now */
+    if (iomgr->cap->no == 0 && !after_fork) {
+        finiUserSignals();
+    }
 }
 
 void stopIOManagerMIO (void)

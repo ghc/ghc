@@ -53,8 +53,7 @@
 #define TimeToLowResTimeRoundUp(t)   (t)
 #endif
 
-void initCapabilityIOManagerSelect(CapIOManager *iomgr,
-                                   bool after_fork STG_UNUSED)
+void initCapabilityIOManagerSelect(CapIOManager *iomgr, bool after_fork)
 {
     iomgr->blocked_queue_hd = END_TSO_QUEUE;
     iomgr->blocked_queue_tl = END_TSO_QUEUE;
@@ -71,11 +70,17 @@ void initCapabilityIOManagerSelect(CapIOManager *iomgr,
         barf("initCapabilityIOManagerSelect: fds out of select range");
     }
 #endif
+#if defined(RTS_USER_SIGNALS)
+    if (!after_fork) initUserSignals();
+#endif
 }
 
 void freeCapabilityIOManagerSelect(CapIOManager *iomgr USED_IF_PREEMPTION,
-                                   bool after_fork STG_UNUSED)
+                                   bool after_fork)
 {
+#if defined(RTS_USER_SIGNALS)
+    if (!after_fork) finiUserSignals();
+#endif
 #if defined(HAVE_PREEMPTION)
     closeFdWakeup(iomgr->interrupt_fd_r, iomgr->interrupt_fd_w);
 #endif

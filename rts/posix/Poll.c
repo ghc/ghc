@@ -136,7 +136,7 @@ static void removeFromTables(CapIOManager *iomgr, int i);
 static void reportPollError(int res, nfds_t nfds) STG_NORETURN;
 
 
-void initCapabilityIOManagerPoll(CapIOManager *iomgr, bool after_fork STG_UNUSED)
+void initCapabilityIOManagerPoll(CapIOManager *iomgr, bool after_fork)
 {
     initClosureTable(&iomgr->aiop_table, ClosureTableCompact);
     iomgr->timeout_queue = emptyTimeoutQueue();
@@ -158,11 +158,23 @@ void initCapabilityIOManagerPoll(CapIOManager *iomgr, bool after_fork STG_UNUSED
                                   .revents = 0
                                 };
     iomgr->aiop_poll_table = iomgr->full_poll_table+1; /* hence empty */
+
+#if defined(RTS_USER_SIGNALS)
+    /* Signal handlers are shared across all caps. Only init once. */
+    if (iomgr->cap->no == 0 && !after_fork) {
+        initUserSignals();
+    }
+#endif
 }
 
 
-void freeCapabilityIOManagerPoll(CapIOManager *iomgr, bool after_fork STG_UNUSED)
+void freeCapabilityIOManagerPoll(CapIOManager *iomgr, bool after_fork)
 {
+#if defined(RTS_USER_SIGNALS)
+    if (iomgr->cap->no == 0 && !after_fork) {
+        finiUserSignals();
+    }
+#endif
     stgFree(iomgr->full_poll_table);
 #if defined(HAVE_PREEMPTION)
     closeFdWakeup(iomgr->interrupt_fd_r, iomgr->interrupt_fd_w);

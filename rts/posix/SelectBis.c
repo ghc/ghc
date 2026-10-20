@@ -124,7 +124,7 @@ static void processBadFds(CapIOManager *iomgr);
 static void reportSelectError(void) STG_NORETURN;
 
 
-void initCapabilityIOManagerSelectBis(CapIOManager *iomgr, bool after_fork STG_UNUSED)
+void initCapabilityIOManagerSelectBis(CapIOManager *iomgr, bool after_fork)
 {
     initClosureTable(&iomgr->aiop_table, ClosureTableCompact);
     iomgr->timeout_queue = emptyTimeoutQueue();
@@ -143,11 +143,23 @@ void initCapabilityIOManagerSelectBis(CapIOManager *iomgr, bool after_fork STG_U
 
     iomgr->rfds = stgMallocBytes(sizeof (fd_set), "IOManagerSelectBis");
     iomgr->wfds = stgMallocBytes(sizeof (fd_set), "IOManagerSelectBis");
+
+#if defined(RTS_USER_SIGNALS)
+    /* Signal handlers are shared across all caps. Only init once. */
+    if (iomgr->cap->no == 0 && !after_fork) {
+        initUserSignals();
+    }
+#endif
 }
 
 
-void freeCapabilityIOManagerSelectBis(CapIOManager *iomgr, bool after_fork STG_UNUSED)
+void freeCapabilityIOManagerSelectBis(CapIOManager *iomgr, bool after_fork)
 {
+#if defined(RTS_USER_SIGNALS)
+    if (iomgr->cap->no == 0 && !after_fork) {
+        finiUserSignals();
+    }
+#endif
     stgFree(iomgr->rfds);
     stgFree(iomgr->wfds);
 #if defined(HAVE_PREEMPTION)
