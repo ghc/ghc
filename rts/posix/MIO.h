@@ -25,7 +25,6 @@ void restartIOManagerMIO(Capability **cap);
 void notifyIOManagerCapabilitiesChangedMIO(Capability **cap);
 
 /* Signals */
-void timerManagerNotifySignal(int sig, siginfo_t *info);
 int installUserSignalHandlerMIO(int sig, int spi, sigset_t *mask,
                                 bool nocldstop);
 
