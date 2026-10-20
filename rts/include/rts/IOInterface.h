@@ -33,6 +33,7 @@ RTS_PUBLIC void     ioManagerFinished  (void);
 
 RTS_PUBLIC void     setIOManagerControlFd   (uint32_t cap_no, int fd);
 RTS_PUBLIC void     setTimerManagerControlFd(int fd);
+RTS_PUBLIC int      stg_sig_install(int sig, int spi, void *mask);
 
 #endif
 
