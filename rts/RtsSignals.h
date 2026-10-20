@@ -14,13 +14,6 @@
 #if defined(RTS_USER_SIGNALS)
 
 /*
- * Function: initUserSignals()
- *
- * Initialize the console handling substrate.
- */
-void initUserSignals(void);
-
-/*
  * Function: initDefaultHandlers()
  *
  * Install any default signal/console handlers. Currently we install a
@@ -29,8 +22,5 @@ void initUserSignals(void);
 void initDefaultHandlers(void);
 void resetDefaultHandlers(void);
 
-/* Finalise signal and console events handling.
- */
-void finiUserSignals(void);
 
 #endif /* RTS_USER_SIGNALS */

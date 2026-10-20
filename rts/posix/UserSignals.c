@@ -11,7 +11,6 @@
 
 #if defined(RTS_USER_SIGNALS)
 
-#include "RtsSignals.h"
 #include "UserSignals.h"
 #include "RtsUtils.h"
 #include "Schedule.h"

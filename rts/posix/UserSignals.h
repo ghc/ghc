@@ -8,6 +8,17 @@
 
 #pragma once
 
+/*
+ * Function: initUserSignals()
+ *
+ * Initialize the user signal handling state.
+ */
+void initUserSignals(void);
+
+/* Finalise the user signal handling state.
+ */
+void finiUserSignals(void);
+
 #if !defined(THREADED_RTS)
 /*
  * Function: startPendingSignalHandlers()
