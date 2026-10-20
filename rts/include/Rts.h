@@ -286,10 +286,6 @@ RTS_PUBLIC void exitHeapOverflow(void) STG_NORETURN;;
 
 RTS_PUBLIC void stg_exit(int n) STG_NORETURN;
 
-#if !defined(mingw32_HOST_OS)
-RTS_PUBLIC int stg_sig_install (int, int, void *);
-#endif
-
 /* -----------------------------------------------------------------------------
    Ways
    -------------------------------------------------------------------------- */
