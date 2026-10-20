@@ -10,8 +10,8 @@
 
 #include "IOManager.h"
 
-#if defined(HAVE_SIGNAL_H)
-# include <signal.h>
+#if defined(RTS_USER_SIGNALS)
+#include <signal.h>
 #endif
 
 #if defined(IOMGR_ENABLED_MIO_POSIX)
@@ -24,6 +24,9 @@ void stopIOManagerMIO(void);
 void restartIOManagerMIO(Capability **cap);
 void notifyIOManagerCapabilitiesChangedMIO(Capability **cap);
 
+/* Signals */
 void timerManagerNotifySignal(int sig, siginfo_t *info);
+int installUserSignalHandlerMIO(int sig, int spi, sigset_t *mask,
+                                bool nocldstop);
 
 #endif /* IOMGR_ENABLED_MIO_POSIX */
