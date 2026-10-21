@@ -27,6 +27,8 @@
 
 #pragma once
 
+void newNonBlockingPipe(int *pipe_fd_r, int *pipe_fd_w);
+
 #if defined(HAVE_PREEMPTION)
 void newFdWakeup(int *fd_r, int *fd_w);
 void closeFdWakeup(int fd_r, int fd_w);

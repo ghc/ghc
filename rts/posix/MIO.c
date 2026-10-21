@@ -39,20 +39,8 @@ void setTimerManagerControlFd(int fd) {
     RELAXED_STORE(&iomgr_shared_signals.timer_manager_control_wr_fd, fd);
 }
 
-static void timerManagerNotifySignal(int sig, siginfo_t *info,
-                                     void *p STG_UNUSED)
+static void signal_handler(int sig, siginfo_t *info, void *p STG_UNUSED)
 {
-    StgWord8 buf[sizeof(siginfo_t) + 1];
-    int r;
-
-    buf[0] = sig;
-    if (info == NULL) {
-        // info may be NULL on Solaris (see #3790)
-        memset(buf+1, 0, sizeof(siginfo_t));
-    } else {
-        memcpy(buf+1, info, sizeof(siginfo_t));
-    }
-
     /* We expect the fd to be reset to -1 during shutdown, which may be
      * concurrent with execution of this handler.
      * See Note [signal handler data access]
@@ -65,10 +53,7 @@ static void timerManagerNotifySignal(int sig, siginfo_t *info,
             RELAXED_LOAD(&iomgr_shared_signals.timer_manager_control_wr_fd);
     if (timer_control_fd >= 0)
     {
-        r = write(timer_control_fd, buf, sizeof(siginfo_t)+1);
-        if (r == -1 && errno == EAGAIN) {
-            errorBelch("lost signal due to full pipe: %d\n", sig);
-        }
+        writeSignalInfoToPipe(sig, info, timer_control_fd);
     }
 
     // If the IO manager hasn't told us what the FD of the write end
@@ -79,8 +64,7 @@ static void timerManagerNotifySignal(int sig, siginfo_t *info,
 int installUserSignalHandlerMIO(int sig, int spi, sigset_t *mask,
                                 bool nocldstop)
 {
-    return installSignalHandler(sig, spi, mask, nocldstop,
-                                timerManagerNotifySignal);
+    return installSignalHandler(sig, spi, mask, nocldstop, signal_handler);
 }
 
 
