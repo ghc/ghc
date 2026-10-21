@@ -21,6 +21,7 @@
 #include "MIO.h"
 
 #include <unistd.h>
+#include <limits.h>
 #include <string.h>
 
 /* -----------------------------------------------------------------------------
@@ -331,12 +332,27 @@ startPendingSignalHandlers(Capability *cap)
         continue; // handler has been changed.
     }
 
-    info = stgMallocBytes(sizeof(siginfo_t), "startPendingSignalHandlers");
-           // freed by runHandler
-    memcpy(info, next_pending_handler, sizeof(siginfo_t));
+    info = next_pending_handler;
+    startSignalHandler(cap, sig, info);
+  }
+
+  unblockUserSignals();
+}
+#endif
+
+void startSignalHandler(Capability *cap, int sig, siginfo_t *info)
+{
+    /* Allocate a copy. This is freed by runHandler. */
+    // TODO: this could be improved to use a GC'd pinned byte array, but this
+    // would need coordination with the unix library.
+    siginfo_t *info_copy = stgMallocBytes(sizeof(siginfo_t), "startSignalHandler");
+    *info_copy = *info;
+
+    /* The info structure can be zero on solaris. So at least set the signo. */
+    info_copy->si_signo = sig;
 
     debugTrace(DEBUG_iomanager,
-               "Handling pending signal, no %d", info->si_signo);
+               "Handling pending signal, no %d", info_copy->si_signo);
 
     StgTSO *t =
         createIOThread(cap,
@@ -344,14 +360,94 @@ startPendingSignalHandlers(Capability *cap)
                        rts_apply(cap,
                                  rts_apply(cap,
                                            runHandlersPtr_closure,
-                                           rts_mkPtr(cap, info)),
-                                 rts_mkInt(cap, info->si_signo)));
+                                           rts_mkPtr(cap, info_copy)),
+                                 rts_mkInt(cap, info_copy->si_signo)));
     scheduleThread(cap, t);
     setThreadLabel(cap, t, "signal handler thread");
-  }
-
-  unblockUserSignals();
 }
-#endif
+
+/* Note [Non-racy signal handling using the self-pipe trick]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ *
+ * Reliably picking up unix/posix signals promptly is surprisingly tricky!
+ * The standard problem is that there is a race between signal delivery and
+ * waiting/blocking in something like select/poll/epoll_wait. The problem is
+ * that if one checks for a signal having been delivered (e.g. by looking at a
+ * shared variable set by the signal handler) just before calling select/poll
+ * then there's a time window between that point and calling select/poll when
+ * a signal could be delivered and then not noticed until select/poll returns.
+ * Once we've called select/poll then it can return EINTR upon signal arrival,
+ * but the window before remains a problem.
+ *
+ * One solution is to use pselect/ppoll: mask signals, then do a final check
+ * for signals having been delivered, then call pselect/ppoll to unmask
+ * signals (atomically) for the duration of the wait. This is fine in a single
+ * threaded process. In a multi-threaded process, masking signals doesn't work.
+ * See Note [pthread_sigmask and the ineffectiveness of masking signals].
+ *
+ * The standard solution is the "self-pipe trick" where the low level signal
+ * handler writes the signal info into a pipe, and poll/select monitors that
+ * pipe. This neatly eliminates the window where signals could be missed. If
+ * the signal arrives before calling poll/select then the pipe is readable and
+ * poll/select will return. If the signal arrives during the poll/select call
+ * then they will return with EINTR.
+ *
+ * In the RTS context, this is done by the I/O managers: the in-RTS ones use
+ * newNonBlockingPipe on startup, have their low level signal handler use
+ * writeSignalInfoToPipe, and when the I/O manager finds the other end of the
+ * pipe is readable then it calls readSignalInfoFromPipe, and can then use
+ * startSignalHandler.
+ *
+ * The in-Haskell MIO I/O manager does essentially the same.
+ *
+ * See issue #27540.
+ */
+
+/* Write the signal number and siginfo into the given fd (which is
+ * typically a pipe in non-blocking mode).
+ *
+ * Returns false if the write failed.
+ *
+ * This must be safe to call from posix signal handlers, which means only using
+ * other signal safe functions.
+ */
+bool writeSignalInfoToPipe(int sig, siginfo_t *info, int fd)
+{
+    StgWord8 buf[sizeof(siginfo_t) + 1];
+
+    buf[0] = sig;
+    if (info) {
+        memcpy(buf+1, info, sizeof(siginfo_t));
+    } else {
+        // info may be NULL on Solaris (see #3790)
+        memset(buf+1, 0, sizeof(siginfo_t));
+    }
+
+    int r = write(fd, buf, sizeof(siginfo_t)+1);
+    /* We rely on the POSIX.1 guarantee that writes less than PIPE_BUF are
+     * atomic (even for non-blocking pipes): it will write all or none, but
+     * never partial (e.g. whatever fits into the pipe buffer). A write failure
+     * here should mean the pipe was full, and we'll loose this signal.There's
+     * nothing we can do about dropping the signal, and in a signal handler
+     * context we can't call any of our logging functions like errorBelch.
+     */
+    return r == sizeof(siginfo_t)+1;
+}
+
+bool readSignalInfoFromPipe(int *sig, siginfo_t *info, int fd)
+{
+    /* We rely on the POSIX guarantee that writes less than PIPE_BUF are
+     * atomic. Our message sizes really should be a lot less than PIPE_BUF. */
+    ASSERT(sizeof(siginfo_t)+1 <= PIPE_BUF);
+
+    StgWord8 buf[sizeof(siginfo_t) + 1];
+
+    int r = read(fd, buf, sizeof(siginfo_t)+1);
+    if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return false;
+    CHECK(r == sizeof(siginfo_t)+1);
+    *sig = (int) buf[0];
+    memcpy(info, buf+1, sizeof(siginfo_t));
+    return true;
+}
 
 #endif
