@@ -28,6 +28,11 @@
 #include <poll.h> /* for struct pollfd */
 #endif
 
+/* Forward references */
+struct _CapIOManagerShared;
+typedef struct _CapIOManagerShared        CapIOManagerShared;
+typedef struct _CapIOManagerSharedSignals CapIOManagerSharedSignals;
+
 /* The per-capability data structures belonging to the I/O manager.
  *
  * It can be accessed as cap->iomgr. Or given just the iomgr, you can access
@@ -40,8 +45,19 @@
  */
 struct _CapIOManager {
 
-   /* Back reference to the containing capability */
+    /* Back reference to the containing capability */
     Capability *cap;
+
+    /* Data shared between the I/O manager instances across all capabilities */
+    CapIOManagerShared *shared;
+
+#if defined(RTS_POSIX_SIGNALS)
+    /* As above but for all data shared between the I/O manager(s)
+     * and the low-level posix signal handler(s). This structure is
+     * statically allocated. See Note [signal handler data access].
+     */
+    CapIOManagerSharedSignals *shared_signals;
+#endif
 
 #if defined(IOMGR_ENABLED_SELECT)
     /* Thread queue for threads blocked on I/O completion. */
@@ -93,6 +109,63 @@ struct _CapIOManager {
 #endif
 
 };
+
+
+/* Much like above, but for I/O manager data that is shared between the
+ * I/O manager instances for all the capabilities.
+ *
+ * This gets allocated and linked by the shared IOManager.c code, and should be
+ * initialised by the individual I/O manager's init function but only for cap 0.
+ */
+struct _CapIOManagerShared {
+
+};
+
+/* Note [signal handler data access]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+ *
+ * Posix signal handlers have lots of constraints due to their very low level
+ * nature. One constraint is that, in principle, they cannot access any
+ * dynamically allocated resource that must also be de-allocated at some point
+ * (e.g. during shutdown). Why? Because one cannot (sanely) ensure that a
+ * signal handler is no longer running (on some thread in the process), and
+ * thus one cannot ensure that it is safe to deallocate a resource that can be
+ * used by the signal handler.
+ *
+ * The scenario looks like this: thread A resets the signal handler to its
+ * default behaviour. Concurrently, just prior to the reset, the same signal
+ * is delivered and the OS chooses thread B to execute the handler. Now thread
+ * A has successfully reset the handler but it has no (sane) way to know that
+ * thread B might be running the handler or be about to be scheduled to run the
+ * handler.
+ *
+ * One non-solution is to synchronise with every other thread in the process.
+ * This would work but in practice it is impossible to achieve because we do
+ * not have control over all other threads. Even threads started by the RTS may
+ * be performing FFI off in C land. Even atomic variables do not really help:
+ * they would let us determine if a handler is running concurrently (e.g. if
+ * the handler increments and decrements an atomic counter at the start and
+ * end) but that doesn't help with the situation of the signal being in the
+ * process of delivery but the thread not yet being scheduled.
+ *
+ * The solution we use is to statically allocate the data that must be shared
+ * between the I/O manager(s) and the low-level signal handler(s). The signal
+ * handlers must take great care to make sure that they can cope with data
+ * being invalid, e.g. fds being closed. Since this can happen concurrently
+ * during shutdown (for the same reason: the inability to synchronise).
+ */
+struct _CapIOManagerSharedSignals {
+
+};
+
+/* This is the (single) statically allocated instance of the structure.
+ * This direct access should be used by low level signal handlers.
+ * Other access from I/O managers can go via iomgr->shared_signals.
+ */
+#if defined(RTS_POSIX_SIGNALS)
+extern CapIOManagerSharedSignals iomgr_shared_signals;
+#endif
+
 
 /* Fill in the outcome and result/error on the TSO's stack frame.
  * The TSO must be blocked using one of the stg_block_io_* blocking actions.

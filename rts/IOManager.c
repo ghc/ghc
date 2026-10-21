@@ -384,8 +384,27 @@ CapIOManager *allocCapabilityIOManager(Capability *cap)
     CapIOManager *iomgr = stgMallocBytes(sizeof(CapIOManager),
                                          "allocCapabilityIOManager");
     iomgr->cap = cap; /* link back */
+
+    /* Allocate or link the shared I/O manager data structure */
+    if (iomgr->cap->no == 0) {
+        iomgr->shared = stgMallocBytes(sizeof(CapIOManagerShared),
+                                       "allocCapabilityIOManager");
+    } else {
+        iomgr->shared = capabilities[0]->iomgr->shared;
+    }
+#if defined(RTS_POSIX_SIGNALS)
+     /* Static alloc for signals. See Note [signal handler data access] */
+    iomgr->shared_signals = &iomgr_shared_signals;
+#endif
+
     return iomgr;
 }
+
+
+/* The single shared instance */
+#if defined(RTS_POSIX_SIGNALS)
+CapIOManagerSharedSignals iomgr_shared_signals;
+#endif
 
 
 /* Initialise the per-capability CapIOManager that lives in each Capability.
@@ -467,6 +486,13 @@ void freeCapabilityIOManager(CapIOManager *iomgr)
 
         default:
             break;
+    }
+
+    /* We expect the per-impl free function (for cap 0) to free anything within
+     * the shared structure.
+     */
+    if (iomgr->cap->no == 0) {
+        stgFree(iomgr->shared);
     }
 }
 
