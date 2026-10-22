@@ -275,6 +275,7 @@ cabal-buck2/
 /libraries/**/PACKAGE
 /rts/PACKAGE
 /toolchains/version.bzl
+/cabal.project.stage1
 
 # -----------------------------------------------------------------------------
 # CI
