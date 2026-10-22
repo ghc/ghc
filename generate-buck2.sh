@@ -27,6 +27,42 @@ config_value() {
     echo "$value"
 }
 
+# The stage1 packages are built for the target, so their flags come from
+# the target's configuration. These are the files that Hadrian reads for
+# them, and ./configure writes them too.
+target_config=hadrian/cfg/system.config.target
+target_description=hadrian/cfg/default.target
+
+# A Cabal flag for a setting of the target's configuration: +FLAG if the
+# setting is YES, and -FLAG otherwise. As in Hadrian, an empty setting means
+# NO, but a missing one is an error.
+config_flag() {
+    if ! grep -q "^$2 *=" "$target_config"; then
+        echo "$0: $target_config has no $2: re-run ./configure" >&2
+        exit 1
+    fi
+    if [ "$(sed -n "s/^$2 *= *//p" "$target_config")" = YES ]; then
+        echo "+$1"
+    else
+        echo "-$1"
+    fi
+}
+
+# A Cabal flag for a field of the target description (the Target record of
+# ghc-toolchain): +FLAG if the field is True, or if it is a Maybe that is
+# Just something, and -FLAG if the field is False or Nothing.
+target_flag() {
+    value=$(sed -n "s/^, $2 = //p" "$target_description")
+    case "$value" in
+        True|Just*) echo "+$1" ;;
+        False|Nothing) echo "-$1" ;;
+        *)
+            echo "$0: $target_description has no $2: re-run ./configure" >&2
+            exit 1
+            ;;
+    esac
+}
+
 ghc=$(config_value system-ghc)
 project_version=$(config_value project-version)
 project_version_munged=$(config_value project-version-munged)
@@ -89,6 +125,27 @@ generate_file libraries/ghc-boot-th-next/ghc-boot-th-next.cabal \
 # The version of GHC, for the buck2 build. The names of GHC's libraries
 # include it, for example.
 generate_file toolchains/version.bzl toolchains/version.bzl.in
+
+# The project file of the stage1 packages, which `cabal buck2 --later-stage`
+# reads. The flags of rts and ghc-internal that depend on the target are
+# those that Hadrian gives them (see rtsPackageArgs and ghcInternalArgs in
+# hadrian/src/Settings/Packages.hs).
+rts_flags="$(config_flag librt use-lib-rt) \
+$(config_flag use-system-libffi use-system-ffi) \
+$(target_flag libffi-adjustors tgtUseLibffiForAdjustors) \
+$(config_flag libbfd use-lib-bfd) \
+$(config_flag need-atomic need-libatomic) \
+$(target_flag libdw tgtRTSWithLibdw) \
+$(config_flag libnuma use-lib-numa) \
+$(config_flag libzstd use-lib-zstd) \
+$(config_flag static-libzstd static-lib-zstd) \
+$(target_flag leading-underscore tgtSymbolsHaveLeadingUnderscore) \
+$(target_flag unregisterised tgtUnregisterised) \
+$(target_flag tables-next-to-code tgtTablesNextToCode)"
+ghc_internal_flags=$(config_flag need-atomic need-libatomic)
+generate_file cabal.project.stage1 cabal.project.stage1.in \
+    -e "s|@RtsCabalFlags@|$rts_flags|g" \
+    -e "s|@GhcInternalCabalFlags@|$ghc_internal_flags|g"
 
 # The header that gives C code the version of GHC (__GLASGOW_HASKELL__ and
 # MIN_VERSION_GLASGOW_HASKELL, for example). The RTS's C files include it, and
