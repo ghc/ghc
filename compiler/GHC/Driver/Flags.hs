@@ -986,6 +986,14 @@ codeGenFlags = EnumSet.fromList
    , Opt_InfoTableMapWithStack
    , Opt_InfoTableMapWithFallback
    , Opt_OrigThunkInfo
+
+     -- Flags that affect the cost centres of profiled code. The
+     -- -fprof-auto flags aren't here because the flag fingerprint
+     -- records them separately (see GHC.Iface.Recomp.Flags).
+   , Opt_ProfLateInlineCcs
+   , Opt_ProfLateCcs
+   , Opt_ProfLateOverloadedCcs
+   , Opt_ProfLateoverloadedCallsCCs
    ]
 
 data WarningFlag =
