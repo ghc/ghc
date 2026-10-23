@@ -1,0 +1,9 @@
+section: compiler
+issues: #28298
+mrs: !17145
+synopsis:
+  Changing ``-fprof-late`` flags now triggers recompilation
+description:
+  The ``-fprof-late`` family of flags were not included in the
+  recompilation check, so adding or removing one of these flags would
+  not by itself trigger a recompilation.
