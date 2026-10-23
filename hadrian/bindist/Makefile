@@ -113,6 +113,18 @@ install_dirs:
 	$(INSTALL_DIR) "$(DESTDIR)$(docdir)"
 	$(INSTALL_DIR) "$(DESTDIR)$(datadir)"
 
+# Installs a directory tree; see mk/install_tree.sh.
+INSTALL_TREE = \
+	FIND="$(FIND)" \
+	INSTALL_DIR="$(INSTALL_DIR)" \
+	INSTALL_DATA="$(INSTALL_DATA)" \
+	INSTALL_PROGRAM="$(INSTALL_PROGRAM)" \
+	INSTALL_SHLIB="$(INSTALL_SHLIB)" \
+	INSTALL_SCRIPT="$(INSTALL_SCRIPT)" \
+	RANLIB_CMD="$(RANLIB_CMD)" \
+	STRIP_CMD="$(STRIP_CMD)" \
+	mk/install_tree.sh
+
 # We need to install binaries relative to libraries.
 BINARIES = $(wildcard ./bin/*)
 .PHONY: install_bin_libdir
@@ -137,37 +149,14 @@ install_bin_direct: install_dirs
 install_lib: install_dirs lib/settings lib/targets/default.target
 	@echo "Copying libraries to $(DESTDIR)$(ActualLibsDir)"
 
-	@dest="$(DESTDIR)$(ActualLibsDir)"; \
-	cd ./lib; \
-	for i in `$(FIND) . -type f`; do \
-		dir="`dirname $$i`" ; \
-		$(INSTALL_DIR) "$$dest/$$dir" ; \
-		case $$i in \
-		  *.a) \
-		    $(INSTALL_DATA) $$i "$$dest/$$dir" ; \
-		    $(RANLIB_CMD) "$$dest"/$$i ;; \
-		  *.dll) \
-		    $(INSTALL_PROGRAM) $$i "$$dest/$$dir" ; \
-		    $(STRIP_CMD) "$$dest"/$$i ;; \
-		  *.so) \
-		    $(INSTALL_SHLIB) $$i "$$dest/$$dir" ;; \
-		  *.dylib) \
-		    $(INSTALL_SHLIB) $$i "$$dest/$$dir" ;; \
-		  *.mjs) \
-		    $(INSTALL_SCRIPT) $$i "$$dest/`dirname $$i`" ;; \
-		  *) \
-		    $(INSTALL_DATA) $$i "$$dest/`dirname $$i`" ;; \
-		esac; \
-	done; \
+	@$(INSTALL_TREE) lib ./lib "$(DESTDIR)$(ActualLibsDir)"
 
 .PHONY: install_docs
 install_docs: install_dirs
 	@echo "Copying docs to $(DESTDIR)$(docdir)"
 
 	if [ -d doc ]; then \
-		cd ./doc; $(FIND) . -type f -exec sh -c \
-			'$(INSTALL_DIR) "$(DESTDIR)$(docdir)/`dirname $$1`" && $(INSTALL_DATA) "$$1" "$(DESTDIR)$(docdir)/`dirname $$1`"' \
-			sh '{}' ';'; \
+		$(INSTALL_TREE) data ./doc "$(DESTDIR)$(docdir)"; \
 	fi
 
 	if [ -d docs-utils ]; then \
@@ -181,10 +170,7 @@ install_data: install_dirs
 	@echo "Copying data to $(DESTDIR)share"
 
 	if [ -d share ]; then \
-		cd ./share; $(FIND) . -type f -exec sh -c \
-			'$(INSTALL_DIR) "$(DESTDIR)$(datadir)/`dirname $$1`" && \
-			$(INSTALL_DATA) "$$1" "$(DESTDIR)$(datadir)/`dirname $$1`"' \
-			sh '{}' ';'; \
+		$(INSTALL_TREE) data ./share "$(DESTDIR)$(datadir)"; \
 	fi
 
 MAN_SECTION := 1

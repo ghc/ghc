@@ -1,0 +1,11 @@
+section: packaging
+synopsis: Make ``make install`` of a binary distribution much faster
+description:
+  ``make install`` of a binary distribution used to run ``install`` (and
+  ``dirname``) once for each of its more than 10,000 library and documentation
+  files, one after another. It now installs a directory at a time, passing many
+  files to each ``install`` call. On x86_64 Linux this cut ``make install`` of
+  GHC 9.10.3 from 121 to 15 seconds on a modern system using uutils coreutils.
+  Library files whose names contain spaces are now also installed correctly.
+issues: #28034
+mrs: !16859
