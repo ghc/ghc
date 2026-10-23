@@ -489,6 +489,7 @@ bindistInstallFiles =
     , "mk" -/- "system-cxx-std-lib-1.0.conf.in"
     , "mk" -/- "hsc2hs.in"
     , "mk" -/- "install_script.sh"
+    , "mk" -/- "install_tree.sh"
     , "README", "INSTALL" ]
 
 -- | This auxiliary function gives us a top-level 'Filepath' that we can 'need'
