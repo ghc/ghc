@@ -156,6 +156,12 @@ struct _CapIOManagerShared {
  */
 struct _CapIOManagerSharedSignals {
 
+#if defined(IOMGR_ENABLED_MIO_POSIX)
+    /* The timer manager control pipe (write end). This is the pipe into which
+     * we will send our signals.
+     */
+    int timer_manager_control_wr_fd;
+#endif
 };
 
 /* This is the (single) statically allocated instance of the structure.

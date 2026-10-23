@@ -13,15 +13,18 @@
 #include "rts/PosixSource.h"
 #include "Rts.h"
 
+#include "IOManager.h"
+
+#if defined(IOMGR_ENABLED_MIO_POSIX)
+
+#include "MIO.h"
+#include "IOManagerInternals.h"
+#include "UserSignals.h"
+
 #include "Schedule.h"
 #include "RtsUtils.h"
 #include "Prelude.h"
 #include "ThreadLabels.h"
-
-#include "MIO.h"
-#include "IOManager.h"
-#include "IOManagerInternals.h"
-#include "UserSignals.h"
 
 #if defined(HAVE_ERRNO_H)
 # include <errno.h>
@@ -30,18 +33,12 @@
 #include <stdlib.h>
 #include <unistd.h>
 
-// Here's the pipe into which we will send our signals
-static int timer_manager_control_wr_fd = -1;
-// TODO: Eliminate these globals. Put then into the CapIOManager, but the
-// problem is these are shared across all caps, not per cap.
-
 #define IO_MANAGER_DIE    0xfe
 
 void setTimerManagerControlFd(int fd) {
-    RELAXED_STORE(&timer_manager_control_wr_fd, fd);
+    RELAXED_STORE(&iomgr_shared_signals.timer_manager_control_wr_fd, fd);
 }
 
-#if defined(THREADED_RTS)
 static void timerManagerNotifySignal(int sig, siginfo_t *info,
                                      void *p STG_UNUSED)
 {
@@ -56,8 +53,17 @@ static void timerManagerNotifySignal(int sig, siginfo_t *info,
         memcpy(buf+1, info, sizeof(siginfo_t));
     }
 
-    int timer_control_fd = RELAXED_LOAD(&timer_manager_control_wr_fd);
-    if (0 <= timer_control_fd)
+    /* We expect the fd to be reset to -1 during shutdown, which may be
+     * concurrent with execution of this handler.
+     * See Note [signal handler data access]
+     *
+     * There is probably a happens-before relation between the fd being reset
+     * to -1 and the fd being closed: the fd is reset before sending the die
+     * message, and the fd is closed only after receiving the die message.
+     */
+    int timer_control_fd =
+            RELAXED_LOAD(&iomgr_shared_signals.timer_manager_control_wr_fd);
+    if (timer_control_fd >= 0)
     {
         r = write(timer_control_fd, buf, sizeof(siginfo_t)+1);
         if (r == -1 && errno == EAGAIN) {
@@ -76,13 +82,14 @@ int installUserSignalHandlerMIO(int sig, int spi, sigset_t *mask,
     return installSignalHandler(sig, spi, mask, nocldstop,
                                 timerManagerNotifySignal);
 }
-#endif
 
 
-#if defined(IOMGR_ENABLED_MIO_POSIX)
 void initCapabilityIOManagerMIO(CapIOManager *iomgr, bool after_fork)
 {
     iomgr->control_fd = -1;
+    if (iomgr->cap->no == 0) {
+        iomgr->shared_signals->timer_manager_control_wr_fd = -1;
+    }
 
     /* Signal handlers are shared across all caps. Only init once. */
     if (iomgr->cap->no == 0 && !after_fork) {
@@ -105,11 +112,15 @@ void stopIOManagerMIO (void)
 
     {
         // Shut down timer manager
-        const int fd = RELAXED_LOAD(&timer_manager_control_wr_fd);
+        int *timer_manager_control_wr_fd =
+                &iomgr_shared_signals.timer_manager_control_wr_fd;
+        const int fd = RELAXED_LOAD(timer_manager_control_wr_fd);
         if (0 <= fd) {
+            /* Reset the fd before sending the message. See the comment
+             * in the signal handler above. */
+            RELAXED_STORE(timer_manager_control_wr_fd, -1);
             r = write(fd, &byte, 1);
             if (r == -1) { sysErrorBelch("ioManagerDie: write"); }
-            RELAXED_STORE(&timer_manager_control_wr_fd, -1);
         }
     }
 
@@ -138,13 +149,21 @@ void notifyIOManagerCapabilitiesChangedMIO(Capability **cap)
 
 void startIOManagerMIO (void)
 {
+    int *timer_manager_control_wr_fd =
+            &iomgr_shared_signals.timer_manager_control_wr_fd;
+
     // Make sure the IO manager thread is running
     Capability *cap;
-    if (SEQ_CST_LOAD(&timer_manager_control_wr_fd) < 0) {
+    if (SEQ_CST_LOAD(timer_manager_control_wr_fd) < 0) {
         cap = rts_lock();
         restartIOManagerMIO(&cap);
         rts_unlock(cap);
     }
 }
-#endif
 
+#else // !IOMGR_ENABLED_MIO_POSIX
+
+/* This is exported from the RTS unconditionally, but only used for MIO. */
+void setTimerManagerControlFd(int fd STG_UNUSED) { /* do nothing */ }
+
+#endif // IOMGR_ENABLED_MIO_POSIX
