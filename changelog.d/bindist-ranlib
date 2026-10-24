@@ -1,0 +1,11 @@
+section: packaging
+synopsis:
+  Skip needless ``ranlib`` calls in ``make install`` of a binary distribution
+description:
+  ``make install`` of a binary distribution ran ``ranlib`` on every static
+  library, even where configure had found that ``ar`` already writes the
+  archive index, as GNU ar does. It now only runs ``ranlib`` where ``ar`` needs
+  it, such as on macOS. On x86_64 Linux this makes ``make install`` of GHC
+  about 8 seconds faster.
+issues: #28035
+mrs: !16875

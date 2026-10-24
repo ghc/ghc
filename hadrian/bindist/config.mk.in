@@ -111,7 +111,7 @@ LN_S            = @LN_S@
 MV              = mv
 SED             = @SedCmd@
 SHELL           = @SHELL@
-RANLIB_CMD      = @RanlibCmd@
+RANLIB_CMD      = @RANLIB_CMD@
 STRIP_CMD       = @StripCmd@
 
 #
