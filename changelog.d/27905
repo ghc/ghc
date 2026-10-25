@@ -1,0 +1,4 @@
+section: base
+synopsis: Fix System.IO.hGetContents' to close the handle on IO exceptions
+issues: #27905
+mrs: !16862

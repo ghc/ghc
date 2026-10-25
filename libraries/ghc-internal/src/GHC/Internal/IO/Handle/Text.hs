@@ -42,6 +42,7 @@ import GHC.Internal.IO
 import GHC.Internal.IO.Buffer
 import qualified GHC.Internal.IO.BufferedIO as Buffered
 import GHC.Internal.IO.Exception
+import GHC.Internal.Control.Exception.Base (try)
 import GHC.Internal.Exception
 import GHC.Internal.Exception.Type
 import GHC.Internal.IO.Handle.Types
@@ -493,7 +494,7 @@ getSomeCharacters handle_@Handle__{..} buf@Buffer{..} =
 -- @since base-4.15.0.0
 hGetContents' :: Handle -> IO String
 hGetContents' handle = do
-    es <- wantReadableHandle "hGetContents'" handle (strictRead handle)
+    es <- wantReadableHandle "hGetContents'" handle strictRead
     case es of
       Right s -> return s
       Left e ->
@@ -502,16 +503,16 @@ hGetContents' handle = do
                           augmentIOError ioe "hGetContents'" handle
             Nothing -> throwIO (NoBacktrace e)
 
-strictRead :: Handle -> Handle__ -> IO (Handle__, Either SomeException String)
-strictRead h handle_@Handle__{..} = do
+strictRead :: Handle__ -> IO (Handle__, Either SomeException String)
+strictRead handle_@Handle__{..} = do
     cbuf <- readIORef haCharBuffer
-    cbufs <- strictReadLoop' handle_ [] cbuf
+    cbufsOrExc <- try (strictReadLoop' handle_ [] cbuf)
     (handle_', me) <- hClose_help handle_
-    case me of
-      Just e -> return (handle_', Left e)
-      Nothing -> do
-        s <- lazyBuffersToString haInputNL cbufs ""
-        return (handle_', Right s)
+    r <- case (cbufsOrExc, me) of
+        (Left e, _) -> return (Left e)
+        (Right _, Just e) -> return (Left e)
+        (Right cbufs, Nothing) -> fmap Right (lazyBuffersToString haInputNL cbufs "")
+    return (handle_', r)
 
 strictReadLoop :: Handle__ -> [CharBuffer] -> CharBuffer -> IO [CharBuffer]
 strictReadLoop handle_ cbufs cbuf0 = do
