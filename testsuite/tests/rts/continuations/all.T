@@ -10,3 +10,12 @@ test('cont_stack_overflow', [extra_files(['ContIO.hs'])], multimod_compile_and_r
 
 test('T23513', [extra_files(['ContIO.hs'])], multimod_compile_and_run, ['T23513', ''])
 test('T27651', [extra_files(['ContIO.hs'])], multimod_compile_and_run, ['T27651', ''])
+
+# -c selects the compacting GC in every way the test runs in, so the sanity
+# way checks the heap (-DS) while compaction moves the one-word prompt tags.
+test('T27435'
+    , [ extra_files(['ContIO.hs'])
+      , extra_ways(['sanity'])
+      ]
+    , multimod_compile_and_run
+    , ['T27435', '-with-rtsopts "-A1m -c"'])

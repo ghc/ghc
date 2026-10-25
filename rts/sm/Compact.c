@@ -894,17 +894,10 @@ update_fwd_compact( bdescr *blocks )
             p = thread_obj(info, p);
 
             W_ size = p - q;
+            ASSERT(size == closure_sizeW_((StgClosure *)q, info));
             if (free + size > free_bd->start + BLOCK_SIZE_W) {
-                // set the next bit in the bitmap to indicate that this object
-                // needs to be pushed into the next block.  This saves us having
-                // to run down the threaded info pointer list twice during the
-                // next pass. See Note [Mark bits in mark-compact collector] in
-                // Compact.h.
-                mark(q+1,bd);
                 free_bd = free_bd->link;
                 free = free_bd->start;
-            } else {
-                ASSERT(!is_marked(q+1,bd));
             }
 
             StgWord iptr_tag = get_iptr_tag(iptr);
@@ -937,7 +930,11 @@ update_bkwd_compact( generation *gen )
                 break;
             }
 
-            if (is_marked(p+1,bd)) {
+            StgInfoTable *iptr = get_threaded_info(p);
+            const StgInfoTable *info = INFO_PTR_TO_STRUCT(iptr);
+            W_ size = closure_sizeW_((StgClosure *)p, info);
+
+            if (free + size > free_bd->start + BLOCK_SIZE_W) {
                 // Don't forget to update the free ptr in the block desc
                 free_bd->free = free;
 
@@ -953,12 +950,10 @@ update_bkwd_compact( generation *gen )
                 free_blocks++;
             }
 
-            StgInfoTable *iptr = get_threaded_info(p);
             StgWord iptr_tag = get_iptr_tag(iptr);
             unthread(p, (W_)free, iptr_tag);
             ASSERT(LOOKS_LIKE_INFO_PTR((W_)((StgClosure *)p)->header.info));
-            const StgInfoTable *info = get_itbl((StgClosure *)p);
-            W_ size = closure_sizeW_((StgClosure *)p,info);
+            ASSERT(get_itbl((StgClosure *)p) == info);
 
             if (free != p) {
                 move(free,p,size);

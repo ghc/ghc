@@ -1,0 +1,9 @@
+section: rts
+synopsis: Fix delimited continuations crash under compacting GC.
+issues: #27435
+mrs: !16260
+
+description: {
+Fix a crash when using delimited continuations under the compacting
+garbage collector (``+RTS -c``).
+}
