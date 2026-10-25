@@ -155,7 +155,7 @@ data SMRep
   = HeapRep              -- GC routines consult sizes in info tbl
         IsStatic
         !WordOff         --  # ptr words
-        !WordOff         --  # non-ptr words INCLUDING SLOP (see mkHeapRep below)
+        !WordOff         --  # non-ptr words
         ClosureTypeInfo  -- type-specific info
 
   | ArrayPtrsRep
@@ -232,20 +232,9 @@ instance Outputable ArgDescr where
 -----------------------------------------------------------------------------
 -- Construction
 
-mkHeapRep :: Profile -> IsStatic -> WordOff -> WordOff -> ClosureTypeInfo
-          -> SMRep
-mkHeapRep profile is_static ptr_wds nonptr_wds cl_type_info
-  = HeapRep is_static
-            ptr_wds
-            (nonptr_wds + slop_wds)
-            cl_type_info
-  where
-     slop_wds
-      | is_static = 0
-      | otherwise = max 0 (minClosureSize profile - (hdr_size + payload_size))
-
-     hdr_size     = closureTypeHdrSize profile cl_type_info
-     payload_size = ptr_wds + nonptr_wds
+mkHeapRep :: IsStatic -> WordOff -> WordOff -> ClosureTypeInfo -> SMRep
+mkHeapRep is_static ptr_wds nonptr_wds cl_type_info
+  = HeapRep is_static ptr_wds nonptr_wds cl_type_info
 
 mkRTSRep :: Int -> SMRep -> SMRep
 mkRTSRep = RTSRep
@@ -320,13 +309,6 @@ profHdrSize profile =
    if profileIsProfiling profile
       then pc_PROF_HDR_SIZE (profileConstants profile)
       else 0
-
--- | The garbage collector requires that every closure is at least as
---   big as this.
-minClosureSize :: Profile -> WordOff
-minClosureSize profile
- = fixedHdrSizeW profile
-   + pc_MIN_PAYLOAD_SIZE (profileConstants profile)
 
 arrWordsHdrSize :: Profile -> ByteOff
 arrWordsHdrSize profile

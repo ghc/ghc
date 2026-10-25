@@ -20,7 +20,7 @@ main :: IO ()
 main = do
   assertSize 'a' 2
   assertSize (Just ()) 2
-  assertSize (Nothing :: Maybe ()) 2
+  assertSize (Nothing :: Maybe ()) 1
   assertSize ((1,2) :: (Int,Int)) 3
   assertSize ((1,2,3) :: (Int,Int,Int)) 4
 

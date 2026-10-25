@@ -529,7 +529,7 @@ info    :: { CmmParse (CLabel, Maybe CmmInfoTable, [LocalReg]) }
                         profile <- getProfile
                         let prof = profilingInfo profile $11 $13
                             rep  = mkRTSRep (fromIntegral $9) $
-                                     mkHeapRep profile False (fromIntegral $5)
+                                     mkHeapRep False (fromIntegral $5)
                                                      (fromIntegral $7) Thunk
                                 -- not really Thunk, but that makes the info table
                                 -- we want.
@@ -548,7 +548,7 @@ info    :: { CmmParse (CLabel, Maybe CmmInfoTable, [LocalReg]) }
                         let prof = profilingInfo profile $11 $13
                             ty   = Fun (fromIntegral $15) (ArgSpec (fromIntegral $17))
                             rep = mkRTSRep (fromIntegral $9) $
-                                      mkHeapRep profile False (fromIntegral $5)
+                                      mkHeapRep False (fromIntegral $5)
                                                       (fromIntegral $7) ty
                         return (mkCmmEntryLabel home_unit_id $3,
                                 Just $ CmmInfoTable { cit_lbl = mkCmmInfoLabel home_unit_id $3
@@ -568,7 +568,7 @@ info    :: { CmmParse (CLabel, Maybe CmmInfoTable, [LocalReg]) }
                             ty  = Constr (fromIntegral $9)  -- Tag
                                          (BS8.pack $13)
                             rep = mkRTSRep (fromIntegral $11) $
-                                    mkHeapRep profile False (fromIntegral $5)
+                                    mkHeapRep False (fromIntegral $5)
                                                     (fromIntegral $7) ty
                         return (mkCmmEntryLabel home_unit_id $3,
                                 Just $ CmmInfoTable { cit_lbl = mkCmmInfoLabel home_unit_id $3
@@ -588,7 +588,7 @@ info    :: { CmmParse (CLabel, Maybe CmmInfoTable, [LocalReg]) }
                         let prof = profilingInfo profile $9 $11
                             ty  = ThunkSelector (fromIntegral $5)
                             rep = mkRTSRep (fromIntegral $7) $
-                                     mkHeapRep profile False 0 0 ty
+                                     mkHeapRep False 0 0 ty
                         return (mkCmmEntryLabel home_unit_id $3,
                                 Just $ CmmInfoTable { cit_lbl = mkCmmInfoLabel home_unit_id $3
                                              , cit_rep = rep

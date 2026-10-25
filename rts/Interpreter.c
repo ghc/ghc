@@ -370,12 +370,6 @@ on the stack which are cleaned up by the PACK instruction afterwards.
 
 */
 
-STATIC_INLINE StgPtr
-allocate_NONUPD (Capability *cap, int n_words)
-{
-    return allocate(cap, stg_max(sizeofW(StgHeader)+MIN_PAYLOAD_SIZE, n_words));
-}
-
 STATIC_INLINE int
 is_ret_bco_frame(const StgPtr frame_head) {
   return ( (W_)frame_head == (W_)&stg_ret_t_info
@@ -2632,13 +2626,9 @@ run_BCO:
             W_ n_ptrs         = itbl->i.layout.payload.ptrs;
             W_ n_nptrs        = itbl->i.layout.payload.nptrs;
             W_ request        = CONSTR_sizeW( n_ptrs, n_nptrs );
-            StgClosure* con = (StgClosure*)allocate_NONUPD(cap,request);
+            StgClosure* con = (StgClosure*)allocate(cap,request);
             ASSERT(ip_HNF(&itbl->i)); // We don't have a CON flag, HNF is a good approximation
-                                      // N.
-            // N.B. we may have a nullary datacon with padding, in which case
-            // n_nptrs=1, n_ptrs=0.
-            ASSERT(n_ptrs + n_nptrs == n_words || (n_nptrs == 1 && n_ptrs == 0));
-            ASSERT(n_ptrs + n_nptrs > 0);
+            ASSERT(n_ptrs + n_nptrs == n_words);
             for (W_ i = 0; i < n_words; i++) {
                 con->payload[i] = (StgClosure*)ReadSpW(i);
             }
