@@ -153,7 +153,8 @@ data RTSStats = RTSStats {
 data GCDetails = GCDetails {
     -- | The generation number of this GC
     gcdetails_gen :: Word32
-    -- | Number of threads used in this GC
+    -- | Number of threads that took part in this GC. Idle GC threads
+    -- (see @-qn@) are not counted.
   , gcdetails_threads :: Word32
     -- | Number of bytes allocated since the previous GC
   , gcdetails_allocated_bytes :: Word64

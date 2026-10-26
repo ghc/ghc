@@ -1148,10 +1148,12 @@ GarbageCollect (struct GcConfig config,
 #endif
 
   // ok, GC over: tell the stats department what happened.
+  uint32_t n_gc_active_threads =
+      is_par_gc() ? n_gc_threads - n_gc_idle_threads : 1;
   stat_endGCWorker(cap, gct);
   stat_endGC(cap, gct, live_words, copied,
              live_blocks * BLOCK_SIZE_W - live_words /* slop */,
-             N, n_gc_threads,
+             N, n_gc_active_threads,
              par_max_copied, par_balanced_copied,
              any_work, scav_find_work, max_n_todo_overflow);
 

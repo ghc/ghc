@@ -469,6 +469,9 @@ stat_startGC (Capability *cap, gc_thread *gct)
 
 /* -----------------------------------------------------------------------------
    Called at the end of each GC
+
+   par_n_threads is the number of GC threads that took part in the
+   collection, idle threads excluded.
    -------------------------------------------------------------------------- */
 
 void
@@ -541,6 +544,7 @@ stat_endGC (Capability *cap, gc_thread *initiating_gct, W_ live, W_ copied, W_ s
     }
 
     stats.copied_bytes += stats.gc.copied_bytes;
+    // A collection is parallel when more than one GC thread took part.
     if (par_n_threads > 1) {
         stats.par_copied_bytes += stats.gc.copied_bytes;
         stats.cumulative_par_max_copied_bytes +=
