@@ -1,6 +1,6 @@
 section: ghci
 synopsis: Make external interpreter communication use an explicit Async RPC
-issues: #27960 #28243
+issues: #27960 #28243 #18852
 mrs: !16802
 
 description: {
@@ -10,7 +10,7 @@ description: {
     way that precludes other consumers with async needs.
     This change streamlines all this by using an explicit Async RPC protocol.
 
-    It additionally clears the path to fix #18852 since the main thread is no
+    It additionally fixes #18852 since the main thread is no
     longer blocked per request, enables evaluating splices concurrently in the
     external interpreter, and unblocks multi-threaded interactive debugging.
 }
