@@ -249,6 +249,12 @@ test('exec_signals',
               # compiled with the host CC compiler).
      compile_and_run, [''])
 
+# Only selectbis tests each fd alone when select fails with EBADF.
+test('UserSignalBadFd',
+     [when(opsys('mingw32'), skip), when(arch('wasm32'), skip), js_skip,
+      omit_ghci, io_managers(['selectbis'])],
+     compile_and_run, [''])
+
 test('return_mem_to_os', normal, compile_and_run, [''])
 
 test('T4850',
