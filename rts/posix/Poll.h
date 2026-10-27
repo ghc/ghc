@@ -19,6 +19,7 @@
 #if defined(IOMGR_ENABLED_POLL)
 
 void initCapabilityIOManagerPoll(CapIOManager *iomgr, bool after_fork);
+void startCapabilityIOManagerPoll(CapIOManager *iomgr);
 void freeCapabilityIOManagerPoll(CapIOManager *iomgr, bool after_fork);
 
 /* Synchronous I/O and timer operations */

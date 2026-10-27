@@ -512,6 +512,7 @@ void reinitCapabilityIOManager(CapIOManager *iomgr)
         case IO_MANAGER_SELECTBIS:
             freeCapabilityIOManagerSelectBis(iomgr, true);
             initCapabilityIOManagerSelectBis(iomgr, true);
+            startCapabilityIOManagerSelectBis(iomgr);
             break;
 #endif
 
@@ -519,6 +520,7 @@ void reinitCapabilityIOManager(CapIOManager *iomgr)
         case IO_MANAGER_POLL:
             freeCapabilityIOManagerPoll(iomgr, true);
             initCapabilityIOManagerPoll(iomgr, true);
+            startCapabilityIOManagerPoll(iomgr);
             break;
 #endif
 
@@ -545,6 +547,20 @@ void startIOManager(void)
 
     switch (iomgr_type) {
 
+#if defined(IOMGR_ENABLED_SELECTBIS)
+        case IO_MANAGER_SELECTBIS:
+            for (unsigned int i = 0; i < n_capabilities; i++) {
+                startCapabilityIOManagerSelectBis(getCapability(i)->iomgr);
+            }
+            break;
+#endif
+#if defined(IOMGR_ENABLED_POLL)
+        case IO_MANAGER_POLL:
+            for (unsigned int i = 0; i < n_capabilities; i++) {
+                startCapabilityIOManagerPoll(getCapability(i)->iomgr);
+            }
+            break;
+#endif
 #if defined(IOMGR_ENABLED_MIO_POSIX)
         case IO_MANAGER_MIO_POSIX:
             startIOManagerMIO();
@@ -611,9 +627,6 @@ restartIOManager(CapIOManager *iomgr, Capability **pcap)
             restartIOManagerMIO(pcap);
             break;
 #endif
-        /* The IO_MANAGER_SELECT needs no initialisation */
-        /* The IO_MANAGER_SELECTBIS needs no initialisation */
-        /* The IO_MANAGER_POLL needs no initialisation */
 
         /* No impl for any of the Windows I/O managers, since no forking. */
         default:

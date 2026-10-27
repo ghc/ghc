@@ -39,6 +39,7 @@
 #if defined(IOMGR_ENABLED_SELECTBIS)
 
 void initCapabilityIOManagerSelectBis(CapIOManager *iomgr, bool after_fork);
+void startCapabilityIOManagerSelectBis(CapIOManager *iomgr);
 void freeCapabilityIOManagerSelectBis(CapIOManager *iomgr, bool after_fork);
 
 /* Synchronous I/O and timer operations */
