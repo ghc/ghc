@@ -23,16 +23,6 @@ void initUserSignals(void);
  */
 void finiUserSignals(void);
 
-#if !defined(THREADED_RTS)
-/*
- * Function: startPendingSignalHandlers()
- *
- * If there are any queued up posix signals, run the handlers
- * associated with them.
- */
-void startPendingSignalHandlers(Capability *cap);
-#endif
-
 void startSignalHandler(Capability *cap, int sig, siginfo_t *info);
 
 typedef void (*SignalHandler)(int sig, siginfo_t *info, void *p);
