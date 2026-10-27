@@ -27,27 +27,12 @@ void initUserSignals(void);
  */
 void finiUserSignals(void);
 
-#if !defined(THREADED_RTS)
-/*
- * Function: startPendingSignalHandlers()
- *
- * If there are any queued up posix signals, run the handlers
- * associated with them.
- */
-void startPendingSignalHandlers(Capability *cap);
-#endif
-
 void startSignalHandler(Capability *cap, int sig, siginfo_t *info);
 
 typedef void (*SignalHandler)(int sig, siginfo_t *info, void *p);
 
 int installSignalHandler(int sig, int spi, sigset_t *mask, bool nocldstop,
                          SignalHandler handler);
-
-/* Temporary */
-void generic_handler(int sig USED_IF_THREADS,
-                     siginfo_t *info,
-                     void *p STG_UNUSED);
 
 /* Utilities to help with the self-pipe trick for signal handling.
  * See also newNonBlockingPipe in FdWakeup.h. */
