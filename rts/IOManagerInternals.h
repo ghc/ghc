@@ -111,6 +111,33 @@ struct _CapIOManager {
  */
 struct _CapIOManagerShared {
 
+#if defined(IOMGR_ENABLED_POLL) \
+ || defined(IOMGR_ENABLED_SELECTBIS)
+#if defined(RTS_USER_SIGNALS)
+    /* Pipe FDs for delivering posix signals to the I/O manager.
+     * The signal number and siginfo_t are written to the write end by the
+     * low-level signal handler, and read by the I/O manager on capability 0.
+     */
+    int signal_fd_r, signal_fd_w;
+
+    /* The number of messages in the signal pipe. This is only used as an
+     * optimisation, to tell the I/O manager whether there are any pending
+     * signals, and thus whether the I/O manager must poll for I/O (including
+     * the signal pipe fd), or if it can skip the system call.
+     *
+     * The count must be updated atomically, but we can use a relaxed read
+     * to determine if there are signals pending. All we require is that
+     * eventually an iteration of the scheduler loop will notice that the
+     * count is above 0. This avoids starvation of pending signals.
+     *
+     * The count can be momentarily negative: between writing to the pipe and
+     * the counter increment after, if there is a concurrent pipe read and
+     * counter decrement. This is ok for the purpose.
+     */
+    int signals_pending;
+#endif
+#endif
+
 #if defined(IOMGR_ENABLED_MIO_POSIX)
     /* The timer manager control pipe (write end). This is the pipe into which
      * we will send our signals.

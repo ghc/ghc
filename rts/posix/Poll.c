@@ -24,6 +24,7 @@
 
 #include "Poll.h"
 
+#include <unistd.h>
 #include <limits.h>
 #include <errno.h>
 #if defined(HAVE_DECL_PPOLL) && HAVE_DECL_PPOLL == 1
@@ -137,7 +138,8 @@ static void removeFromTables(CapIOManager *iomgr, int i);
 static void reportPollError(int res, nfds_t nfds) STG_NORETURN;
 
 enum SpecialFd {
-    InterruptFd  /* iomgr->interrupt_fd_r for interruptIOManager */
+    InterruptFd,  /* iomgr->interrupt_fd_r for interruptIOManager */
+    SignalFd      /* iomgr->shared->signal_fd_r */
 };
 static void insertSpecialFd(CapIOManager  *iomgr,
                             enum SpecialFd special_fd_kind,
@@ -162,12 +164,19 @@ void initCapabilityIOManagerPoll(CapIOManager *iomgr)
 #if defined(HAVE_PREEMPTION)
         + 1
 #endif
+#if defined(RTS_USER_SIGNALS)
+        + (iomgr->cap->no == 0 ? 1 : 0)
+#endif
         ;
 
 #if defined(RTS_USER_SIGNALS)
     /* Signal handlers are shared across all caps. Only init once. */
     if (iomgr->cap->no == 0) {
         initUserSignals();
+        /* See Note [Non-racy signal handling using the self-pipe trick] */
+        newNonBlockingPipe(&iomgr->shared->signal_fd_r,
+                           &iomgr->shared->signal_fd_w);
+        iomgr->shared->signals_pending = 0;
     }
 #endif
 }
@@ -188,6 +197,12 @@ void startCapabilityIOManagerPoll(CapIOManager *iomgr)
 
 #if defined(HAVE_PREEMPTION)
     insertSpecialFd(iomgr, InterruptFd, iomgr->interrupt_fd_r);
+#endif
+#if defined(RTS_USER_SIGNALS)
+    if (iomgr->cap->no == 0) {
+        /* See Note [Non-racy signal handling using the self-pipe trick] */
+        insertSpecialFd(iomgr, SignalFd, iomgr->shared->signal_fd_r);
+    }
 #endif
     ASSERT(iomgr->n_special_fds == sizeClosureTable(&iomgr->aiop_table));
 }
@@ -229,6 +244,8 @@ void freeCapabilityIOManagerPoll(CapIOManager *iomgr)
     if (iomgr->cap->no == 0) {
         /* Reset signals before freeing things used by signal_handler */
         finiUserSignals();
+        close(iomgr->shared->signal_fd_r);
+        close(iomgr->shared->signal_fd_w);
     }
 #endif
     stgFree(iomgr->aiop_poll_table);
@@ -444,9 +461,38 @@ static void processSpecialFd(CapIOManager *iomgr     USED_IF_PREEMPTION,
             debugTrace(DEBUG_iomanager, "Received interrupt in poll I/O manager");
             break;
 #endif
+#if defined(RTS_USER_SIGNALS)
+        /* See Note [Non-racy signal handling using the self-pipe trick] */
+        case SignalFd:
+            ASSERT(fd == iomgr->shared->signal_fd_r);
+            int sig; siginfo_t info;
+            while (readSignalInfoFromPipe(&sig, &info, fd)) {
+                RELAXED_ADD_ALWAYS(&iomgr->shared->signals_pending, -1);
+                startSignalHandler(iomgr->cap, sig, &info);
+                debugTrace(DEBUG_iomanager,
+                           "Dispatched signal %d in I/O manager", sig);
+            }
+            break;
+#endif
         default:
             barf("processSpecialFd: unexpected fd kind");
     }
+}
+
+
+/* We would like to avoid polling if we can, but we must poll if there
+ * are user aiops outstanding (not counting the internal special ones)
+ * or if there are signals pending. This optimisation is only relevant
+ * for polling, not for await.
+ */
+static inline bool mustPoll(CapIOManager *iomgr)
+{
+    return (sizeClosureTable(&iomgr->aiop_table) > iomgr->n_special_fds)
+#if defined(RTS_USER_SIGNALS)
+        || ((iomgr->cap->no == 0) &&
+            RELAXED_LOAD_ALWAYS(&iomgr->shared->signals_pending) > 0)
+#endif
+        ;
 }
 
 
@@ -457,7 +503,7 @@ void pollCompletedTimeoutsOrIOPoll(CapIOManager *iomgr)
         processTimeoutCompletions(iomgr, now);
     }
 
-    if (!isEmptyClosureTable(&iomgr->aiop_table)) {
+    if (mustPoll(iomgr)) {
 
         nfds_t nfds = sizeClosureTable(&iomgr->aiop_table);
 
@@ -495,10 +541,6 @@ void pollCompletedTimeoutsOrIOPoll(CapIOManager *iomgr)
             reportPollError(res, nfds);
         }
     }
-
-#if defined(RTS_USER_SIGNALS)
-    startPendingSignalHandlers(iomgr->cap);
-#endif
 }
 
 
@@ -520,14 +562,6 @@ bool awaitCompletedTimeoutsOrIOPoll(CapIOManager *iomgr)
 
         Time now = getMonotonicTime();
         processTimeoutCompletions(iomgr, now);
-
-#if defined(RTS_USER_SIGNALS)
-        /* Final check for pending signals before calling poll. There is
-         * Still a window between here and calling poll when signals could
-         * be delivered and not noticed. See issue #27540.
-         */
-        startPendingSignalHandlers(iomgr->cap);
-#endif
 
         /* If we didn't wake any threads due to expiring timeouts, then we need
          * to wait on I/O. Or to put it another way, even if we did wake some
@@ -600,20 +634,23 @@ bool awaitCompletedTimeoutsOrIOPoll(CapIOManager *iomgr)
              */
 
         } else if (errno == EINTR) {
-            /* We got interrupted by a signal. */
-
-#if defined(RTS_USER_SIGNALS)
-            /* Start any corresponding user signal handlers. If any, the run
-             * queue will become non-empty and we will drop out of the loop.
-             */
-            startPendingSignalHandlers(iomgr->cap);
-#endif
-
-            /* We can also be interrupted by the shutdown signal handler, which
-             * will set sched_state and so cause us to drop out of the loop.
+            /* We got interrupted by a signal.
              *
-             * For any other interruption (e.g. timer) we will go round the
-             * do-while loop again.
+             * Signals of note:
+             *  + signals with a user handler: these will be delivered to us
+             *    via the signal_fd_r pipe, which we handle by starting new
+             *    threads, which will terminate the loop (non-empty run queue).
+             *  + The backup ctl-c signal handler sets sched_state, and to avoid
+             *    races, it also calls interruptIOManagerPoll (which causes
+             *    interrupt_fd_r to become ready). We're in the EINTR case here
+             *    so we know the signal arrived while we were waiting, so it is
+             *    the getSchedState condition that will will terminate the loop.
+             *    (If the signal arrives before the call to poll then we will
+             *    notice interrupt_fd_r is ready and set interrupt=true, which
+             *    will terminate the loop).
+             *
+             * For any other interruption we will go round the do-while loop
+             * again.
              */
 
         } else {
@@ -652,10 +689,20 @@ void interruptIOManagerPoll(CapIOManager *iomgr USED_IF_PREEMPTION)
 
 
 #if defined(RTS_USER_SIGNALS)
+static void signal_handler(int sig, siginfo_t *info, void *p STG_UNUSED)
+{
+    Capability *cap = getCapability(0);
+    if (writeSignalInfoToPipe(sig, info, cap->iomgr->shared->signal_fd_w)) {
+        RELAXED_ADD_ALWAYS(&cap->iomgr->shared->signals_pending, 1);
+        interruptCapability(cap);
+    }
+}
+
+
 int installUserSignalHandlerPoll(int sig, int spi, sigset_t *mask,
                                  bool nocldstop)
 {
-    return installSignalHandler(sig, spi, mask, nocldstop, generic_handler);
+    return installSignalHandler(sig, spi, mask, nocldstop, signal_handler);
 }
 #endif
 
