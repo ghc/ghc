@@ -41,7 +41,7 @@ test('T23883a', normal, compile_fail, [''])
 test('T23883b', normal, compile_fail, [''])
 test('T23883c', normal, compile_fail, [''])
 test('T23903', normal, compile_fail, [''])
-test('T26107', js_broken(22364), compile, ['-O'])
+test('T26107', js_broken(26578), compile, ['-O'])
 test('T26528', normal, compile, [''])
 test('T27639', normal, compile, [''])
 
@@ -120,14 +120,14 @@ test('NoEtaRequired', normal, compile, [''])
 ## The following tests require rewriting in RuntimeReps,                     ##
 ## i.e. PHASE 2 of the FixedRuntimeRep plan.                                 ##
                                                                              ##
-test('T13105', js_broken(22364), compile, [''])                              ##
+test('T13105', js_broken(26578), compile, [''])                              ##
 test('T17021', normal, compile, [''])                                        ##
 test('T17536b', normal, compile, [''])                                       ##
 test('T20363', normal, compile, [''])                                        ##
 test('T20363b', normal, compile, [''])                                       ##
 test('T20363c', normal, compile, [''])                                       ##
-test('T21650_a', js_broken(26578), compile, ['-Wno-deprecated-flags'])       ##
-test('T21650_b', js_broken(26578), compile, ['-Wno-deprecated-flags'])       ##
+test('T21650_a', normal, compile, ['-Wno-deprecated-flags'])                 ##
+test('T21650_b', normal, compile, ['-Wno-deprecated-flags'])                 ##
 test('T26072', js_broken(26578), compile, [''])                              ##
 test('T26072b', js_broken(26578), compile, [''])                             ##
 test('T28287d', js_broken(26578), compile, ['-O'])                         ##

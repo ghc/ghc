@@ -1,6 +1,6 @@
 test('Dep1', only_ways(['normal']), compile, [''])
 test('Dep2', only_ways(['normal']), compile, [''])
-test('Dep3', [only_ways(['normal']), js_broken(22364)], compile, [''])
+test('Dep3', [only_ways(['normal'])], compile, [''])
 test('KindEqualities', only_ways(['normal']), compile, [''])
 test('KindEqualities2', [req_th,only_ways(['normal'])], compile, [''])
 test('Rae31', [req_th,only_ways(['normal'])], compile, [''])

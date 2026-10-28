@@ -245,10 +245,7 @@ stackSlotType i
   where otype = unaryTypeJSRep (idType i)
 
 idPrimReps :: Id -> [PrimRep]
-idPrimReps = typePrimReps . idType
-
-typePrimReps :: Type -> [PrimRep]
-typePrimReps = typePrimRep . unwrapType
+idPrimReps = typePrimRep . idType
 
 primRepSize :: PrimRep -> SlotCount
 primRepSize p = jsRepSlots (primRepToJSRep p)

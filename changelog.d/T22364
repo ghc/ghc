@@ -1,0 +1,6 @@
+section: js-backend
+issues: #22364
+mrs: !16881
+synopsis:
+  Fix panics in the JavaScript backend when compiling code whose runtime
+  representations involve type family reductions.

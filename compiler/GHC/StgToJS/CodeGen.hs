@@ -310,7 +310,7 @@ genSetConInfo :: HasDebugCallStack => Id -> DataCon -> LiveVars -> G ()
 genSetConInfo i d l {- srt -} = do
   ei <- identForDataConEntryId i
   sr <- genStaticRefs l
-  let fields = concatMap (typeJSRep . unwrapType . scaledThing)
+  let fields = concatMap (typeJSRep . scaledThing)
                          (dataConRepArgTys d)
   emitClosureInfo $ ClosureInfo
     { ciVar = ei
