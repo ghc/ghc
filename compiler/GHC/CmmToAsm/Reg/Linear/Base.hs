@@ -91,7 +91,8 @@ instance Outputable RealRegUsage where
   ppr (RealRegUsage r fmt) = ppr r <> dcolon <+> ppr fmt
 
 -- | A set of real registers, bit n for register n: every target numbers those
--- it allocates below 64. A target with more needs a wider type here.
+-- it allocates below 64. A target with more needs a wider type here and as
+-- the key of GHC.CmmToAsm.Reg.Linear's regClobbers.
 type RealRegs = Word64
 
 mkRealRegs :: [RealReg] -> RealRegs
@@ -184,8 +185,26 @@ data RA_State
 data RA_Context
         = RA_Context
         {
+        -- | the recorded assignments of the jump targets of the block being
+        --   allocated, as they are when the block starts
+          rc_jumpLocs   :: [Assignment]
+
+        -- | the registers those assignments hold vregs in
+        , rc_jumpRegs   :: RealRegs
+
+        -- | 'GHC.CmmToAsm.Reg.Linear.moveDests' of the block being allocated
+        , rc_here       :: UniqFM VirtualReg Reg
+
+        -- | 'GHC.CmmToAsm.Reg.Linear.moveDests' of every block of the procedure
+        --   being allocated: up to four destinations of a vreg
+        , rc_later      :: UniqFM VirtualReg [Reg]
+
         -- | what liveness found of the procedure being allocated
-          rc_info       :: !LiveInfo
+        , rc_info       :: !LiveInfo
+
+        -- | 'GHC.CmmToAsm.Reg.Linear.regClobbers' of the procedure being
+        --   allocated
+        , rc_clobbers   :: [(RealRegs, Regs)]
 
         -- | every allocatable register, from which each block's free
         --   registers on entry are derived

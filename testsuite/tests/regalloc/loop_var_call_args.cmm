@@ -1,0 +1,22 @@
+#include "Cmm.h"
+
+// The loop of a strict left fold whose step is a call. The call's result z2 is
+// moved into the loop variable z in another block. At the call z moves to the
+// first argument's register and x to the second's, which z has at the loop's
+// head: that write of it while z lives is no reason to put z2 elsewhere, as z2
+// has to be there at the jump back.
+
+step (W_ z, W_ x) { return (z + x); }
+
+loop_var_call_args (W_ xs, W_ z)
+{
+    W_ x;
+again:
+    if (xs == 0) { return (z); }
+    x = W_[xs];
+    (W_ z2) = call step(z, x);
+    if (z2 == 7) { W_[xs] = z2; }
+    xs = W_[xs + 8];
+    z = z2;
+    goto again;
+}

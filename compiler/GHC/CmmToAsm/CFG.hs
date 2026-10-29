@@ -268,6 +268,24 @@ or Data.Set, whose types declare Bin first. It costs only speed, under
 which one recurses, carried down to the CFG, which takes many changes.
 -}
 
+{- Note [Frequencies before register allocation]
+   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Static prediction (staticPredCfg) estimates block frequencies only under
+-fcmm-static-pred, before register allocation. Layout places the blocks by the
+estimate.
+The rest of the code that depends on how often a block runs, at -O0 all of it,
+uses stand-ins. Once the estimate is computed in a Cmm pass, as Note [Static
+Branch Prediction] proposes, these could use it instead:
+
+ * Where several blocks give a vreg different destinations, rc_later in
+   GHC.CmmToAsm.Reg.Linear.Base has them in the order of the SCCs.
+
+ * regClobbers in GHC.CmmToAsm.Reg.Linear counts every write, those in the
+   blocks that follow a failed heap or stack check too; counting a write only
+   where its block's estimate is at least half that of the block allocating
+   the vreg cost more instructions than it saved.
+-}
+
 -- | Loop exit heuristic.
 -- The chance to stay in a loop rather than leave it; LLVM has 31/32. It is this
 -- high so that each of several jumps back, which share the loop's repeats, still

@@ -1,0 +1,30 @@
+#include "Cmm.h"
+
+// The loop's next index, computed in t, moves into i for the jump back
+loop (W_ p) {
+  W_ i, n, t;
+  n = W_[p];
+  i = W_[p + 8];
+  W_[p + 16] = n + i;
+ top:
+  t = W_[p + i];
+  W_[p + 24] = t;
+  i = t;
+  if (W_[p + 32] > 0) goto top;
+  return (i);
+}
+
+// The same by way of u, as code compiled at -O0 has it
+loop2 (W_ p) {
+  W_ i, n, t, u;
+  n = W_[p];
+  i = W_[p + 8];
+  W_[p + 16] = n + i;
+ top:
+  t = W_[p + i];
+  u = t;
+  W_[p + 24] = u;
+  i = u;
+  if (W_[p + 32] > 0) goto top;
+  return (i);
+}

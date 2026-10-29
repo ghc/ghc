@@ -1,0 +1,41 @@
+#include "Cmm.h"
+
+// Loops whose variables' next values are computed in the registers that they
+// have at the loop's head, but for one that a C call writes there (firstFree
+// and Note [Which register to take] in GHC.CmmToAsm.Reg.Linear). The test looks
+// at the allocator's counts for the module.
+
+// y, the loop variable's next value, lives across the C call and is moved into
+// x behind it, in another block. x is in %rsi, an argument's register, which
+// the call writes: y computed there would be moved out of it before the call
+// and back into it at the loop's end.
+across_call (W_ a, W_ b, W_ x)
+{
+    W_ y, r;
+again:
+    if (W_[x] == 7) goto found;
+    y = x + 8;
+    (r) = ccall foo(y);
+    if (r == 0) goto out;
+    x = y;
+    goto again;
+out:
+    return (r);
+found:
+    return (x);
+}
+
+// The exit passes the loop's variables on, each as another argument than it
+// came in as: the registers they have at the loop's head are written at the
+// exit while other variables live.
+exit_args (P_ a, W_ n, W_ s, W_ t)
+{
+    W_ m;
+again:
+    if (n == 0) { jump g(n, s, t); }
+    m = W_[a + WDS(n)];
+    s = s + m;
+    t = t ^ m;
+    n = m;
+    goto again;
+}

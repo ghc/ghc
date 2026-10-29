@@ -1,0 +1,25 @@
+#include "Cmm.h"
+
+// A loop variable, x, whose next value w is computed in two blocks, before
+// the test that ends the loop: it is moved into x where the loop goes on, and
+// into an argument's register where it ends, in a block that comes last.
+
+loop_var_next (P_ a)
+{
+    W_ i; W_ x; W_ y; W_ w;
+    i = 0;
+    x = W_[a];
+again:
+    y = W_[x + WDS(1)];
+    if (y & 1 != 0) { goto odd; }
+    W_[a + WDS(i)] = y;
+    w = W_[x + WDS(2)];
+    goto next;
+odd:
+    w = W_[x + WDS(3)];
+next:
+    if (i == 100) { jump g(a, w); }
+    i = i + 1;
+    x = w;
+    goto again;
+}

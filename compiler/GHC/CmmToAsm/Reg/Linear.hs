@@ -12,7 +12,8 @@ The registers of a procedure are allocated block by block, in the order
 of the SCCs. The walk over a block keeps the free registers and
 the register, the stack slot or both of each vreg ('RA_State'). 'raInsn' drops
 a move of a value that nothing reads and most of those whose source dies,
-and 'genRaInsn' has the steps for the other instructions.
+and 'genRaInsn' has the steps for the other instructions; Note [Which register
+to take] has the choice of a register.
 The first jump into a block fixes where the block finds its vregs; a later one
 that has them elsewhere goes through a new block of moves
 (GHC.CmmToAsm.Reg.Linear.JoinToTargets).
@@ -52,9 +53,10 @@ import GHC.Types.Unique.Set
 import GHC.Utils.Monad.StrictState (modify)
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
+import qualified GHC.Data.Word64Map.Strict as M
 import GHC.Platform
 import Data.Maybe
-import Data.List (sortOn)
+import Data.List (sortOn, union)
 import Control.Monad
 
 -- -----------------------------------------------------------------------------
@@ -113,8 +115,17 @@ linearRegAlloc config regs info sccs
     let !(!blocks, RA_State { ra_stack = stack, ra_stats = stats, ra_us = us' })
             = runR ctx us $
               linearRA_SCCs (li_entries info) (li_regs info) [] sccs
+        blocks_moves = [ (b, moveDests instrs)
+                       | b@(BasicBlock _ instrs) <- flattenSCCs sccs ]
         ctx = RA_Context
-                { rc_info      = info
+                { rc_jumpLocs  = []
+                , rc_jumpRegs  = 0
+                , rc_here      = emptyUFM
+                , rc_later     = plusUFMListWith
+                                   (\as bs -> take 4 (as `union` bs))
+                                   (map (mapUFM (: []) . snd) blocks_moves)
+                , rc_info      = info
+                , rc_clobbers  = regClobbers blocks_moves
                 , rc_initFree  = mkRealRegs regs
                 , rc_config    = config }
      in DUniqResult (blocks, stats, getStackUse stack) us'
@@ -191,6 +202,55 @@ process entry_ids _ =
 
             else do go blocks (b : next_round) accum madeProgress
 
+-- | The sets of real registers that some instruction writes, each with the
+-- virtual registers live past such an instruction: one given a register of the
+-- set would have to move out of it there. A vreg that its block moves into
+-- a real register where it dies goes for that register ('firstFree'), so that
+-- the instruction giving it a value counts as a write of the register: without
+-- this containers' buildG ran 1.2% more instructions.
+--
+-- TODO: every write counts, however seldom its block runs: see
+-- Note [Frequencies before register allocation] in GHC.CmmToAsm.CFG.
+regClobbers :: Instruction instr
+            => [(LiveBasicBlock instr, UniqFM VirtualReg Reg)]
+            -> [(RealRegs, Regs)]
+regClobbers blocks_moves
+  = M.toList $ M.map fst $ M.fromListWith unite
+      [ (hit, (others, others))
+      | (BasicBlock _ instrs, moves) <- blocks_moves
+      , let taken (RegVirtual vr) = lookupUFM moves vr
+            taken r               = Just r
+      , LiveInstr i (RU _ written) after <- instrs
+      , let hit = mkRealRegs [ rr | RegWithFormat w _ <- written
+                                  , Just (RegReal rr) <- [taken w] ]
+            -- The real registers written stay, some thirty at a C call:
+            -- firstFree looks up vregs alone. A move of a vreg into a register
+            -- is no such write for the vreg.
+            others = foldl' delOneFromUniqSet after $
+              [ w | RegWithFormat w@(RegVirtual _) _ <- written ]
+              ++ [ v | Just (v, _) <- [takeRegRegMoveInstr i] ]
+      , hit /= 0, uniqSetAny isVirtualReg others ]
+  where
+    -- the union and the last set that went into it: with that one, a few
+    -- instructions back, a set shares all but what changed since, where
+    -- minusUniqSet stops
+    unite (new, _) (old, prev)
+      = let !both = old `unionUniqSets` (new `minusUniqSet` prev) in (both, new)
+
+-- | Where a block first moves each vreg where it dies, followed through
+-- the next such moves of others: a real register or a vreg.
+moveDests :: Instruction instr
+          => [LiveInstr instr] -> UniqFM VirtualReg Reg
+moveDests = foldr add emptyUFM
+  where
+    add (LiveInstr instr _ after) dests
+      | Just (RegVirtual v, d) <- takeRegRegMoveInstr instr
+      , not $ RegVirtual v `elementOfUniqSet` after
+      = addToUFM dests v $! case d of
+          RegVirtual w | Just end <- lookupUFM dests w -> end
+          _                                            -> d
+      | otherwise = dests
+
 -- | Do register allocation on this basic block
 --
 processBlock
@@ -200,12 +260,15 @@ processBlock
 
 processBlock (BasicBlock id instrs)
  = do   bassig <- getBlockAssigR
-        RA_Context { rc_info = info, rc_initFree = init_free } <- getContextR
+        ctx@RA_Context { rc_info = info, rc_initFree = init_free } <- getContextR
         let -- what the first jump here recorded, and nothing where no jump here
             -- has been allocated
             !assig = fromMaybe emptyAssignment
                                (lookupBlockAssignment id bassig)
             live = mapFindWithDefault emptyUniqSet id (li_regs info)
+            dests = mapFindWithDefault [] id (li_targets info)
+            -- the recorded assignments of the jump targets, in the jumps' order
+            locs = mapMaybe (`lookupBlockAssignment` bassig) dests
         modify $ \s -> s
           { ra_assig    = assig
             -- The free registers are those that hold nothing live into the
@@ -214,7 +277,11 @@ processBlock (BasicBlock id instrs)
             -- another way out of the jumping block needs, such as R1 where that
             -- is allocatable (#27981).
           , ra_freeregs = init_free .&. complement
-                            (realRegsOf live .|. heldRegs (inReg assig)) }
+                            (realRegsOf live .|. heldRegs (inReg assig))
+          , ra_context  = ctx
+              { rc_jumpLocs = locs
+              , rc_jumpRegs = foldl' (.|.) 0 (map (heldRegs . inReg) locs)
+              , rc_here     = moveDests instrs } }
 
         let go !code !fixups []  -- code: the instructions so far, last first
               = return $ BasicBlock id (reverse code) : fixups
@@ -255,6 +322,18 @@ raInsn new_instrs id live@LiveInstr { liveInstr = instr } rest
     -- (we can't eliminate it if the source register is on the stack alone,
     --  because we do not want to use one spill slot for different virtual
     --  registers)
+    -- Nor do we eliminate it where the recorded assignments of the block's jump
+    -- targets (rc_jumpLocs) have dst in a free register and another vreg in
+    -- src's: the move puts dst there, which a jump to a block that has both so
+    -- would otherwise have to swap with that vreg. Where none has a vreg in
+    -- src's register, the jump moves dst on its own edge, where the move here
+    -- would run on every path out of the block.
+    RA_Context { rc_jumpLocs = locs, rc_jumpRegs = jumpRegs } <- getContextR
+    freeregs <- getFreeRegsR
+    let wantedElsewhere rr dst
+          = any (`elemRealRegs` freeregs) rs && rr `notElem` rs
+            && rr `elemRealRegs` jumpRegs
+          where rs = jumpLocRegs (getUnique dst) locs
     case takeRegRegMoveInstr instr of
         -- nothing reads the value moved
         Just (_, dst)   | isVirtualReg dst,
@@ -269,8 +348,8 @@ raInsn new_instrs id live@LiveInstr { liveInstr = instr } rest
                           Just rr <- case src of
                             -- an allocatable one, as it dies here
                             RegReal r -> Just r
-                            _         -> realReg <$> lookupUFM regs src
-                          -> do
+                            _         -> realReg <$> lookupUFM regs src,
+                          not (wantedElsewhere rr dst) -> do
            let !held = RealRegUsage rr (heldAt vr fmt)
            -- (a real src is in neither map)
            setAssigR $ Assignment (addToUFM (delFromUFM regs src) dst held)
@@ -545,15 +624,92 @@ heldAt VirtualRegD{}    VecFormat{}             = FF64
 heldAt VirtualRegV128{} fmt | isFloatFormat fmt = VecFormat 2 FmtDouble
 heldAt _                fmt                     = fmt
 
+{- Note [Which register to take]
+   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The free registers of a vreg's class are narrowed by these sets in turn, a set
+with none of those left being passed over ('firstFree'). Of what is left it
+takes the lowest.
+
+ 1. The register it has at a jump target of the block, where that is recorded
+    (rc_jumpLocs).
+
+ 2. That which it has in the first assignment that, recorded for a block it is
+    live into, holds it in a register (Note [The first jump into a block fixes
+    its entry assignment] in GHC.CmmToAsm.Reg.Linear.JoinToTargets), such as
+    a loop's head.
+
+ 3. That into which the block moves it where it dies, so that the value is
+    computed where it goes: a real register, such as R1 before an evaluation,
+    or that of another vreg by 1 or 2, such as a loop variable's at the loop's
+    end.
+
+ 4. Those that no instruction writes while it lives, as a C call writes
+    an argument's, or gives a value to another vreg that goes there
+    ('regClobbers'): it would have to move out of the way. A vreg that lives
+    over a C call that writes every register of its class has none, and has to
+    move whichever it takes. What is written before the move in 3 is not heeded
+    there, nor in 3 and 5 what is written while the other vreg lives: neither
+    gained anything in nofib.
+
+ 5. That into which any block moves it where it dies, as in 3, or moves that
+    other vreg in turn, through up to four blocks: followed through one,
+    containers' IntMap.fromAscList ran 1.6% more instructions, and the sum of a
+    Data.Tree in post-order 4.8%. The blocks come in the order of the SCCs,
+    which has a loop inside no other before what follows it, up to four
+    destinations of a vreg: by the last block's alone Set.fromAscList ran 2.0%
+    more, its loop computing a value where the loop's exit passes it on.
+
+ 6. Those that no jump target has another vreg in. Heeded in 2 to 5 too, this
+    made nofib's fannkuch-redux run 0.8% more instructions.
+
+ 7. Those but register 1. On x86-64 it is R1's: an evaluation and a return
+    write it, and a loop variable given it at the loop's entry moves at every
+    iteration (#27981). AArch64 alone allocates it too, where nothing speaks
+    for it or against it.
+
+2, 4 and 5 are by vreg over the procedure, not by place: a Cmm local reloaded
+after a call is one vreg with several lives, and the register recorded in its
+first life is what 2 gives the later ones, so that life must keep out of what
+is written in theirs. Masks of the writes ahead of each place, in place of
+'regClobbers', were tried on an earlier form of this choice and made nofib's
+k-nucleotide run 1.1% more instructions. A walk ahead from each place, by what
+the instructions do with the vreg and with no first-used register, made it run
+1.1% less, but the compiler 10% more compiling T3294 at -O0 and 5% at -O.
+-}
+
 -- | Of the given free registers of a class, the one to take for the vreg with
--- the given unique: the one that the first assignment recorded with it has,
--- else the lowest.
+-- the given unique: Note [Which register to take].
 firstFree :: Unique -> RealRegs -> RegM RealReg
 firstFree u free = do
   bassig <- getBlockAssigR
-  return $! case realReg <$> lookupUFM_Directly (firstUsed bassig) u of
-    Just r | r `elemRealRegs` free -> r
-    _ -> assert (free /= 0) $ RealRegSingle (countTrailingZeros free)
+  RA_Context { rc_jumpLocs = locs, rc_jumpRegs = jumpRegs, rc_here = here
+             , rc_later = later, rc_clobbers = clobbers }
+    <- getContextR
+  let single rs = rs .&. (rs - 1) == 0
+      -- what a set leaves of rs, unless that is nothing. Once a single one is
+      -- left the set is not evaluated: written is a fold over all writes
+      narrow rs s | single rs || rs .&. s == 0 = rs
+                  | otherwise                  = rs .&. s
+      only rs r = narrow rs (mkRealRegs [r])
+      -- by the registers recorded for a vreg (1, 2)
+      recorded rs v = foldl' only rs $ jumpLocRegs v locs
+        ++ maybeToList (realReg <$> lookupUFM_Directly (firstUsed bassig) v)
+      goal rs (RegReal r)    = only rs r
+      goal rs (RegVirtual v) = recorded rs (getUnique v)
+      -- what is written while u lives
+      written = foldl' (.|.) 0 [ hit | (hit, vregs) <- clobbers
+                                     , u `elemUniqSet_Directly` vregs ]
+      -- by where blocks move v, and move that on, through n blocks
+      onward :: Int -> RealRegs -> Unique -> RealRegs
+      onward n rs v
+        | n == 0 || single rs = rs
+        | otherwise = foldl' next rs (lookupWithDefaultUFM_Directly later [] v)
+          -- (a real register is no key of rc_later)
+        where next rs' d = onward (n - 1) (goal rs' d) (getUnique d)
+      own = foldl' goal (recorded free u) (lookupUFM_Directly here u)
+      others = onward 4 (narrow own (complement written)) u
+  return $! assert (free /= 0) $ RealRegSingle $ countTrailingZeros $
+    foldl' narrow others [complement jumpRegs, complement (bit 1)]
 
 -- | The registers of the class of the given one, and numbers that no register
 -- has.
@@ -562,6 +718,19 @@ classRegs platform reg | isFloatReg first reg = complement ints
                        | otherwise            = ints
   where first = firstFloatReg platform
         ints  = bit first - 1
+
+-- | 'jumpLocRegs' u locs: the registers the assignments locs give the virtual
+-- register with unique u, in order: in rc_jumpLocs, those of the recorded jump
+-- targets.
+jumpLocRegs :: Unique -> [Assignment] -> [RealReg]
+-- INLINE: out of line it made the compiler allocate 0.030% more compiling
+-- nofib's puzzle at -O0 and 0.008% and 0.009% more at -O and -O2, and run
+-- 0.013% more instructions compiling T3294 at -O0 and 0.008% more at -O2, on
+-- GHC 10.1.20261108.
+{-# INLINE jumpLocRegs #-}
+jumpLocRegs u locs
+  = [ r | assig <- locs
+        , Just (RealRegUsage r _) <- [lookupUFM_Directly (inReg assig) u] ]
 
 -- | A register for a vreg that is in none: a free one, not marked allocated
 -- yet, or that of another vreg, which goes to its slot, stored there by
