@@ -381,8 +381,7 @@ showFFIType t = ftext (occNameFS (getOccName (typeTyCon t)))
 
 typeTyCon :: Type -> TyCon
 typeTyCon ty
-  -- UnaryRep rep_ty <- repType ty
-  | Just (tc, _) <- tcSplitTyConApp_maybe (unwrapType ty) -- rep_ty
+  | Just tc <- underlyingTyCon_maybe ty
   = tc
   | otherwise
   = pprPanic "typeTyCon" (ppr ty)

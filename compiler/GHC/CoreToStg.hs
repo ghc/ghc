@@ -508,7 +508,7 @@ mkStgAltType bndr alts
   | otherwise
   = case prim_reps of
       [rep] | isGcPtrRep rep ->
-        case tyConAppTyCon_maybe (unwrapType bndr_ty) of
+        case underlyingTyCon_maybe bndr_ty of
           Just tc
             | isAbstractTyCon tc -> look_for_better_tycon
             | isAlgTyCon tc      -> AlgAlt tc
@@ -522,9 +522,6 @@ mkStgAltType bndr alts
 
    _is_poly_alt_tycon tc
         =  isPrimTyCon tc   -- "Any" is lifted but primitive
-        || isFamilyTyCon tc -- Type family; e.g. Any, or arising from strict
-                            -- function application where argument has a
-                            -- type-family type
 
    -- Sometimes, the TyCon is a AbstractTyCon which may not have any
    -- constructors inside it.  Then we may get a better TyCon by

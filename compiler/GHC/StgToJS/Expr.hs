@@ -344,7 +344,6 @@ genBody ctx startReg args e typ = do
 --    - idArity
 --    - typeArity . idType
 --    - idFunRepArity
---    - typeArity . unwrapType . idType
 -- Moreover the number of args may be different than all of these arities
 --
 -- 2. sometimes the type is Any, perhaps after some unwrapping. For example

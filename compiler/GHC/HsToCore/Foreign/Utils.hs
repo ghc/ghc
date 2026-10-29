@@ -32,24 +32,24 @@ import GHC.Utils.Panic
 type Binding = (Id, CoreExpr) -- No rec/nonrec structure;
                               -- the occurrence analyser will sort it all out
 
--- This function returns the primitive type associated with the boxed
--- type argument to a foreign export (eg. Int ==> Int#).
+-- | Compute the primitive type associated with the boxed type argument to a
+-- foreign export (eg. Int ==> Int#).
 getPrimTyOf :: Type -> UnaryType
-getPrimTyOf ty
-  | isBoolTy rep_ty = intPrimTy
-  -- Except for Bool, the types we are interested in have a single constructor
-  -- with a single primitive-typed argument (see TcType.legalFEArgTyCon).
-  | otherwise =
-  case splitDataProductType_maybe rep_ty of
-     Just (_, _, data_con, [Scaled _ prim_ty]) ->
-        assert (dataConSourceArity data_con == 1) $
-        assertPpr (isUnliftedType prim_ty) (ppr prim_ty)
-          -- NB: it's OK to call isUnliftedType here, as we don't allow
-          -- representation-polymorphic types in foreign import/export declarations
-        prim_ty
-     _other -> pprPanic "getPrimTyOf" (ppr ty)
-  where
-        rep_ty = unwrapType ty
+getPrimTyOf ty =
+  case underlyingTyConApp_maybe ty of
+    Just (tc, tys)
+      | tc == boolTyCon
+      -> intPrimTy
+      | Just data_con <- tyConSingleDataCon_maybe tc
+      , [Scaled _ prim_ty] <- dataConInstArgTys data_con tys
+      -- Except for Bool, the types we are interested in have a single constructor
+      -- with a single primitive-typed argument (see TcType.legalFEArgTyCon).
+      -> assert (dataConSourceArity data_con == 1) $
+         assertPpr (isUnliftedType prim_ty) (ppr prim_ty)
+           -- NB: it's OK to call isUnliftedType here, as we don't allow
+           -- representation-polymorphic types in foreign import/export declarations
+         prim_ty
+    _ -> pprPanic "getPrimTyOf" (ppr ty)
 
 -- represent a primitive type as a Char, for building a string that
 -- described the foreign function type.  The types are size-dependent,

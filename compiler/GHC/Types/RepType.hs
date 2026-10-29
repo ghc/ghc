@@ -4,6 +4,7 @@ module GHC.Types.RepType
   (
     -- * Code generator views onto Types
     UnaryType, NvUnaryType, isNvUnaryRep,
+    underlyingTyConApp_maybe, underlyingTyCon_maybe,
     unwrapType,
 
     -- * Predicates on types
@@ -79,20 +80,44 @@ isNvUnaryRep [_] = True
 isNvUnaryRep _ = False
 
 -- | Look through casts, foralls, type synonyms, newtypes and unary classes
--- at the top-level of a type.
---
--- Does /not/ reduce type family applications nor peel off data family instance
--- newtypes.
---
--- Use this function to try to discover the 'TyCon' used to represent values
--- of a type at runtime:
+-- at the top-level of a type, to try to discover the underlying 'TyCon' used
+-- to represent values of that type at runtime:
 --
 --   * the function arrow: the values are functions;
 --   * a data type: the values are built from its data constructors;
 --   * a primitive type constructor (e.g. @Int#@, @ByteArray#@).
 --
+-- Returns 'Nothing' for type family and data family applications, which
+-- this function does not look through.
+--
 -- __Warning__: do __not__ use this function to compute the runtime
 -- representation of a type (#26695). That's what 'typePrimRep' is for.
+underlyingTyConApp_maybe :: Type -> Maybe (TyCon, [Type])
+underlyingTyConApp_maybe ty
+  | Just (tc, tys) <- splitTyConApp_maybe rep_ty
+  , not $ isFamilyTyCon tc
+  = Just (tc, tys)
+  | otherwise
+  = Nothing
+  where
+    rep_ty = unwrapType ty
+
+-- | Find the underlying 'TyCon' used to represent values of a type at runtime.
+--
+-- See 'underlyingTyConApp_maybe'.
+underlyingTyCon_maybe :: Type -> Maybe TyCon
+underlyingTyCon_maybe = fmap fst . underlyingTyConApp_maybe
+
+-- | Look through casts, foralls, type synonyms, newtypes and unary classes
+-- at the top-level of a type.
+--
+-- Does /not/ reduce type family applications nor peel off data family instance
+-- newtypes.
+--
+-- TODO: this is only exported for use in RTTI (GHC.Runtime.Heap.Inspect), and
+-- should be inlined into 'underlyingTyConApp_maybe' once RTTI no longer needs
+-- it (#28144). Do not add new uses: use 'underlyingTyConApp_maybe' or
+-- 'typePrimRep' instead (#26695).
 unwrapType :: Type -> Type
 unwrapType ty
   = maybe ty snd $ topNormaliseTypeX normaliser (\ _ _ -> ()) ty
@@ -113,7 +138,8 @@ countFunRepArgs :: Arity -> Type -> RepArity
 countFunRepArgs 0 _
   = 0
 countFunRepArgs n ty
-  | FunTy _ _ arg res <- unwrapType ty
+  | Just (tc, tys) <- underlyingTyConApp_maybe ty
+  , Just (FunTy { ft_arg = arg, ft_res = res }) <- tyConAppFunTy_maybe tc tys
   = (length (typePrimRep arg) `max` 1)
     + countFunRepArgs (n - 1) res
     -- If typePrimRep returns [] that means a void arg,
@@ -128,7 +154,8 @@ countConRepArgs dc = go (dataConRepArity dc) (dataConRepType dc)
     go 0 _
       = 0
     go n ty
-      | FunTy _ _ arg res <- unwrapType ty
+      | Just (tc, tys) <- underlyingTyConApp_maybe ty
+      , Just (FunTy { ft_arg = arg, ft_res = res }) <- tyConAppFunTy_maybe tc tys
       = length (typePrimRep arg) + go (n - 1) res
       | otherwise
       = pprPanic "countConRepArgs: arity greater than type can handle" (ppr (n, ty, typePrimRep ty))
@@ -727,7 +754,7 @@ mightBeFunTy ty
   -- definitely not a function type.
   | definitelyUnliftedType ty
   = False
-  | Just tc <- tyConAppTyCon_maybe (unwrapType ty)
+  | Just tc <- underlyingTyCon_maybe ty
   -- A proper datatype (such as 'Int' or 'Maybe Bool') is definitely not
   -- a function type. (This does not include newtypes nor type families.)
   = not $ isBoxedDataTyCon tc

@@ -583,7 +583,7 @@ showFFIType t = ftext (occNameFS (getOccName (typeTyCon t)))
 
 typeTyCon :: Type -> TyCon
 typeTyCon ty
-  | Just (tc, _) <- tcSplitTyConApp_maybe (unwrapType ty)
+  | Just tc <- underlyingTyCon_maybe ty
   = tc
   | otherwise
   = pprPanic "GHC.HsToCore.Foreign.C.typeTyCon" (ppr ty)

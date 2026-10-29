@@ -2238,8 +2238,7 @@ maybe_is_tagToEnum_call (StgOpApp (StgPrimOp TagToEnumOp) args t)
      $ text "Expected exactly one arg, but actual args are:" <+> ppr args
   where
     extract_constr_Names ty
-           | rep_ty <- unwrapType ty
-           , Just tyc <- tyConAppTyCon_maybe rep_ty
+           | Just tyc <- underlyingTyCon_maybe ty
            , isBoxedDataTyCon tyc
            = map (getName . dataConWorkId) (tyConDataCons tyc)
            -- NOTE: use the worker name, not the source name of

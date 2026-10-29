@@ -775,17 +775,16 @@ collectStgFArgTypes = go []
 -- than an unlifted boxed type, there is no offset.
 -- See Note [Unlifted boxed arguments to foreign calls]
 typeToStgFArgType :: Type -> StgFArgType
-typeToStgFArgType typ
-  | tycon == arrayPrimTyCon = StgArrayType
-  | tycon == mutableArrayPrimTyCon = StgArrayType
-  | tycon == smallArrayPrimTyCon = StgSmallArrayType
-  | tycon == smallMutableArrayPrimTyCon = StgSmallArrayType
-  | tycon == byteArrayPrimTyCon = StgByteArrayType
-  | tycon == mutableByteArrayPrimTyCon = StgByteArrayType
-  | otherwise = StgPlainType
-  where
-  -- Should be a tycon app, since this is a foreign call. We look
-  -- through newtypes so the offset does not change if a user replaces
+typeToStgFArgType ty =
+  -- We look through newtypes so the offset does not change if a user replaces
   -- a type in a foreign function signature with a representationally
   -- equivalent newtype.
-  tycon = tyConAppTyCon (unwrapType typ)
+  case underlyingTyCon_maybe ty of
+    Just tc
+      | tc == arrayPrimTyCon -> StgArrayType
+      | tc == mutableArrayPrimTyCon -> StgArrayType
+      | tc == smallArrayPrimTyCon -> StgSmallArrayType
+      | tc == smallMutableArrayPrimTyCon -> StgSmallArrayType
+      | tc == byteArrayPrimTyCon -> StgByteArrayType
+      | tc == mutableByteArrayPrimTyCon -> StgByteArrayType
+    _ -> StgPlainType
