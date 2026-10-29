@@ -1289,6 +1289,7 @@ mkRegRegSwapInstr config r1 r2
 takeRegRegMoveInstr
         :: Instr
         -> Maybe (Reg,Reg)
+{-# INLINE takeRegRegMoveInstr #-}  -- the linear allocator then builds no Just
 
 takeRegRegMoveInstr = \case
   MOV fmt (OpReg r1) (OpReg r2)
@@ -1301,10 +1302,6 @@ takeRegRegMoveInstr = \case
     -- some instructions only support XMM registers.
     , isFloatReg firstxmm r1 == isFloatReg firstxmm r2
     -> Just (r1, r2)
-  MOVD {}
-    -- MOVD moves between xmm registers and general-purpose registers,
-    -- and we don't want to eliminate those moves (as noted for MOV).
-    -> Nothing
 
   -- SSE2/AVX move instructions always move the full register.
   MOVU _ (OpReg r1) (OpReg r2)
@@ -1316,17 +1313,9 @@ takeRegRegMoveInstr = \case
   VMOVDQU _ (OpReg r1) (OpReg r2)
     -> Just (r1, r2)
 
+  -- MOVD moves between xmm and general-purpose registers, and MOVHLPS
+  -- preserves some part of the destination register.
   -- TODO: perhaps we can eliminate MOVZxL in certain situations?
-  MOVZxL {} -> Nothing
-  MOVSxL {} -> Nothing
-
-  -- MOVL, MOVH and MOVHLPS preserve some part of the destination register,
-  -- so are not simple moves.
-  MOVL {} -> Nothing
-  MOVH {} -> Nothing
-  MOVHLPS {} -> Nothing
-
-  -- Other instructions are not moves.
   _ -> Nothing
 
 -- | Make an unconditional branch instruction.
