@@ -33,6 +33,8 @@ import GHC.Prelude
 
 import GHC.Platform.Reg
 import GHC.CmmToAsm.Instr
+import qualified GHC.CmmToAsm.X86.Instr as X86 (Instr)
+import GHC.CmmToAsm.X86 ()  -- instance Instruction X86.Instr
 import GHC.CmmToAsm.Config
 import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Types
@@ -538,6 +540,10 @@ cmmTopLiveness
         => Platform
         -> NatCmmDecl statics instr
         -> LiveCmmDecl statics instr
+-- For the pragma see regAlloc in GHC.CmmToAsm.Reg.Linear
+{-# SPECIALISE cmmTopLiveness
+      :: Platform -> NatCmmDecl statics X86.Instr
+      -> LiveCmmDecl statics X86.Instr #-}
 cmmTopLiveness _ (CmmData i d)
         = CmmData i d
 

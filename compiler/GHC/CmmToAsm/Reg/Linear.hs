@@ -32,6 +32,7 @@ import GHC.CmmToAsm.Reg.Linear.Base
 import GHC.CmmToAsm.Reg.Linear.StackMap
 import GHC.CmmToAsm.Reg.Linear.Stats
 import GHC.CmmToAsm.Reg.Linear.JoinToTargets
+import qualified GHC.CmmToAsm.X86.Instr as X86 (Instr)
 import GHC.CmmToAsm.Reg.Target
 import GHC.CmmToAsm.Reg.Liveness
 import GHC.CmmToAsm.Instr
@@ -55,6 +56,7 @@ import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import qualified GHC.Data.Word64Map.Strict as M
 import GHC.Platform
+
 import Data.Maybe
 import Data.List (sortOn, transpose, union)
 import qualified Data.Map.Strict as Map
@@ -67,6 +69,13 @@ import GHC.CmmToAsm.CFG (BlockFreqs)
 
 -- Allocate registers
 --
+-- Specialised, as is cmmTopLiveness, for x86: with neither SPECIALISE pragma
+-- the compiler runs 0.74% more instructions compiling T3294 at -O, and 2.1%
+-- more at -O0. NOINLINE [0] keeps the call in GHC.CmmToAsm for the pragma's
+-- rule: the small alias that regAlloc is by Note [Cast worker/wrapper] in
+-- GHC.Core.Opt.Simplify.Iteration would be inlined there before the rule
+-- applies.
+{-# NOINLINE [0] regAlloc #-}
 regAlloc
         :: Instruction instr
         => NcgImpl statics instr jumpDest
@@ -74,6 +83,11 @@ regAlloc
         -> LiveCmmDecl statics instr
         -> UniqDSM ( NatCmmDecl statics instr
                    , Maybe RegAllocStats )
+{-# SPECIALISE regAlloc
+      :: NcgImpl statics X86.Instr jumpDest -> BlockFreqs
+      -> LiveCmmDecl statics X86.Instr
+      -> UniqDSM ( NatCmmDecl statics X86.Instr, Maybe RegAllocStats )
+  #-}
 
 regAlloc _ _ (CmmData sec d)
         = return
