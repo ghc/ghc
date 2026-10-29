@@ -21,7 +21,6 @@ module Main where
 -- doesn't actually have to run on any particular architecture.
 
 import qualified GHC.CmmToAsm.Reg.Graph.Stats as Color
-import qualified GHC.CmmToAsm.Reg.Linear.Base as Linear
 import qualified GHC.CmmToAsm.X86.Instr as X86.Instr
 import qualified GHC.CmmToAsm.X86 as X86
 import GHC.Driver.Config.Cmm.Parser
@@ -76,12 +75,8 @@ main = do
     --get a GHC context and run the tests
     runGhc (Just libdir) $ do
         dflags0 <- flip gopt_set Opt_RegsGraph <$> getDynFlags
-        --the register allocator's intermediate data
-        --structures are usually discarded
-        --(in GHC.CmmToAsm.cmmNativeGen) for performance
-        --reasons.  To prevent this we need to tell
-        --cmmNativeGen we want them printed out even
-        --though we ignore stderr in the test configuration.
+        -- GHC.CmmToAsm.Reg.Graph drops its statistics, which the test reads,
+        -- unless a dump flag asks for them.
         let dflags1 = dopt_set dflags0 Opt_D_dump_asm_stats
         setSessionDynFlags dflags1
 
@@ -118,8 +113,7 @@ assertIO = assertOr $ \msg -> void (throwIO . RegAllocTestException $ msg)
 
 
 -- | compile the passed cmm file and return the register allocator stats
--- ***NOTE*** This function sets Opt_D_dump_asm_stats in the passed
--- DynFlags because it won't work without it.  Handle stderr appropriately.
+-- (the passed DynFlags must have Opt_D_dump_asm_stats set, as main sets it)
 compileCmmForRegAllocStats
   :: Logger
   -> HomeUnit
@@ -128,8 +122,7 @@ compileCmmForRegAllocStats
   -> (NCGConfig ->
         NcgImpl (Alignment, RawCmmStatics) X86.Instr.Instr X86.Instr.JumpDest)
   -> UniqSupply
-  -> IO [( Maybe [Color.RegAllocStats (Alignment, RawCmmStatics) X86.Instr.Instr]
-        , Maybe [Linear.RegAllocStats])]
+  -> IO [[Color.RegAllocStats (Alignment, RawCmmStatics) X86.Instr.Instr]]
 compileCmmForRegAllocStats logger home_unit dflags cmmFile ncgImplF us = do
     let ncgImpl = ncgImplF (initNCGConfig dflags thisMod)
     let cmm_config = initCmmConfig dflags
@@ -159,9 +152,9 @@ compileCmmForRegAllocStats logger home_unit dflags cmmFile ncgImplF us = do
     mapM (\ (count, thisCmm) ->
         cmmNativeGen logger ncgImpl
             dusb2 dwarfFileIds dbgMap thisCmm count >>=
-                (\(_, _, _, _, colorStats, linearStats, _, _) ->
+                (\(_, _, _, _, colorStats, _, _, _) ->
                 -- scrub unneeded output from cmmNativeGen
-                return (colorStats, linearStats)))
+                return colorStats))
                 $ zip [0.. (length collectedCmms)] collectedCmms
 
     where
@@ -201,7 +194,7 @@ runTests logger home_unit dflags us = do
 --
 testGraphNoSpills :: Logger -> HomeUnit -> DynFlags -> FilePath -> UniqSupply -> IO Bool
 testGraphNoSpills logger home_unit dflags' path us = do
-        colorStats <- fst . concatTupledMaybes <$>
+        colorStats <- concat <$>
                         compileCmmForRegAllocStats logger home_unit dflags path X86.ncgX86 us
 
         assertIO "testGraphNoSpills: color stats should not be empty"
@@ -218,13 +211,7 @@ testGraphNoSpills logger home_unit dflags' path us = do
                     ++ ": (spill, reload, reg-reg) = " ++ show srms)
                 (matchesExpected srms)
 
-    where concatTupledMaybes :: [( Maybe [a], Maybe [b])] -> ([a], [b])
-          concatTupledMaybes =
-            -- either concat the underlying list or return the accumulator list
-            let acc n = maybe n (++ n) in
-              foldr (\(as, bs) (xs, ys) -> (acc xs as, acc ys bs)) ([], [])
-
-          dflags = updOptLevel 2 dflags'
+    where dflags = updOptLevel 2 dflags'
 
           -- discard irrelevant stats
           extractSRMs x = case x of

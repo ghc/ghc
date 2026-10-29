@@ -161,15 +161,13 @@ nativeCodeGen logger ts config modLoc h cmms
 -- but also collects debug data for DWARF generation.
 data NativeGenAcc statics instr
   = NGS { ngs_imports     :: ![[CLabel]]
-        , ngs_natives     :: ![[NatCmmDecl statics instr]]
-             -- ^ Native code generated, for statistics. This might
-             -- hold a lot of data, so it is important to clear this
-             -- field as early as possible if it isn't actually
-             -- required.
-        , ngs_colorStats  :: ![[Color.RegAllocStats statics instr]]
-        , ngs_linearStats :: ![[Linear.RegAllocStats]]
-        , ngs_labels      :: ![Label]
+        , ngs_natives     :: ![NatCmmDecl statics instr]
+             -- ^ Native code generated, kept only for -ddump-asm-stats, as it
+             -- might be a lot of data. So are the allocators' statistics.
+        , ngs_colorStats  :: ![Color.RegAllocStats statics instr]
+        , ngs_linearStats :: ![Linear.RegAllocStats]
         , ngs_debug       :: ![DebugBlock]
+        , ngs_labels      :: ![Label]
         , ngs_dwarfFiles  :: !DwarfFiles
         , ngs_unwinds     :: !(LabelMap [UnwindPoint])
              -- ^ see Note [Unwinding information in the NCG]
@@ -240,7 +238,7 @@ finishNativeGen logger config modLoc bufh ngs
       liftIO $ do
 
         -- dump global NCG stats for graph coloring allocator
-        let stats = concat (ngs_colorStats ngs)
+        let stats = ngs_colorStats ngs
             platform = ncgPlatform config
         unless (null stats) $ do
 
@@ -265,9 +263,9 @@ finishNativeGen logger config modLoc bufh ngs
 
 
         -- dump global NCG stats for linear allocator
-        let linearStats = concat (ngs_linearStats ngs)
+        let linearStats = ngs_linearStats ngs
         unless (null linearStats) $
-          dump_stats (Linear.pprStats platform (concat (ngs_natives ngs)) linearStats)
+          dump_stats (Linear.pprStats platform (ngs_natives ngs) linearStats)
 
         -- write out the imports
         let ctx = ncgAsmContext config
@@ -300,12 +298,7 @@ cmmNativeGenStream logger config modLoc ncgImpl h cmm_stream ngs
     loop s ngs =
       case s of
         Stream.Done a ->
-          return (ngs { ngs_imports = reverse $ ngs_imports ngs
-                      , ngs_natives = reverse $ ngs_natives ngs
-                      , ngs_colorStats = reverse $ ngs_colorStats ngs
-                      , ngs_linearStats = reverse $ ngs_linearStats ngs
-                      },
-                  a)
+          return (ngs { ngs_imports = reverse $ ngs_imports ngs }, a)
         Stream.Effect m -> m >>= \cmm_stream' -> loop cmm_stream' ngs
         Stream.Yield cmms cmm_stream' -> do
           ngs'' <-
@@ -365,6 +358,15 @@ cmmNativeGens logger config ncgImpl h dbgMap = go
              cmmNativeGen logger ncgImpl us fileIds dbgMap
                           cmm count
 
+        -- The flag is tested before the code is printed: without it nothing
+        -- here keeps the statistics alive meanwhile
+        let !ngsStats
+              | ncgDumpAsmStats config
+              = ngs{ ngs_natives     = ngs_natives ngs ++ native
+                   , ngs_colorStats  = ngs_colorStats ngs ++ colorStats
+                   , ngs_linearStats = ngs_linearStats ngs ++ linearStats }
+              | otherwise = ngs
+
         -- Generate .file directives for every new file that has been
         -- used. Note that it is important that we generate these in
         -- ascending order, as Clang's 3.6 assembler complains.
@@ -395,14 +397,8 @@ cmmNativeGens logger config ncgImpl h dbgMap = go
               | Just cfg <- mcfg = hasNode cfg
               | otherwise        = const True
 
-            !natives' = if logHasDumpFlag logger Opt_D_dump_asm_stats
-                        then native : ngs_natives ngs else []
-
-            mCon = maybe id (:)
-            ngs' = ngs{ ngs_imports     = imports : ngs_imports ngs
-                      , ngs_natives     = natives'
-                      , ngs_colorStats  = colorStats `mCon` ngs_colorStats ngs
-                      , ngs_linearStats = linearStats `mCon` ngs_linearStats ngs
+            ngs' = ngsStats
+                      { ngs_imports     = imports : ngs_imports ngs
                       , ngs_labels      = ngs_labels ngs ++ labels'
                       , ngs_dwarfFiles  = fileIds'
                       , ngs_unwinds     = ngs_unwinds ngs `mapUnion` unwinds
@@ -437,8 +433,8 @@ cmmNativeGen
                 , DwarfFiles
                 , [NatCmmDecl statics instr]                -- native code
                 , [CLabel]                                  -- things imported by this cmm
-                , Maybe [Color.RegAllocStats statics instr] -- stats for the coloring register allocator
-                , Maybe [Linear.RegAllocStats]              -- stats for the linear register allocators
+                , [Color.RegAllocStats statics instr]       -- stats for the coloring register allocator
+                , [Linear.RegAllocStats]                    -- stats for the linear register allocators
                 , LabelMap [UnwindPoint]                    -- unwinding information for blocks
                 , Maybe CFG                                 -- final CFG
                 )
@@ -500,7 +496,7 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                 (vcat $ map (pprLiveCmmDecl platform) withLiveness)
 
         -- allocate registers
-        (alloced, usAlloc, ppr_raStatsColor, ppr_raStatsLinear, raStats, stack_updt_blks) <-
+        (alloced, usAlloc, colorStats, linearStats, stack_updt_blks) <-
          if ( ncgRegsGraph config || ncgRegsIterative config )
           then do
                 -- the regs usable for allocation
@@ -547,17 +543,8 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                                         $$ ppr (fmap (pprInstr platform) stats))
                                 $ zip [0..] regAllocStats)
 
-                let mPprStats =
-                        if logHasDumpFlag logger Opt_D_dump_asm_stats
-                         then Just regAllocStats else Nothing
-
-                -- force evaluation of the Maybe to avoid space leak
-                mPprStats `seq` return ()
-
                 return  ( alloced', usAlloc'
-                        , mPprStats
-                        , Nothing
-                        , [], stack_updt_blks)
+                        , regAllocStats, [], stack_updt_blks )
 
           else do
                 -- do linear register allocation
@@ -582,21 +569,12 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                         FormatCMM
                         (vcat $ map (pprNatCmmDeclS ncgImpl) alloced)
 
-                let mPprStats =
-                        if logHasDumpFlag logger Opt_D_dump_asm_stats
-                         then Just (catMaybes regAllocStats) else Nothing
-
-                -- force evaluation of the Maybe to avoid space leak
-                mPprStats `seq` return ()
-
                 return  ( alloced, usAlloc
-                        , Nothing
-                        , mPprStats, (catMaybes regAllocStats)
-                        , concat stack_updt_blks )
+                        , [], catMaybes regAllocStats, concat stack_updt_blks )
 
         -- Fixupblocks the register allocator inserted (from, regMoves, to)
         let cfgRegAllocUpdates :: [(BlockId,BlockId,BlockId)]
-            cfgRegAllocUpdates = (concatMap Linear.ra_fixupList raStats)
+            cfgRegAllocUpdates = (concatMap Linear.ra_fixupList linearStats)
 
         let cfgWithFixupBlks =
                 (\cfg -> addNodesBetween weights cfg cfgRegAllocUpdates) <$> livenessCfg
@@ -676,8 +654,8 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                 , fileIds'
                 , branchOpt
                 , lastMinuteImports ++ imports
-                , ppr_raStatsColor
-                , ppr_raStatsLinear
+                , colorStats
+                , linearStats
                 , unwinds
                 , optimizedCFG
                 )
