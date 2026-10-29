@@ -31,7 +31,6 @@ module GHC.CmmToAsm.Format (
     isFloatOrFloatVecFormat,
     floatScalarFormat,
     scalarFormatFormat,
-    VirtualRegWithFormat(..),
     RegWithFormat(..),
 )
 
@@ -40,7 +39,7 @@ where
 import GHC.Prelude
 
 import GHC.Cmm
-import GHC.Platform.Reg ( Reg(..), VirtualReg, Reg, VirtualReg(..) )
+import GHC.Platform.Reg ( Reg, VirtualReg(..) )
 import GHC.Types.Unique ( Unique, Uniquable(..) )
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
@@ -230,7 +229,6 @@ mkVirtualReg u format = case format of
   -- SIMD NCG TODO: add support for 256 and 512-wide vectors.
   VecFormat{}   -> VirtualRegV128 u
 
-
 -- | Get the Width of a Format.
 formatToWidth :: Format -> Width
 formatToWidth format
@@ -258,14 +256,6 @@ formatInBytes = widthInBytes . formatToWidth
 
 --------------------------------------------------------------------------------
 
--- | A typed virtual register: a virtual register, together with the specific
--- format we are using it at.
-data VirtualRegWithFormat
-    = VirtualRegWithFormat
-    { virtualRegWithFormat_reg :: {-# UNPACK #-} !VirtualReg
-    , virtualRegWithFormat_format :: !Format
-    }
-
 -- | A typed register: a register, together with the specific format we
 -- are using it at.
 data RegWithFormat
@@ -280,9 +270,6 @@ instance Show RegWithFormat where
 
 instance Uniquable RegWithFormat where
   getUnique = getUnique . regWithFormat_reg
-
-instance Outputable VirtualRegWithFormat where
-  ppr (VirtualRegWithFormat reg fmt) = ppr reg <+> dcolon <+> ppr fmt
 
 instance Outputable RegWithFormat where
   ppr (RegWithFormat reg fmt) = ppr reg <+> dcolon <+> ppr fmt

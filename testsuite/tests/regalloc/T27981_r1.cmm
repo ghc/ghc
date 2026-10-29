@@ -1,0 +1,22 @@
+// Eleven values live at once in a block, l, that is jumped to while R1 waits
+// for the other jump: with R1's register taken there, though R1 is not live
+// into l, ten registers were left for them on x86-64, which cost spills and
+// reloads (#27981; processBlock in GHC.CmmToAsm.Reg.Linear); and again with
+// R2's given to x, which nothing reads.
+start {
+  bits64 a, b, c, d, e, f, g, h, i, j, k, x;
+  R1 = bits64[Sp + 8];
+  if (bits64[Sp + 16] > 7) goto l;
+  jump other [R1];
+l:
+  x = R2;
+  a = bits64[Sp + 24]; b = bits64[Sp + 32]; c = bits64[Sp + 40];
+  d = bits64[Sp + 48]; e = bits64[Sp + 56]; f = bits64[Sp + 64];
+  g = bits64[Sp + 72]; h = bits64[Sp + 80]; i = bits64[Sp + 88];
+  j = bits64[Sp + 96]; k = bits64[Sp + 104];
+  bits64[Sp + 32] = a; bits64[Sp + 40] = b; bits64[Sp + 48] = c;
+  bits64[Sp + 56] = d; bits64[Sp + 64] = e; bits64[Sp + 72] = f;
+  bits64[Sp + 80] = g; bits64[Sp + 88] = h; bits64[Sp + 96] = i;
+  bits64[Sp + 104] = j; bits64[Sp + 24] = k;
+  jump other [];
+}

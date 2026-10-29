@@ -5,7 +5,6 @@
 -- -----------------------------------------------------------------------------
 
 module GHC.CmmToAsm.PPC.Regs (
-
         -- immediates
         Imm(..),
         strImmLit,
@@ -17,10 +16,8 @@ module GHC.CmmToAsm.PPC.Regs (
 
         -- registers
         spRel,
-        argRegs,
         allArgRegs,
         callClobberedRegs,
-        allMachRegNos,
         toRegNo,
 
         -- machine specific
@@ -30,10 +27,7 @@ module GHC.CmmToAsm.PPC.Regs (
         fReg,
         r0, sp, toc, r3, r4, r11, r12, r30,
         tmpReg,
-        f1,
-
-        allocatableRegs
-
+        f1
 )
 
 where
@@ -46,14 +40,12 @@ import GHC.Platform.Reg
 import GHC.Cmm
 import GHC.Cmm.CLabel           ( CLabel )
 
-import GHC.Platform.Regs
 import GHC.Utils.Panic
 import GHC.Platform
 import GHC.Types.Literal.Floating
 
 import Data.Word        ( Word8, Word16, Word32, Word64 )
 import Data.Int         ( Int8, Int16, Int32, Int64 )
-
 
 
 -- immediates ------------------------------------------------------------------
@@ -129,21 +121,6 @@ spRel :: Platform
 spRel platform n = AddrRegImm sp (ImmInt (n * platformWordSizeInBytes platform))
 
 
--- argRegs is the set of regs which are read for an n-argument call to C.
--- For archs which pass all args on the stack (x86), is empty.
--- Sparc passes up to the first 6 args in regs.
-argRegs :: RegNo -> [Reg]
-argRegs 0 = []
-argRegs 1 = map regSingle [3]
-argRegs 2 = map regSingle [3,4]
-argRegs 3 = map regSingle [3..5]
-argRegs 4 = map regSingle [3..6]
-argRegs 5 = map regSingle [3..7]
-argRegs 6 = map regSingle [3..8]
-argRegs 7 = map regSingle [3..9]
-argRegs 8 = map regSingle [3..10]
-argRegs _ = panic "MachRegs.argRegs(powerpc): don't know about >8 arguments!"
-
 
 allArgRegs :: [Reg]
 allArgRegs = map regSingle [3..10]
@@ -154,9 +131,6 @@ callClobberedRegs :: Platform -> [Reg]
 callClobberedRegs _platform
   = map regSingle (0:[2..12] ++ map fReg [0..13])
 
-
-allMachRegNos   :: [RegNo]
-allMachRegNos   = [0..63]
 
 toRegNo :: Reg -> RegNo
 toRegNo (RegReal (RealRegSingle n)) = n
@@ -224,14 +198,6 @@ r11     = regSingle 11
 r12     = regSingle 12
 r30     = regSingle 30
 f1      = regSingle $ fReg 1
-
--- allocatableRegs is allMachRegNos with the fixed-use regs removed.
--- i.e., these are the regs for which we are prepared to allow the
--- register allocator to attempt to map VRegs to.
-allocatableRegs :: Platform -> [RealReg]
-allocatableRegs platform
-   = let isFree i = freeReg platform i
-     in  map RealRegSingle $ filter isFree allMachRegNos
 
 -- temporary register for compiler use
 tmpReg :: Platform -> Reg

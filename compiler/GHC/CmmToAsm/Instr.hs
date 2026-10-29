@@ -169,6 +169,15 @@ class Instruction instr where
                 -> Reg -- ^ destination register
                 -> instr
 
+        -- | An instruction that swaps two registers of one class, whole, where
+        --      the target has one.
+        mkRegRegSwapInstr
+                :: NCGConfig
+                -> Reg
+                -> Reg
+                -> Maybe instr
+        mkRegRegSwapInstr _ _ _ = Nothing
+
         -- | Take the source and destination from this reg -> reg move instruction
         --      or Nothing if it's not one
         takeRegRegMoveInstr

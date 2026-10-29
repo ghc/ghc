@@ -1,0 +1,11 @@
+#include "Cmm.h"
+// A loop that rotates three variables at each turn: two exchanges of registers,
+// without a stack slot.
+f(W_ n, W_ a, W_ b, W_ c) {
+  W_ t;
+loop:
+  if (n == 0) { return (a - b, c); }
+  n = n - 1;
+  t = a; a = b; b = c; c = t;
+  goto loop;
+}

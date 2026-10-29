@@ -1,7 +1,6 @@
 
 
 module GHC.CmmToAsm.X86.Regs (
-
         -- immediates
         Imm(..),
         strImmLit,
@@ -30,12 +29,9 @@ module GHC.CmmToAsm.X86.Regs (
         xmm8, xmm9, xmm10, xmm11, xmm12, xmm13, xmm14, xmm15,
         xmm,
         firstxmm,
-        intregnos, xmmregnos,
 
         ripRel,
-        allFPArgRegs,
-
-        allocatableRegs
+        allFPArgRegs
 )
 
 where
@@ -43,7 +39,6 @@ where
 import GHC.Prelude
 import GHC.Data.FastString
 
-import GHC.Platform.Regs
 import GHC.Platform.Reg
 
 import GHC.Cmm
@@ -128,12 +123,6 @@ spRel platform n
  | otherwise
     = AddrBaseIndex (EABaseReg rsp) EAIndexNone (ImmInt n)
 
--- The register numbers must fit into 32 bits on x86, so that we can
--- use a Word32 to represent the set of free registers in the register
--- allocator.
-
-
-
 firstxmm :: RegNo
 firstxmm  = 16
 
@@ -145,12 +134,6 @@ lastxmm PW8 = firstxmm + 15 -- xmm0 - xmm15
 lastint :: PlatformWordSize -> RegNo
 lastint PW4 = 7 -- not %r8..%r15
 lastint PW8 = 15
-
-intregnos :: PlatformWordSize -> [RegNo]
-intregnos wordSize = [0 .. lastint wordSize]
-
-xmmregnos :: PlatformWordSize -> [RegNo]
-xmmregnos wordSize = [firstxmm .. lastxmm wordSize]
 
 floatregnos :: Platform -> [RegNo]
 floatregnos platform = [firstxmm .. lastxmm (platformWordSize platform)]
@@ -308,12 +291,3 @@ allFPArgRegs platform
  | platformOS platform == OSMinGW32
     = panic "X86.Regs.allFPArgRegs: not defined for this platform"
  | otherwise = map regSingle [firstxmm .. firstxmm + 7 ]
-
--- allocatableRegs is allMachRegNos with the fixed-use regs removed.
--- i.e., these are the regs for which we are prepared to allow the
--- register allocator to attempt to map VRegs to.
-allocatableRegs :: Platform -> [RealReg]
-allocatableRegs platform
-   = let isFree i = freeReg platform i
-     in  map RealRegSingle $ filter isFree (allMachRegNos platform)
-

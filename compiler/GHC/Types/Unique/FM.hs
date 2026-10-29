@@ -66,7 +66,7 @@ module GHC.Types.Unique.FM (
         disjointUFM,
         equalKeysUFM,
         diffUFM,
-        nonDetStrictFoldUFM, nonDetFoldUFM, nonDetStrictFoldUFM_DirectlyM,
+        nonDetStrictFoldUFM, nonDetFoldUFM,
         nonDetFoldWithKeyUFM,
         nonDetStrictFoldUFM_Directly,
         anyUFM, allUFM, seqEltsUFM,
@@ -515,17 +515,6 @@ nonDetKeysUFM (UFM m) = map mkUniqueGrimily $ M.keys m
 nonDetStrictFoldUFM :: (elt -> a -> a) -> a -> UniqFM key elt -> a
 nonDetStrictFoldUFM k z (UFM m) = M.foldl' (flip k) z m
 {-# INLINE nonDetStrictFoldUFM #-}
-
--- | In essence foldM
--- See Note [Deterministic UniqFM] to learn about nondeterminism.
--- If you use this please provide a justification why it doesn't introduce
--- nondeterminism.
-{-# INLINE nonDetStrictFoldUFM_DirectlyM #-} -- Allow specialization
-nonDetStrictFoldUFM_DirectlyM :: (Monad m) => (Unique -> b -> elt -> m b) -> b -> UniqFM key elt -> m b
-nonDetStrictFoldUFM_DirectlyM f z0 (UFM xs) = M.foldrWithKey c return xs z0
-  -- See Note [List fusion and continuations in 'c']
-  where c u x k z = f (mkUniqueGrimily u) z x >>= k
-        {-# INLINE c #-}
 
 nonDetStrictFoldUFM_Directly:: (Unique -> elt -> a -> a) -> a -> UniqFM key elt -> a
 nonDetStrictFoldUFM_Directly k z (UFM m) = M.foldlWithKey' (\z' i x -> k (mkUniqueGrimily i) x z') z m

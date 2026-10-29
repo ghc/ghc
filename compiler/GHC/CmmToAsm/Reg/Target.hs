@@ -1,7 +1,6 @@
 -- | What the register allocators and the instruction selectors ask about
 -- a target's registers.
 module GHC.CmmToAsm.Reg.Target (
-        targetClassOfRealReg,
         firstFloatReg,
         targetAllocatableRegs,
         targetClassOfReg,
@@ -15,21 +14,15 @@ where
 
 import GHC.Prelude
 
+import GHC.Platform
 import GHC.Platform.Reg
-import GHC.Platform.Reg.Class
 import GHC.Platform.Reg.Class.Unified
 import GHC.Platform.Regs (freeReg, globalRegMaybe)
 import GHC.Cmm
 import GHC.CmmToAsm.Format
-
+import qualified GHC.CmmToAsm.X86.Regs as X86
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
-import GHC.Platform
-
-import qualified GHC.CmmToAsm.X86.Regs       as X86
-
-targetClassOfRealReg :: Platform -> RealReg -> RegClass
-targetClassOfRealReg platform = targetClassOfReg platform . RegReal
 
 -- | The number of a target's first floating-point register, after the integer
 -- ones on every target.

@@ -1,18 +1,15 @@
-{-# LANGUAGE LambdaCase #-}
-{-# LANGUAGE RecordWildCards #-}
-
 -- | Put common type definitions here to break recursive module dependencies.
 
 module GHC.CmmToAsm.Reg.Linear.Base (
-        BlockAssignment,
+        BlockAssignment(firstUsed),
         lookupBlockAssignment,
-        lookupFirstUsed,
         emptyBlockAssignment,
         updateBlockAssignment,
 
-        VLoc(..), Loc(..), IgnoreFormat(..),
-        regsOfLoc,
+        Assignment(..),
+        emptyAssignment,
         RealRegUsage(..),
+        RealRegs, mkRealRegs, elemRealRegs, realRegsOf, heldRegs,
 
         -- for stats
         SpillReason(..),
@@ -20,11 +17,14 @@ module GHC.CmmToAsm.Reg.Linear.Base (
 
         -- the allocator monad
         RA_State(..),
+        RA_Context(..),
 )
 
 where
 
 import GHC.Prelude
+
+import Data.Word (Word64)
 
 import GHC.CmmToAsm.Reg.Linear.StackMap
 import GHC.CmmToAsm.Reg.Liveness
@@ -32,109 +32,53 @@ import GHC.CmmToAsm.Config
 import GHC.Platform.Reg
 
 import GHC.Utils.Outputable
+import GHC.Utils.Panic
 import GHC.Types.Unique
 import GHC.Types.Unique.FM
+import GHC.Types.Unique.Set
 import GHC.Types.Unique.DSM
 import GHC.Cmm.BlockId
 import GHC.Cmm.Dataflow.Label
-import GHC.CmmToAsm.Reg.Utils
 import GHC.CmmToAsm.Format
-
-data ReadingOrWriting = Reading | Writing deriving (Eq,Ord)
 
 -- | Used to store the register assignment on entry to a basic block.
 --      We use this to handle join points, where multiple branch instructions
 --      target a particular label. We have to insert fixup code to make
 --      the register assignments from the different sources match up.
 --
-data BlockAssignment freeRegs
-        = BlockAssignment { blockMap :: !(BlockMap (freeRegs, RegMap Loc))
-                          , firstUsed :: !(UniqFM VirtualReg RealReg) }
+data BlockAssignment
+        = BlockAssignment { blockMap :: !(BlockMap Assignment)
+                          , firstUsed :: !(RegMap RealRegUsage) }
 
--- | Find the register mapping for a specific BlockId.
-lookupBlockAssignment :: BlockId -> BlockAssignment freeRegs -> Maybe (freeRegs, RegMap Loc)
+-- | Find the assignment for a specific BlockId.
+lookupBlockAssignment :: BlockId -> BlockAssignment -> Maybe Assignment
 lookupBlockAssignment bid ba = mapLookup bid (blockMap ba)
 
--- | Lookup which register a virtual register was first assigned to.
-lookupFirstUsed :: VirtualReg -> BlockAssignment freeRegs -> Maybe RealReg
-lookupFirstUsed vr ba = lookupUFM (firstUsed ba) vr
-
 -- | An initial empty 'BlockAssignment'
-emptyBlockAssignment :: BlockAssignment freeRegs
-emptyBlockAssignment = BlockAssignment mapEmpty mempty
+emptyBlockAssignment :: BlockAssignment
+emptyBlockAssignment = BlockAssignment mapEmpty emptyRegMap
 
--- | Add new register mappings for a specific block.
-updateBlockAssignment :: BlockId
-  -> (freeRegs, RegMap Loc)
-  -> BlockAssignment freeRegs
-  -> BlockAssignment freeRegs
-updateBlockAssignment dest (freeRegs, regMap) (BlockAssignment {..}) =
-  BlockAssignment
-    (mapInsert dest (freeRegs, regMap) blockMap)
-    (mergeUFM combWithExisting id
-        (mapMaybeUFM (fromVLoc . locWithFormat_loc))
-        firstUsed
-        (toVRegMap regMap)
-    )
-  where
-    -- The blocks are processed in dependency order, so if there's already an
-    -- entry in the map then keep that assignment rather than writing the new
-    -- assignment.
-    combWithExisting :: RealReg -> Loc -> Maybe RealReg
-    combWithExisting old_reg _ = Just $ old_reg
+-- | Add the assignment of a specific block.
+updateBlockAssignment :: BlockId -> Assignment -> BlockAssignment
+                      -> BlockAssignment
+updateBlockAssignment dest assig (BlockAssignment blocks first)
+  = BlockAssignment (mapInsert dest assig blocks)
+                    -- a vreg keeps the register it was first recorded in:
+                    -- Note [The first jump into a block fixes its entry
+                    -- assignment] in GHC.CmmToAsm.Reg.Linear.JoinToTargets
+                    (inReg assig `plusUFM` first)
 
-    fromVLoc :: VLoc -> Maybe RealReg
-    fromVLoc (InReg rr) = Just rr
-    fromVLoc (InBoth rr _) = Just rr
-    fromVLoc _ = Nothing
+-- | Where the live vregs are, each with the format to store or reload it at.
+-- One can be both in a register and in its stack slot ('StackMap'), as after
+-- a reload: it can then leave the register without a store. A write leaves it
+-- in the register alone.
+data Assignment
+        = Assignment
+        { inReg  :: !(RegMap RealRegUsage)
+        , inSlot :: !(RegMap Format) }
 
--- | Where a vreg is currently stored.
---
---
---      A temporary can be marked as living in both a register and memory
---      (InBoth), for example if it was recently loaded from a spill location.
---      This makes it cheap to spill (no save instruction required), but we
---      have to be careful to turn this into InReg if the value in the
---      register is changed.
-
---      This is also useful when a temporary is about to be clobbered.  We
---      save it in a spill location, but mark it as InBoth because the current
---      instruction might still want to read it.
---
-data VLoc
-        -- | vreg is in a register
-        = InReg   {-# UNPACK #-} !RealReg
-
-        -- | vreg is held in stack slots
-        | InMem   {-# UNPACK #-} !StackSlot
-
-        -- | vreg is held in both a register and stack slots
-        | InBoth  {-# UNPACK #-} !RealReg
-                  {-# UNPACK #-} !StackSlot
-        deriving (Eq, Ord, Show)
-
--- | Where a virtual register is stored, together with the format it is stored at.
---
--- See 'VLoc'.
-data Loc
-  = Loc
-  { locWithFormat_loc    :: {-# UNPACK #-} !VLoc
-  , locWithFormat_format :: Format
-  }
-
--- | A newtype used to hang off 'Eq' and 'Ord' instances for 'Loc' which
--- ignore the format, as used in 'GHC.CmmToAsm.Reg.Linear.JoinToTargets'.
-newtype IgnoreFormat a = IgnoreFormat a
-instance Eq (IgnoreFormat Loc) where
-  IgnoreFormat (Loc l1 _) == IgnoreFormat (Loc l2 _) = l1 == l2
-instance Ord (IgnoreFormat Loc) where
-  compare (IgnoreFormat (Loc l1 _)) (IgnoreFormat (Loc l2 _)) = compare l1 l2
-
-instance Outputable VLoc where
-        ppr l = text (show l)
-
-instance Outputable Loc where
-  ppr (Loc loc fmt) = parens (ppr loc <+> dcolon <+> ppr fmt)
+emptyAssignment :: Assignment
+emptyAssignment = Assignment emptyRegMap emptyRegMap
 
 -- | A 'RealReg', together with the specific 'Format' it is used at.
 data RealRegUsage
@@ -146,78 +90,107 @@ data RealRegUsage
 instance Outputable RealRegUsage where
   ppr (RealRegUsage r fmt) = ppr r <> dcolon <+> ppr fmt
 
--- | Get the reg numbers stored in this Loc.
-regsOfLoc :: VLoc -> [RealReg]
-regsOfLoc (InReg r)    = [r]
-regsOfLoc (InBoth r _) = [r]
-regsOfLoc (InMem _)    = []
+-- | A set of real registers, bit n for register n: every target numbers those
+-- it allocates below 64. A target with more needs a wider type here.
+type RealRegs = Word64
 
--- | Reasons why instructions might be inserted by the spiller.
---      Used when generating stats for -ddrop-asm-stats.
---
+mkRealRegs :: [RealReg] -> RealRegs
+{-# INLINE mkRealRegs #-}  -- fuses with the lists it is given
+mkRealRegs = foldl' add 0
+  where add rs (RealRegSingle n) = assertPpr (n < 64) (ppr n) $ setBit rs n
+
+elemRealRegs :: RealReg -> RealRegs -> Bool
+elemRealRegs (RealRegSingle n) rs = testBit rs n
+
+-- | The real registers among the given ones. (The union is the same in any
+-- order, here and in 'heldRegs':
+-- Note [Unique Determinism and code generation].)
+realRegsOf :: Regs -> RealRegs
+realRegsOf = nonDetStrictFoldUniqSet add 0
+  where add (RegReal rr) rs = rs .|. mkRealRegs [rr]
+        add _            rs = rs
+
+-- | The registers that hold the given vregs.
+heldRegs :: RegMap RealRegUsage -> RealRegs
+heldRegs = nonDetStrictFoldUFM add 0
+  where add held rs = rs .|. mkRealRegs [realReg held]
+
+-- | Why the allocator inserted an instruction, for -ddump-asm-stats.
 data SpillReason
         -- | vreg was spilled to a slot so we could use its
         --      current hreg for another vreg
-        = SpillAlloc    !Unique
+        = SpillAlloc
 
-        -- | vreg was moved because its hreg was clobbered
-        | SpillClobber  !Unique
+        -- | vreg was spilled because its hreg was clobbered
+        | SpillClobber
 
         -- | vreg was loaded from a spill slot
-        | SpillLoad     !Unique
+        | SpillLoad
 
         -- | reg-reg move inserted during join to targets
-        | SpillJoinRR   !Unique
+        | SpillJoinRR
 
         -- | reg-mem move inserted during join to targets
-        | SpillJoinRM   !Unique
+        | SpillJoinRM
+        deriving (Eq, Enum)
 
 
--- | Used to carry interesting stats out of the register allocator.
+-- | The spills, for the statistics, and the fixup blocks, for block layout.
 data RegAllocStats
         = RegAllocStats
-        { ra_spillInstrs        :: UniqFM Unique [Int] -- Keys are the uniques of regs
-                                                       -- and taken from SpillReason
-                                                       -- See Note [UniqFM and the register allocator]
+        { ra_spillInstrs   :: [(Unique, SpillReason)]
+        -- ^ each with its vreg, recorded only for -ddump-asm-stats
         , ra_fixupList     :: [(BlockId,BlockId,BlockId)]
         -- ^ (from,fixup,to) : We inserted fixup code between from and to
         }
 
 
 -- | The register allocator state
-data RA_State freeRegs
+data RA_State
         = RA_State
 
         {
         -- | the current mapping from basic blocks to
         --      the register assignments at the beginning of that block.
-          ra_blockassig :: BlockAssignment freeRegs
+          ra_blockassig :: !BlockAssignment
 
-        -- | free machine registers
-        , ra_freeregs   :: !freeRegs
+        -- | the allocatable registers that hold neither a vreg of ra_assig nor
+        --   a live real register's value
+        , ra_freeregs   :: !RealRegs
 
-        -- | assignment of temps to locations
-        , ra_assig      :: RegMap Loc
+        -- | where the live temps are
+        , ra_assig      :: {-# UNPACK #-} !Assignment
 
         -- | current stack delta
-        , ra_delta      :: Int
+        , ra_delta      :: !Int
 
         -- | free stack slots for spilling
-        , ra_stack      :: StackMap
+        , ra_stack      :: !StackMap
 
         -- | unique supply for generating names for join point fixup blocks.
-        , ra_us         :: DUniqSupply
+        , ra_us         :: !DUniqSupply
 
-        -- | Record why things were spilled, for -ddrop-asm-stats.
-        --      Just keep a list here instead of a map of regs -> reasons.
-        --      We don't want to slow down the allocator if we're not going to emit the stats.
-        , ra_spills     :: [SpillReason]
+        -- | the spills and the fixup blocks inserted so far
+        , ra_stats      :: !RegAllocStats
 
-        -- | Native code generator configuration
-        , ra_config     :: !NCGConfig
-
-        -- | (from,fixup,to) : We inserted fixup code between from and to
-        , ra_fixups     :: [(BlockId,BlockId,BlockId)]
+        -- | see 'RA_Context'
+        , ra_context    :: !RA_Context
 
         }
 
+-- | What the allocator uses, but does not update, while it allocates the
+--   instructions of a block: one field of 'RA_State', whose every field costs
+--   allocation at each update of the state.
+data RA_Context
+        = RA_Context
+        {
+        -- | what liveness found of the procedure being allocated
+          rc_info       :: !LiveInfo
+
+        -- | every allocatable register, from which each block's free
+        --   registers on entry are derived
+        , rc_initFree   :: !RealRegs
+
+        -- | Native code generator configuration
+        , rc_config     :: !NCGConfig
+        }

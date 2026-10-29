@@ -10,7 +10,7 @@ module GHC.Platform.Reg (
         Reg(..),
         regSingle,
         realRegSingle,
-        isRealReg,      takeRealReg,
+        takeRealReg,
         isVirtualReg,   takeVirtualReg,
 
         VirtualReg(..),
@@ -20,9 +20,7 @@ module GHC.Platform.Reg (
         getHiVirtualRegFromLo,
         getHiVRegFromLo,
 
-        RealReg(..),
-        realRegsAlias
-
+        RealReg(..)
 )
 
 where
@@ -34,7 +32,6 @@ import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Types.Unique
 import GHC.Builtin.Uniques
-import GHC.Platform.Reg.Class
 import GHC.Platform.Reg.Class.Unified
 
 -- | An identifier for a primitive real machine register.
@@ -143,16 +140,6 @@ instance Outputable RealReg where
          = case reg of
                 RealRegSingle i         -> text "%r"  <> int i
 
-
-realRegsAlias :: RealReg -> RealReg -> Bool
-realRegsAlias rr1 rr2 =
-    -- used to be `not $ null $ intersect (regNosOfRealReg rr1) (regNosOfRealReg rr2)`
-    -- but that resulted in some gnarly, gnarly, allocating code. So we manually
-    -- write out all the cases which gives us nice non-allocating code.
-    case rr1 of
-        RealRegSingle r1 ->
-            case rr2 of RealRegSingle r2 -> r1 == r2
-
 --------------------------------------------------------------------------------
 -- | A register, either virtual or real
 data Reg
@@ -184,12 +171,6 @@ instance Outputable Reg where
                 RegVirtual vr   -> ppr vr
                 RegReal    rr   -> ppr rr
 
-
-isRealReg :: Reg -> Bool
-isRealReg reg
- = case reg of
-        RegReal _       -> True
-        RegVirtual _    -> False
 
 takeRealReg :: Reg -> Maybe RealReg
 takeRealReg reg

@@ -1,0 +1,13 @@
+#include "Cmm.h"
+
+// x, returned in %xmm0 by one C call and live across the next, is spilled at
+// once and not first moved to %xmm1 and then to %xmm2, out of the way of the
+// arguments of the next call (#26631). On Windows calls leave %xmm6 to %xmm15
+// alone.
+
+f () {
+    D_ x, y;
+    (x) = ccall g();
+    (y) = ccall h(1.0 :: D_, 2.0 :: D_);
+    return (%fadd(x, y));
+}

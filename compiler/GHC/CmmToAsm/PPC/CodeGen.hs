@@ -1084,7 +1084,6 @@ genJump' tree _ regs
 genBranch :: BlockId -> NatM InstrBlock
 genBranch = return . toOL . mkJumpInstr
 
-
 -- -----------------------------------------------------------------------------
 --  Conditional jumps
 
@@ -1152,6 +1151,7 @@ genCCall _ (PrimTarget (MO_AtomicRMW width amop)) [dst] [addr, n]
             AMO_Xor  -> getSomeRegOrImm XOR False reg_dst
       Amode addr_reg addr_code <- getAmodeIndex addr
       lbl_retry <- getBlockIdNat
+      lbl_end   <- getBlockIdNat
       return $ n_code `appOL` addr_code
         `appOL` toOL [ HWSYNC
                      , BCC ALWAYS lbl_retry Nothing
@@ -1161,6 +1161,10 @@ genCCall _ (PrimTarget (MO_AtomicRMW width amop)) [dst] [addr, n]
                      , instr
                      , STC fmt reg_dst addr_reg
                      , BCC NE lbl_retry (Just False)
+                       -- end the block, or the registers that only lbl_retry
+                       -- needs would stay taken after the jump back
+                     , BCC ALWAYS lbl_end Nothing
+                     , NEWBLOCK lbl_end
                      , ISYNC
                      ]
          where

@@ -44,8 +44,7 @@
 --
 -- The register allocators lives under GHC.CmmToAsm.Reg.*, there is both a Linear and a Graph
 -- based register allocator. Both of which have their own notes describing them. They
--- are mostly platform independent but there are some platform specific files
--- encoding architecture details under Reg/<Allocator>/<Arch.hs>
+-- are mostly platform independent.
 --
 -- -}
 --
@@ -257,7 +256,7 @@ finishNativeGen logger config modLoc bufh ngs
         -- dump global NCG stats for linear allocator
         let linearStats = ngs_linearStats ngs
         unless (null linearStats) $
-          dump_stats (Linear.pprStats platform (ngs_natives ngs) linearStats)
+          dump_stats (Linear.pprStats (ngs_natives ngs) linearStats)
 
         -- write out the imports
         let ctx = ncgAsmContext config
@@ -532,20 +531,12 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
 
           else do
                 -- do linear register allocation
-                let reg_alloc proc = do
-                       (alloced, maybe_more_stack, ra_stats) <-
-                               Linear.regAlloc config proc
-                       case maybe_more_stack of
-                         Nothing -> return ( alloced, ra_stats )
-                         Just amount -> do
-                           (alloced', _) <- ncgAllocMoreStack ncgImpl amount alloced
-                           return (alloced', ra_stats )
-
                 let ((alloced, regAllocStats), usAlloc)
                         = {-# SCC "RegAlloc-linear" #-}
                           runUniqueDSM usGen
                           $ liftM unzip
-                          $ mapM reg_alloc withLiveness
+                          $ mapM (Linear.regAlloc ncgImpl)
+                                 withLiveness
 
                 putDumpFileMaybe logger
                         Opt_D_dump_asm_regalloc "Registers allocated"

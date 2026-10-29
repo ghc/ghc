@@ -9,21 +9,8 @@ import GHC.Platform.Reg
 import GHC.Cmm
 import GHC.Cmm.CLabel           ( CLabel )
 
-import GHC.Platform.Regs
 import GHC.Utils.Panic
-import GHC.Platform
 import GHC.Types.Literal.Floating
-
--- TODO: Should this include the zero register?
-allMachRegNos   :: [RegNo]
-allMachRegNos   = [0..31] ++ [32..63]
--- allocatableRegs is allMachRegNos with the fixed-use regs removed.
--- i.e., these are the regs for which we are prepared to allow the
--- register allocator to attempt to map VRegs to.
-allocatableRegs :: Platform -> [RealReg]
-allocatableRegs platform
-   = let isFree i = freeReg platform i
-     in  map RealRegSingle $ filter isFree allMachRegNos
 
 -- argRegs is the set of regs which are read for an n-argument call to C.
 allGpArgRegs :: [Reg]

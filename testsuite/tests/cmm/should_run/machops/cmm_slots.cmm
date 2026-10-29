@@ -1,0 +1,38 @@
+#include "Cmm.h"
+
+// Values that have both a register and a stack slot in the native code. On
+// x86-64 a C call leaves the registers of a and b alone, which live to the end,
+// and what else lives across it is saved in a slot (GHC.CmmToAsm.Reg.Linear).
+
+// x takes y's value, reloaded from the slot, and y is read again.
+sl_copy (W_ a, W_ b) {
+    W_ x, y, t;
+    y = a * b;
+    (t) = ccall labs(b);
+    x = y;
+    x = x * t;
+    return (x + y + a + b);
+}
+
+// After the first arm v is in both. After the second it is in its register
+// alone, the same one, and the jump has to store it.
+sl_join (W_ a, W_ b) {
+    W_ v, y, z;
+    if (a > 10) (likely: True) {
+        v = a + 1;
+        (y) = ccall labs(b);
+        y = y + v;
+    } else {
+        v = a * 3;
+        y = b;
+    }
+    (z) = ccall labs(b);
+    return (v + 10 * y + 100 * z + a + b);
+}
+
+test (bits64 buffer) {
+    (W_ p) = call sl_copy(3, 5);    // 98
+    (W_ q) = call sl_join(12, 5);   // 710
+    (W_ r) = call sl_join(3, 5);    // 567
+    return (p + 100 * (q + 1000 * r));
+}

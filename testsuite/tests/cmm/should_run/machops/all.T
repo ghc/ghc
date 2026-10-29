@@ -15,5 +15,8 @@ cmm_test('cmm_addnf', 64, extra_ways(['optasm']),
          # where a 16-bit sum of two registers stops the compiler (!15949)
          when(arch('loongarch64'), skip))
 cmm_test('cmm_switch', 64, extra_ways(['optasm']))
+cmm_test('cmm_rotate', 64, extra_ways(['optasm']),
+         unless(arch('x86_64'), skip))  # for its xchg and its %xmm registers
 cmm_test('QuotientIndex', 64, extra_ways(['optasm']),
          unless(arch('x86_64'), skip))  # which writes %rax and %rdx
+cmm_test('cmm_slots', 64, extra_ways(['optasm']))

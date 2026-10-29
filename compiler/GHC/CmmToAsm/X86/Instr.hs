@@ -31,6 +31,7 @@ module GHC.CmmToAsm.X86.Instr
    , mkStackDeallocInstr
    , mkSpillInstr
    , mkRegRegMoveInstr
+   , mkRegRegSwapInstr
    , movInstr
    , jumpDestsOfInstr
    , canFallthroughTo
@@ -49,7 +50,7 @@ import GHC.Data.FastString
 import GHC.CmmToAsm.X86.Cond
 import GHC.CmmToAsm.X86.Regs
 import GHC.CmmToAsm.Format
-import GHC.CmmToAsm.Reg.Target (targetClassOfReg)
+import GHC.CmmToAsm.Reg.Target (targetClassOfReg, targetFormatOfReg)
 import GHC.CmmToAsm.Types
 import GHC.CmmToAsm.Utils
 import GHC.CmmToAsm.Instr (RegUsage(..), noUsage, interesting)
@@ -1273,6 +1274,13 @@ scalarMoveFormat platform fmt
   = II64
   | otherwise
   = archWordFormat (target32Bit platform)
+
+-- | Swap two general-purpose registers.
+mkRegRegSwapInstr :: NCGConfig -> Reg -> Reg -> Maybe Instr
+mkRegRegSwapInstr config r1 r2
+  | isIntFormat fmt = Just (XCHG fmt (OpReg r1) r2)
+  | otherwise       = Nothing
+  where fmt = targetFormatOfReg (ncgPlatform config) r1
 
 -- | Check whether an instruction represents a reg-reg move.
 --      The register allocator attempts to eliminate reg->reg moves whenever it can,

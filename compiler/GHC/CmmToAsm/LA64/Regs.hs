@@ -4,15 +4,9 @@ import GHC.Prelude
 import GHC.Cmm
 import GHC.Cmm.CLabel           ( CLabel )
 import GHC.Data.FastString
-import GHC.Platform
 import GHC.Platform.Reg
-import GHC.Platform.Regs
 import GHC.Utils.Panic
 import GHC.Types.Literal.Floating
-
--- All machine register numbers.
-allMachRegNos :: [RegNo]
-allMachRegNos = [0..31] ++ [32..63]
 
 zeroReg, raReg, tpMachReg, fpMachReg, spMachReg, tmpReg :: Reg
 zeroReg = regSingle 0
@@ -23,12 +17,6 @@ spMachReg = regSingle 3
 fpMachReg = regSingle 22
 -- Use t8(r20) for LA64 IP register.
 tmpReg = regSingle 20
-
--- Registers available to the register allocator.
-allocatableRegs :: Platform -> [RealReg]
-allocatableRegs platform =
-  let isFree = freeReg platform
-   in map RealRegSingle $ filter isFree allMachRegNos
 
 -- Integer argument registers according to the calling convention
 allGpArgRegs :: [Reg]

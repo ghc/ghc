@@ -303,21 +303,13 @@ Library
         GHC.CmmToAsm.Reg.Graph.TrivColorable
         GHC.CmmToAsm.Reg.Graph.X86
         GHC.CmmToAsm.Reg.Linear
-        GHC.CmmToAsm.Reg.Linear.AArch64
         GHC.CmmToAsm.Reg.Linear.Base
-        GHC.CmmToAsm.Reg.Linear.FreeRegs
         GHC.CmmToAsm.Reg.Linear.JoinToTargets
-        GHC.CmmToAsm.Reg.Linear.LA64
-        GHC.CmmToAsm.Reg.Linear.PPC
-        GHC.CmmToAsm.Reg.Linear.RV64
         GHC.CmmToAsm.Reg.Linear.StackMap
         GHC.CmmToAsm.Reg.Linear.State
         GHC.CmmToAsm.Reg.Linear.Stats
-        GHC.CmmToAsm.Reg.Linear.X86
-        GHC.CmmToAsm.Reg.Linear.X86_64
         GHC.CmmToAsm.Reg.Liveness
         GHC.CmmToAsm.Reg.Target
-        GHC.CmmToAsm.Reg.Utils
         GHC.CmmToAsm.RV64
         GHC.CmmToAsm.RV64.CodeGen
         GHC.CmmToAsm.RV64.Cond
@@ -693,8 +685,6 @@ Library
         GHC.Platform.Tag
         GHC.Platform.Reg
         GHC.Platform.Reg.Class
-        GHC.Platform.Reg.Class.NoVectors
-        GHC.Platform.Reg.Class.Separate
         GHC.Platform.Reg.Class.Unified
         GHC.Platform.Regs
         GHC.Platform.RISCV64

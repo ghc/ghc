@@ -1,6 +1,3 @@
-{-# LANGUAGE PatternSynonyms, DerivingVia #-}
-{-# LANGUAGE UnboxedTuples #-}
-
 -- | State monad for the linear register allocator.
 
 --      Here we keep all the state that the register allocator keeps track
@@ -19,12 +16,14 @@ module GHC.CmmToAsm.Reg.Linear.State (
 
         getAssigR,
         setAssigR,
+        modifyAssigR,
 
         getBlockAssigR,
-        setBlockAssigR,
+        recordBlockAssigR,
+
+        getContextR,
 
         setDeltaR,
-        getDeltaR,
 
         getUniqueR,
         getConfig,
@@ -37,140 +36,118 @@ where
 
 import GHC.Prelude
 
-import GHC.CmmToAsm.Reg.Linear.Stats
 import GHC.CmmToAsm.Reg.Linear.StackMap
 import GHC.CmmToAsm.Reg.Linear.Base
-import GHC.CmmToAsm.Reg.Liveness
 import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Instr
 import GHC.CmmToAsm.Config
 import GHC.Cmm.BlockId
 
 import GHC.Platform
+import GHC.Platform.Reg
 import GHC.Types.Unique
 import GHC.Types.Unique.DSM
-import GHC.Exts (oneShot)
 
-import GHC.Utils.Monad.StrictState as Strict
-
-type RA_Result freeRegs a = (# a, RA_State freeRegs #)
-
-pattern RA_Result :: a -> b -> (# b, a #)
-pattern RA_Result a b = (# b, a #)
-{-# COMPLETE RA_Result #-}
+import GHC.Utils.Monad.StrictState
 
 -- | The register allocator monad type.
-newtype RegM freeRegs a
-        = RegM { unReg :: RA_State freeRegs -> RA_Result freeRegs a }
-        deriving (Functor, Applicative, Monad) via (Strict.State (RA_State freeRegs))
-
--- | Smart constructor for 'RegM', as described in Note [The one-shot state
--- monad trick] in GHC.Utils.Monad.
-mkRegM :: (RA_State freeRegs -> RA_Result freeRegs a) -> RegM freeRegs a
-mkRegM f = RegM (oneShot f)
+type RegM = State RA_State
 
 -- | Get native code generator configuration
-getConfig :: RegM a NCGConfig
-getConfig = mkRegM $ \s -> RA_Result s (ra_config s)
+getConfig :: RegM NCGConfig
+getConfig = rc_config <$> getContextR
 
 -- | Get target platform from native code generator configuration
-getPlatform :: RegM a Platform
+getPlatform :: RegM Platform
 getPlatform = ncgPlatform <$> getConfig
 
 -- | Run a computation in the RegM register allocator monad.
-runR    :: NCGConfig
-        -> BlockAssignment freeRegs
-        -> freeRegs
-        -> RegMap Loc
-        -> StackMap
-        -> DUniqSupply
-        -> RegM freeRegs a
-        -> (BlockAssignment freeRegs, StackMap, RegAllocStats, a, DUniqSupply)
-
-runR config block_assig freeregs assig stack us thing =
-  case unReg thing
-        (RA_State
-                { ra_blockassig = block_assig
-                , ra_freeregs   = freeregs
-                , ra_assig      = assig
+runR :: RA_Context -> DUniqSupply -> RegM a -> (a, RA_State)
+runR ctx us thing = runState thing
+        RA_State
+                { ra_blockassig = emptyBlockAssignment
+                , ra_freeregs   = rc_initFree ctx
+                , ra_assig      = emptyAssignment
                 , ra_delta      = 0{-???-}
-                , ra_stack      = stack
+                , ra_stack      = emptyStackMap
                 , ra_us         = us
-                , ra_spills     = []
-                , ra_config     = config
-                , ra_fixups     = [] })
-   of
-        RA_Result state returned_thing
-         ->  (ra_blockassig state, ra_stack state, makeRAStats state, returned_thing, ra_us state)
+                , ra_stats      = RegAllocStats [] []
+                , ra_context    = ctx }
 
 
--- | Make register allocator stats from its final state.
-makeRAStats :: RA_State freeRegs -> RegAllocStats
-makeRAStats state
-        = RegAllocStats
-        { ra_spillInstrs        = binSpillReasons (ra_spills state)
-        , ra_fixupList          = ra_fixups state }
-
-
+-- | Store a register to the stack slot of the vreg.
 spillR :: Instruction instr
-       => RegWithFormat -> Unique -> RegM freeRegs ([instr], Int)
+       => SpillReason -> Unique -> RealReg -> Format -> RegM [instr]
+-- INLINE, as loadR is: with both out of line, taking the Instruction
+-- dictionary, compiling T3294 at -O0 took 0.94% more allocation, on
+-- GHC 10.1.20261219.
+{-# INLINE spillR #-}
+spillR = viaSlotR mkSpillInstr
 
-spillR reg temp = mkRegM $ \s ->
-  let (stack1,slots) = getStackSlotFor (ra_stack s) (regWithFormat_format reg) temp
-      instr  = mkSpillInstr (ra_config s) reg (ra_delta s) slots
-  in
-  RA_Result s{ra_stack=stack1} (instr,slots)
-
-
+-- | Load a register from the stack slot of the vreg.
 loadR :: Instruction instr
-      => RegWithFormat -> Int -> RegM freeRegs [instr]
+      => SpillReason -> Unique -> RealReg -> Format -> RegM [instr]
+{-# INLINE loadR #-}
+loadR = viaSlotR mkLoadInstr
 
-loadR reg slot = mkRegM $ \s ->
-  RA_Result s (mkLoadInstr (ra_config s) reg (ra_delta s) slot)
+viaSlotR :: (NCGConfig -> RegWithFormat -> Int -> StackSlot -> [instr])
+         -> SpillReason -> Unique -> RealReg -> Format -> RegM [instr]
+{-# INLINE viaSlotR #-}
+viaSlotR mkInstr reason vreg reg fmt = do
+  recordSpill reason vreg
+  state $ \s ->
+    let !config = rc_config (ra_context s)
+        !(stack1, !slot) = getStackSlotFor (ra_stack s) fmt vreg
+    in ( mkInstr config (RegWithFormat (RegReal reg) fmt) (ra_delta s) slot
+       , s{ra_stack=stack1} )
 
-getFreeRegsR :: RegM freeRegs freeRegs
-getFreeRegsR = mkRegM $ \ s@RA_State{ra_freeregs = freeregs} ->
-  RA_Result s freeregs
+-- The getters match on the state, as gets would return a thunk that keeps the
+-- whole state alive in a GHC compiled at -O0.
+getFreeRegsR :: RegM RealRegs
+getFreeRegsR = state $ \s@RA_State{ra_freeregs = freeregs} -> (freeregs, s)
 
-setFreeRegsR :: freeRegs -> RegM freeRegs ()
-setFreeRegsR regs = mkRegM $ \ s ->
-  RA_Result s{ra_freeregs = regs} ()
+setFreeRegsR :: RealRegs -> RegM ()
+setFreeRegsR regs = modify $ \s -> s{ra_freeregs = regs}
 
-getAssigR :: RegM freeRegs (RegMap Loc)
-getAssigR = mkRegM $ \ s@RA_State{ra_assig = assig} ->
-  RA_Result s assig
+getAssigR :: RegM Assignment
+getAssigR = state $ \s@RA_State{ra_assig = assig} -> (assig, s)
 
-setAssigR :: RegMap Loc -> RegM freeRegs ()
-setAssigR assig = mkRegM $ \ s ->
-  RA_Result s{ra_assig=assig} ()
+setAssigR :: Assignment -> RegM ()
+setAssigR assig = modify $ \s -> s{ra_assig = assig}
 
-getBlockAssigR :: RegM freeRegs (BlockAssignment freeRegs)
-getBlockAssigR = mkRegM $ \ s@RA_State{ra_blockassig = assig} ->
-  RA_Result s assig
+modifyAssigR :: (Assignment -> Assignment) -> RegM ()
+modifyAssigR f = modify $ \s -> s{ra_assig = f (ra_assig s)}
 
-setBlockAssigR :: BlockAssignment freeRegs -> RegM freeRegs ()
-setBlockAssigR assig = mkRegM $ \ s ->
-  RA_Result s{ra_blockassig = assig} ()
+getBlockAssigR :: RegM BlockAssignment
+getBlockAssigR = state $ \s@RA_State{ra_blockassig = assig} -> (assig, s)
 
-setDeltaR :: Int -> RegM freeRegs ()
-setDeltaR n = mkRegM $ \ s ->
-  RA_Result s{ra_delta = n} ()
+-- | Record what a block starts with: this assignment.
+recordBlockAssigR :: BlockId -> Assignment -> RegM ()
+recordBlockAssigR dest assig
+  = modify $ \s@RA_State{ra_blockassig = recorded} ->
+      s{ra_blockassig = updateBlockAssignment dest assig recorded}
 
-getDeltaR :: RegM freeRegs Int
-getDeltaR = mkRegM $ \s -> RA_Result s (ra_delta s)
+getContextR :: RegM RA_Context
+getContextR = state $ \s@RA_State{ra_context = ctx} -> (ctx, s)
 
-getUniqueR :: RegM freeRegs Unique
-getUniqueR = mkRegM $ \s ->
+setDeltaR :: Int -> RegM ()
+setDeltaR n = modify $ \s -> s{ra_delta = n}
+
+getUniqueR :: RegM Unique
+getUniqueR = state $ \s ->
   case takeUniqueFromDSupply (ra_us s) of
-    (uniq, us) -> RA_Result s{ra_us = us} uniq
+    (uniq, us) -> (uniq, s{ra_us = us})
 
 
--- | Record that a spill instruction was inserted, for profiling.
-recordSpill :: SpillReason -> RegM freeRegs ()
-recordSpill spill
-    = mkRegM $ \s -> RA_Result (s { ra_spills = spill : ra_spills s }) ()
+-- | Record why an instruction was inserted for a vreg, for -ddump-asm-stats.
+recordSpill :: SpillReason -> Unique -> RegM ()
+recordSpill reason vreg = modify $ \s@RA_State{ra_stats = stats} ->
+  if ncgDumpAsmStats (rc_config (ra_context s))
+    then s{ra_stats = stats{ ra_spillInstrs
+                               = (vreg, reason) : ra_spillInstrs stats }}
+    else s
 
 -- | Record a created fixup block
-recordFixupBlock :: BlockId -> BlockId -> BlockId -> RegM freeRegs ()
-recordFixupBlock from between to
-    = mkRegM $ \s -> RA_Result (s { ra_fixups = (from,between,to) : ra_fixups s }) ()
+recordFixupBlock :: BlockId -> BlockId -> BlockId -> RegM ()
+recordFixupBlock from between to = modify $ \s@RA_State{ra_stats = stats} ->
+  s{ra_stats = stats{ra_fixupList = (from,between,to) : ra_fixupList stats}}

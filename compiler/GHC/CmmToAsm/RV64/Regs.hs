@@ -3,9 +3,7 @@ module GHC.CmmToAsm.RV64.Regs where
 import GHC.Cmm
 import GHC.Cmm.CLabel (CLabel)
 import GHC.Data.FastString
-import GHC.Platform
 import GHC.Platform.Reg
-import GHC.Platform.Regs
 import GHC.Prelude
 import GHC.Types.Literal.Floating
 import GHC.Utils.Panic
@@ -99,23 +97,6 @@ raReg = regSingle 1
 spMachReg = regSingle 2
 
 tmpReg = regSingle tmpRegNo
-
--- | All machine register numbers.
-allMachRegNos :: [RegNo]
-allMachRegNos = intRegs ++ fpRegs
-  where
-    intRegs = [x0RegNo .. x31RegNo]
-    fpRegs = [d0RegNo .. d31RegNo]
-
--- | Registers available to the register allocator.
---
--- These are all registers minus those with a fixed role in RISCV ABI (zero, lr,
--- sp, gp, tp, fp, tmp) and GHC RTS (Base, Sp, Hp, HpLim, R1..R8, F1..F6,
--- D1..D6.)
-allocatableRegs :: Platform -> [RealReg]
-allocatableRegs platform =
-  let isFree = freeReg platform
-   in map RealRegSingle $ filter isFree allMachRegNos
 
 -- | Integer argument registers according to the calling convention
 allGpArgRegs :: [Reg]

@@ -14,16 +14,12 @@ module GHC.CmmToAsm.Reg.Liveness (
         LiveCmmDecl,
         InstrSR   (..),
         LiveInstr (..),
-        unannotated,
-        liveBorn,
-        liveDieRead,
-        liveDieWrite,
+        unannotated, liveBorn, liveDieRead, liveDieWrite,
         LiveInfo (..),
         LiveBasicBlock,
         Regs,
 
         mapBlockTopM,
-        mapGenBlockTopM,
         mapLiveCmmDecl, pprLiveCmmDecl,
         stripLive,
         stripLiveBlock,
@@ -32,7 +28,6 @@ module GHC.CmmToAsm.Reg.Liveness (
         patchEraseLive,
         regLiveness,
         cmmTopLiveness
-
   ) where
 import GHC.Prelude
 
@@ -204,7 +199,8 @@ liveBorn LiveInstr { liveUsage = RU read written }
 
 -- | Registers that died because the block read them for the last time; a jump's
 --   targets may still need them. One that only the targets need is not among
---   them: the linear allocator adds it (raInsn).
+--   them: the linear allocator keeps it to the end of the block, whose free
+--   registers no other block starts from (processBlock).
 liveDieRead :: LiveInstr instr -> Regs
 liveDieRead LiveInstr { liveUsage = RU read written, liveAfter = after }
         = mkUniqSet [ r | RegWithFormat r _ <- read
@@ -305,20 +301,6 @@ mapBlockTopM _ cmm@(CmmData{})
 mapBlockTopM f (CmmProc header label live sccs)
  = do   sccs'   <- mapM (mapM f) sccs
         return  $ CmmProc header label live sccs'
-
-
--- | map a function across all the basic blocks in this code (monadic version)
-mapGenBlockTopM
-        :: Monad m
-        => (GenBasicBlock            i  -> m (GenBasicBlock            i))
-        -> (GenCmmDecl d h (ListGraph i) -> m (GenCmmDecl d h (ListGraph i)))
-
-mapGenBlockTopM _ cmm@(CmmData{})
-        = return cmm
-
-mapGenBlockTopM f (CmmProc header label live (ListGraph blocks))
- = do   blocks' <- mapM f blocks
-        return  $ CmmProc header label live (ListGraph blocks')
 
 
 -- | The sets of registers in conflict: those live on entry to a block and, for

@@ -12,8 +12,8 @@ import GHC.Prelude
 
 import GHC.CmmToAsm.Reg.Linear.State
 import GHC.CmmToAsm.Reg.Linear.Base
-import GHC.CmmToAsm.Reg.Linear.FreeRegs
-import GHC.CmmToAsm.Reg.Liveness
+import GHC.CmmToAsm.Reg.Liveness (LiveInfo (..))
+import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Instr
 import GHC.CmmToAsm.Types
 
@@ -21,371 +21,155 @@ import GHC.Platform.Reg
 
 import GHC.Cmm.BlockId
 import GHC.Cmm.Dataflow.Label
-import GHC.Data.Graph.Directed
 import GHC.Data.Maybe
-import GHC.Utils.Panic
-import GHC.Utils.Monad (concatMapM)
 import GHC.Types.Unique
 import GHC.Types.Unique.FM
-
-import GHC.Utils.Outputable
-import GHC.CmmToAsm.Format
 import GHC.Types.Unique.Set
 
-import Data.Coerce (coerce)
+import Control.Monad (forM)
+import Data.List (partition)
+import GHC.Data.Word64Map.Strict (isSubmapOfBy)
 
 -- | For a jump instruction at the end of a block, generate fixup code so its
 --      vregs are in the correct regs for its destination.
 --
 joinToTargets
-        :: (FR freeRegs, Instruction instr)
-        => BlockMap Regs -- ^ maps the unique of the blockid to the set of vregs
-                                        --      that are known to be live on the entry to each block.
-
-        -> BlockId                      -- ^ id of the current block
-        -> instr                        -- ^ branch instr on the end of the source block.
-
-        -> RegM freeRegs ([NatBasicBlock instr] -- fresh blocks of fixup code.
-                         , instr)               -- the original branch
-                                                -- instruction, but maybe
-                                                -- patched to jump
-                                                -- to a fixup block first.
-
-joinToTargets block_live id instr
-
-        -- we only need to worry about jump instructions.
-        | not $ isJumpishInstr instr
-        = return ([], instr)
-
-        | otherwise
-        = joinToTargets' block_live [] id instr (jumpDestsOfInstr instr)
-
------
-joinToTargets'
-        :: (FR freeRegs, Instruction instr)
-        => BlockMap Regs -- ^ maps the unique of the blockid to the set of vregs
-                                        --      that are known to be live on the entry to each block.
-
-        -> [NatBasicBlock instr]        -- ^ acc blocks of fixup code.
-
-        -> BlockId                      -- ^ id of the current block
-        -> instr                        -- ^ branch instr on the end of the source block.
-
-        -> [BlockId]                    -- ^ branch destinations still to consider.
-
-        -> RegM freeRegs ([NatBasicBlock instr], instr)
-
--- no more targets to consider. all done.
-joinToTargets' _          new_blocks _ instr []
-        = return (new_blocks, instr)
-
--- handle a branch target.
-joinToTargets' block_live new_blocks block_id instr (dest:dests)
- = do
-        -- get the map of where the vregs are stored on entry to each basic block.
-        block_assig     <- getBlockAssigR
-
-        -- get the assignment on entry to the branch instruction.
-        assig           <- getAssigR
-
-        -- adjust the current assignment to remove any vregs that are not live
-        -- on entry to the destination block.
-        let live_set            = expectJust $ mapLookup dest block_live
-        let still_live uniq _   = uniq `elemUniqSet_Directly` live_set
-        let adjusted_assig      = filterUFM_Directly still_live assig
-
-        -- and free up those registers which are now free.
-        let to_free =
-                [ r     | (reg, Loc loc _locFmt) <- nonDetUFMToList assig
-                        -- This is non-deterministic but we do not
-                        -- currently support deterministic code-generation.
-                        -- See Note [Unique Determinism and code generation]
-                        , not (elemUniqSet_Directly reg live_set)
-                        , r          <- regsOfLoc loc ]
-
-        case lookupBlockAssignment  dest block_assig of
-         Nothing
-          -> joinToTargets_first
-                        block_live new_blocks block_id instr dest dests
-                        block_assig adjusted_assig to_free
-
-         Just (_, dest_assig)
-          -> joinToTargets_again
-                        block_live new_blocks block_id instr dest dests
-                        adjusted_assig dest_assig
-
-
--- this is the first time we jumped to this block.
-joinToTargets_first :: (FR freeRegs, Instruction instr)
-                    => BlockMap Regs
-                    -> [NatBasicBlock instr]
-                    -> BlockId
-                    -> instr
-                    -> BlockId
-                    -> [BlockId]
-                    -> BlockAssignment freeRegs
-                    -> RegMap Loc
-                    -> [RealReg]
-                    -> RegM freeRegs ([NatBasicBlock instr], instr)
-joinToTargets_first block_live new_blocks block_id instr dest dests
-        block_assig src_assig
-        to_free
-
- = do   -- free up the regs that are not live on entry to this block.
-        freeregs        <- getFreeRegsR
-        let freeregs' = foldl' (flip frReleaseReg) freeregs to_free
-
-        -- remember the current assignment on entry to this block.
-        setBlockAssigR (updateBlockAssignment dest (freeregs', src_assig) block_assig)
-
-        joinToTargets' block_live new_blocks block_id instr dests
-
--- we've jumped to this block before
-joinToTargets_again :: (Instruction instr, FR freeRegs)
-                    => BlockMap Regs
-                    -> [NatBasicBlock instr]
-                    -> BlockId
-                    -> instr
-                    -> BlockId
-                    -> [BlockId]
-                    -> UniqFM Reg Loc
-                    -> UniqFM Reg Loc
-                    -> RegM freeRegs ([NatBasicBlock instr], instr)
-joinToTargets_again
-    block_live new_blocks block_id instr dest dests
-    src_assig dest_assig
-
-        -- the assignments already match, no problem.
-        | equalIgnoringFormats
-            (nonDetUFMToList dest_assig)
-            (nonDetUFMToList src_assig)
-        -- This is non-deterministic but we do not
-        -- currently support deterministic code-generation.
-        -- See Note [Unique Determinism and code generation]
-        = joinToTargets' block_live new_blocks block_id instr dests
-
-        -- assignments don't match, need fixup code
-        | otherwise
-        = do
-
-                -- make a graph of what things need to be moved where.
-                let graph = makeRegMovementGraph src_assig dest_assig
-
-                -- look for cycles in the graph. This can happen if regs need to be swapped.
-                -- Note that we depend on the fact that this function does a
-                --      bottom up traversal of the tree-like portions of the graph.
-                --
-                --  eg, if we have
-                --      R1 -> R2 -> R3
-                --
-                --  ie move value in R1 to R2 and value in R2 to R3.
-                --
-                -- We need to do the R2 -> R3 move before R1 -> R2.
-                --
-                let sccs  = movementGraphSCCs graph
-
-              -- debugging
-                {-
-                pprTrace
-                        ("joinToTargets: making fixup code")
-                        (vcat   [ text "        in block: "     <> ppr block_id
-                                , text " jmp instruction: "     <> ppr instr
-                                , text "  src assignment: "     <> ppr src_assig
-                                , text " dest assignment: "     <> ppr dest_assig
-                                , text "  movement graph: "     <> ppr graph
-                                , text "   sccs of graph: "     <> ppr sccs
-                                , text ""])
-                        (return ())
-                -}
-                delta           <- getDeltaR
-                fixUpInstrs     <- concatMapM (handleComponent delta instr) sccs
-
-                -- make a new basic block containing the fixup code.
-                --      A the end of the current block we will jump to the fixup one,
-                --      then that will jump to our original destination.
-                fixup_block_id <- mkBlockId <$> getUniqueR
-                let block = BasicBlock fixup_block_id
-                                $ fixUpInstrs ++ mkJumpInstr dest
-
-                -- if we didn't need any fixups, then don't include the block
-                case fixUpInstrs of
-                 []     -> joinToTargets' block_live new_blocks block_id instr dests
-
-                 -- patch the original branch instruction so it goes to our
-                 --     fixup block instead.
-                 _      -> let  instr'  =  patchJumpInstr instr
-                                            (\bid -> if bid == dest
-                                                        then fixup_block_id
-                                                        else bid) -- no change!
-
-                           in do
-                                {- --debugging
-                                pprTrace "FixUpEdge info:"
-                                    (
-                                    text "inBlock:" <> ppr block_id $$
-                                    text "instr:" <> ppr instr $$
-                                    text "instr':" <> ppr instr' $$
-                                    text "fixup_block_id':" <>
-                                        ppr fixup_block_id $$
-                                    text "dest:" <> ppr dest
-                                    ) (return ())
-                                -}
-                                recordFixupBlock block_id fixup_block_id dest
-                                joinToTargets' block_live (block : new_blocks)
-                                               block_id instr' dests
-
-
--- | Construct a graph of register\/spill movements.
---
---      Cyclic components seem to occur only very rarely.
---
---      We cut some corners by not handling memory-to-memory moves.
---      This shouldn't happen because every temporary gets its own stack slot.
---
-makeRegMovementGraph :: RegMap Loc -> RegMap Loc -> [Node Loc Unique]
-makeRegMovementGraph adjusted_assig dest_assig
- = [ node       | (vreg, src) <- nonDetUFMToList adjusted_assig
-                    -- This is non-deterministic but we do not
-                    -- currently support deterministic code-generation.
-                    -- See Note [Unique Determinism and code generation]
-                    -- source reg might not be needed at the dest:
-                , Just loc <- [lookupUFM_Directly dest_assig vreg]
-                , node <- expandNode vreg src loc ]
-
-
--- | Expand out the destination, so InBoth destinations turn into
---      a combination of InReg and InMem.
-
---      The InBoth handling is a little tricky here.  If the destination is
---      InBoth, then we must ensure that the value ends up in both locations.
---      An InBoth  destination must conflict with an InReg or InMem source, so
---      we expand an InBoth destination as necessary.
---
---      An InBoth source is slightly different: we only care about the register
---      that the source value is in, so that we can move it to the destinations.
---
-expandNode
-        :: a
-        -> Loc -- ^ source of move
-        -> Loc -- ^ destination of move
-        -> [Node Loc a]
-expandNode vreg src@(Loc srcLoc srcFmt) dst@(Loc dstLoc dstFmt) =
-  case (srcLoc, dstLoc) of
-    (InReg srcReg, InBoth dstReg dstMem)
-        | srcReg == dstReg
-        -> [DigraphNode vreg src [Loc (InMem dstMem) dstFmt]]
-        | otherwise
-        -> [DigraphNode vreg src [Loc (InReg dstReg) dstFmt
-                                 ,Loc (InMem dstMem) dstFmt]]
-    (InMem srcMem, InBoth dstReg dstMem)
-        | srcMem == dstMem
-        -> [DigraphNode vreg src [Loc (InReg dstReg) dstFmt]]
-        | otherwise
-        -> [DigraphNode vreg src [Loc (InReg dstReg) dstFmt
-                                 ,Loc (InMem dstMem) dstFmt]]
-    (InBoth _ srcMem, InMem dstMem)
-        | srcMem == dstMem
-        -> [] -- guaranteed to be true
-    (InBoth srcReg _, InReg dstReg)
-        | srcReg == dstReg
-        -> []
-    (InBoth srcReg _, _)
-        -> expandNode vreg (Loc (InReg srcReg) srcFmt) dst
-    _
-      | srcLoc == dstLoc
-      -> []
-      | otherwise
-      -> [DigraphNode vreg src [dst]]
-
-
--- | Generate fixup code for a particular component in the move graph
---      This component tells us what values need to be moved to what
---      destinations. We have eliminated any possibility of single-node
---      cycles in expandNode above.
---
-handleComponent
         :: Instruction instr
-        => Int -> instr -> SCC (Node Loc Unique)
-        -> RegM freeRegs [instr]
+        => BlockId                      -- ^ id of the current block
+        -> instr                        -- ^ branch instr on the end of the source block.
 
--- If the graph is acyclic then we won't get the swapping problem below.
---      In this case we can just do the moves directly, and avoid having to
---      go via a spill slot.
+        -> RegM ([NatBasicBlock instr] -- fresh blocks of fixup code.
+                , instr)               -- the original branch
+                                       -- instruction, but maybe
+                                       -- patched to jump
+                                       -- to a fixup block first.
+
+joinToTargets id instr = case jumpDestsOfInstr instr of
+        -- none, as for most: tested here, where the test inlines at the call
+        []    -> return ([], instr)
+        dests -> joinToTargets' [] id instr dests
+
+-- | Join to the remaining destinations, with the fixup blocks made so far.
+joinToTargets' :: Instruction instr
+               => [NatBasicBlock instr] -> BlockId -> instr -> [BlockId]
+               -> RegM ([NatBasicBlock instr], instr)
+joinToTargets' new_blocks _ instr [] = return (new_blocks, instr)
+joinToTargets' new_blocks id instr (dest:dests) = do
+        fixUpInstrs <- joinToTarget dest
+        if null fixUpInstrs
+         then joinToTargets' new_blocks id instr dests
+         else do
+          -- instr' jumps to the fixup block wherever instr jumped to dest, so
+          -- dest's later occurrences in dests, a jump table's other entries for
+          -- it, make no block
+          fixup_block_id <- mkBlockId <$> getUniqueR
+          recordFixupBlock id fixup_block_id dest
+          let block  = BasicBlock fixup_block_id
+                         $ fixUpInstrs ++ mkJumpInstr dest
+              instr' = patchJumpInstr instr $ \bid ->
+                         if bid == dest then fixup_block_id else bid
+          joinToTargets' (block : new_blocks) id instr' (filter (/= dest) dests)
+
+-- | The code that puts each vreg live into the block where the assignment
+-- recorded for the block has it. The first jump to the block needs none: it
+-- records the current assignment (Note [The first jump into a block fixes its
+-- entry assignment]).
+joinToTarget :: Instruction instr => BlockId -> RegM [instr]
+joinToTarget dest = do
+        block_assig     <- getBlockAssigR
+        assig           <- getAssigR
+        case lookupBlockAssignment dest block_assig of
+          Just dest_assig
+            | dest_assig `holdsIn` assig -> return []
+            | otherwise -> fixupInstrs assig dest_assig
+          Nothing         -> do
+            RA_Context { rc_info = info } <- getContextR
+            let live = getUniqSet $ expectJust $
+                         mapLookup dest (li_regs info)
+                Assignment regs slots = assig
+            recordBlockAssigR dest $ Assignment (regs `intersectUFM` live)
+                                                (slots `intersectUFM` live)
+            return []
+
+
+{- Note [The first jump into a block fixes its entry assignment]
+   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Of the jumps into a block, the first that the allocator processes records
+the block's entry assignment (joinToTarget): where each vreg live into the block
+is, in a register, in its slot or in both. Every jump into the block that is
+processed later is made to conform to that assignment by fixup code
+(fixupInstrs), whatever its own assignment and however often its edge runs. So
+the order in which a block's predecessors are allocated decides where the moves
+run. The blocks come in dependency order, the path into a loop before the loop's
+body, and a loop's head takes the registers of the path into it. Its back edge
+pays for any difference at every iteration.
+
+BUG TODO #27800: a return continuation that enters a loop is allocated before
+the loop, whose edges can then run fixup code at every iteration.
+-}
+
+-- | Whether the second assignment has every vreg of the first where the first
+-- has it, whatever the formats.
+holdsIn :: Assignment -> Assignment -> Bool
+holdsIn (Assignment to_regs to_slots) (Assignment regs slots)
+  = isSubmapOfBy (\to held -> realReg to == realReg held)
+                 (ufmToIntMap to_regs) (ufmToIntMap regs)
+    && isSubmapOfBy (\_ _ -> True) (ufmToIntMap to_slots) (ufmToIntMap slots)
+
+-- | The instructions that take each vreg of the second assignment, a block's
+-- recorded one, from where the first has it to where the second does.
 --
-handleComponent delta _  (AcyclicSCC (DigraphNode vreg src dsts))
-        = concatMapM (makeMove delta vreg src) dsts
+-- A vreg has one run of slots and shares none
+-- (GHC.CmmToAsm.Reg.Linear.StackMap), so no value moves from slot to slot, the
+-- stores can come first, while every value is still in its register, and the
+-- loads last, into registers that no value has to leave any more.
+fixupInstrs :: Instruction instr => Assignment -> Assignment -> RegM [instr]
+fixupInstrs (Assignment regs slots) (Assignment to_regs to_slots) = do
+  stores <- sequence [ spillR SpillJoinRM vreg s fmt
+                     | (vreg, (RealRegUsage s _, fmt))
+                         <- both regs (to_slots `minusUFM` slots) ]
+  moves  <- moveRegs [ (s, d, (vreg, fmt))
+                     | (vreg, (RealRegUsage s _, RealRegUsage d fmt))
+                         <- both regs to_regs ]
+  loads  <- sequence [ loadR SpillJoinRM vreg d fmt
+                     | (vreg, (_, RealRegUsage d fmt))
+                         <- both slots (to_regs `minusUFM` regs) ]
+  return $ concat stores ++ moves ++ concat loads
+  where
+    -- the order of the uniques decides that of the instructions and where
+    -- moveRegs breaks a cycle (Note [Unique Determinism and code generation])
+    both from to = nonDetUFMToList (intersectUFM_C (,) from to)
 
+-- | Move values from the first registers to the second, all at once. Each is
+-- a vreg's, in the format given. No register is the source of two moves or the
+-- destination of two.
+moveRegs :: Instruction instr
+         => [(RealReg, RealReg, (Unique, Format))] -> RegM [instr]
+moveRegs all_moves = do
+  config <- getConfig
+  case partition (\(_, d, _) -> d `elem` sources) moves of
+    ([], []) -> return []
 
--- Handle some cyclic moves.
---      This can happen if we have two regs that need to be swapped.
---      eg:
---           vreg   source loc   dest loc
---          (vreg1, InReg r1,    [InReg r2])
---          (vreg2, InReg r2,    [InReg r1])
---
---      To avoid needing temp register, we just spill all the source regs, then
---      reaload them into their destination regs.
---
---      Note that we can not have cycles that involve memory locations as
---      sources as single destination because memory locations (stack slots)
---      are allocated exclusively for a virtual register and therefore can not
---      require a fixup.
---
-handleComponent delta instr
-        (CyclicSCC ((DigraphNode vreg (Loc (InReg sreg) scls) ((Loc (InReg dreg) dcls: _))) : rest))
-        -- dest list may have more than one element, if the reg is also InMem.
- = do
-        -- spill the source into its slot
-        (instrSpill, slot)
-                        <- spillR (RegWithFormat (RegReal sreg) scls) vreg
+    -- Only cycles are left. Where one instruction can, we swap the registers of
+    -- a move: the value that was in d is then in s, and the cycle is one move
+    -- shorter, or done. Elsewhere, to avoid needing a temp register, the value
+    -- of one move waits in its vreg's slot.
+    ((s, d, (vreg, fmt)) : rest, [])
+      | Just swap <- mkRegRegSwapInstr config (RegReal s) (RegReal d) -> do
+          recordSpill SpillJoinRR vreg
+          (swap :) <$> moveRegs [ (if s' == d then s else s', d', value)
+                                | (s', d', value) <- rest ]
+      | otherwise -> do
+          store  <- spillR SpillJoinRM vreg s fmt
+          instrs <- moveRegs rest
+          load   <- loadR SpillJoinRM vreg d fmt
+          return $ store ++ instrs ++ load
 
-        -- reload into destination reg
-        instrLoad       <- loadR (RegWithFormat (RegReal dreg) dcls) slot
-
-        remainingFixUps <- mapM (handleComponent delta instr)
-                                (movementGraphSCCs rest)
-
-        -- make sure to do all the reloads after all the spills,
-        --      so we don't end up clobbering the source values.
-        return (instrSpill ++ concat remainingFixUps ++ instrLoad)
-
-handleComponent _ _ (CyclicSCC _)
- = panic "Register Allocator: handleComponent cyclic"
-
--- Helper functions that use the @Ord (IgnoreFormat Loc)@ instance.
-
-equalIgnoringFormats :: [(Unique, Loc)] -> [(Unique, Loc)] -> Bool
-equalIgnoringFormats =
-  coerce $ (==) @[(Unique, IgnoreFormat Loc)]
-movementGraphSCCs :: [Node Loc Unique] -> [SCC (Node Loc Unique)]
-movementGraphSCCs =
-  coerce $ stronglyConnCompFromEdgedVerticesOrdR @(IgnoreFormat Loc) @Unique
-
--- | Move a vreg between these two locations.
---
-makeMove
-    :: Instruction instr
-    => Int           -- ^ current C stack delta
-    -> Unique        -- ^ unique of the vreg that we're moving
-    -> Loc -- ^ source location
-    -> Loc -- ^ destination location
-    -> RegM freeRegs [instr]  -- ^ move instruction
-
-makeMove delta vreg (Loc src _srcFmt) (Loc dst dstFmt)
- = do config <- getConfig
-      case (src, dst) of
-          (InReg s, InReg d) ->
-              do recordSpill (SpillJoinRR vreg)
-                 return $ [mkRegRegMoveInstr config dstFmt (RegReal s) (RegReal d)]
-          (InMem s, InReg d) ->
-              do recordSpill (SpillJoinRM vreg)
-                 return $ mkLoadInstr config (RegWithFormat (RegReal d) dstFmt) delta s
-          (InReg s, InMem d) ->
-              do recordSpill (SpillJoinRM vreg)
-                 return $ mkSpillInstr config (RegWithFormat (RegReal s) dstFmt) delta d
-          _ ->
-              -- we don't handle memory to memory moves.
-              -- they shouldn't happen because we don't share
-              -- stack slots between vregs.
-              pprPanic "makeMove: we don't handle mem->mem moves"
-                 (ppr vreg <+> parens (ppr src) <+> parens (ppr dst))
+    (blocked, ready) -> do
+      instrs <- forM ready $ \(s, d, (vreg, fmt)) -> do
+        recordSpill SpillJoinRR vreg
+        return $ mkRegRegMoveInstr config fmt (RegReal s) (RegReal d)
+      (instrs ++) <$> moveRegs blocked
+  where
+    moves   = [ move | move@(s, d, _) <- all_moves, s /= d ]
+    sources = [ s | (s, _, _) <- moves ]

@@ -1,0 +1,17 @@
+#include "Cmm.h"
+
+// A loop whose back edge rotates three variables in general-purpose registers
+// and swaps two in %xmm registers. These two are loaded at an integer format,
+// so the format does not tell that xchg cannot swap them.
+
+test (bits64 p) {
+    W_ n, a, b, c, t; D_ x, y, u;
+    n = 5; a = 1; b = 2; c = 3;
+    x = %relaxed D_[p]; y = %relaxed D_[p + 8];  // x < y
+  loop:
+    if (n == 0) { return (1000 * %fgt(x, y) + 100 * a + 10 * b + c); }
+    n = n - 1;
+    t = a; a = b; b = c; c = t;
+    u = x; x = y; y = u;
+    goto loop;
+}
