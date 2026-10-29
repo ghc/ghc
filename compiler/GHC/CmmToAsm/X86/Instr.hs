@@ -497,15 +497,15 @@ regUsageOfInstr platform instr
     SHR    fmt imm dst    -> usageRM fmt imm dst
     SHLD   fmt imm dst1 dst2 -> usageRMM fmt imm dst1 dst2
     SHRD   fmt imm dst1 dst2 -> usageRMM fmt imm dst1 dst2
-    BT     fmt _   src    -> mkRUR (use_R fmt src [])
+    BT     fmt _   src    -> mkRU (use_R fmt src []) []
     BTR    fmt off dst    -> usageRM fmt off dst
     BTS    fmt off dst    -> usageRM fmt off dst
     BTC    fmt off dst    -> usageRM fmt off dst
 
-    PUSH   fmt op         -> mkRUR (use_R fmt op [])
+    PUSH   fmt op         -> mkRU (use_R fmt op []) []
+    TEST   fmt src dst    -> mkRU (use_R fmt src $! use_R fmt dst []) []
+    CMP    fmt src dst    -> mkRU (use_R fmt src $! use_R fmt dst []) []
     POP    fmt op         -> mkRU [] (def_W fmt op)
-    TEST   fmt src dst    -> mkRUR (use_R fmt src $! use_R fmt dst [])
-    CMP    fmt src dst    -> mkRUR (use_R fmt src $! use_R fmt dst [])
     SETCC  _ op         -> mkRU [] (def_W II8 op)
     JXX    _ _          -> mkRU [] []
     JXX_GBL _ _         -> mkRU [] []
@@ -516,7 +516,7 @@ regUsageOfInstr platform instr
     CLTD   fmt          -> mkRU [mk fmt eax] [mk fmt edx]
     NOP                 -> mkRU [] []
 
-    X87Store _fmt  dst -> mkRUR (use_EA dst [])
+    X87Store _fmt  dst -> mkRU (useAddr platform dst []) []
 
     CVTSS2SD   src dst  -> mkRU [mk FF32 src] [mk FF64 dst]
     CVTSD2SS   src dst  -> mkRU [mk FF64 src] [mk FF32 dst]
@@ -545,7 +545,8 @@ regUsageOfInstr platform instr
     PDEP   fmt src mask dst -> mkRU (use_R fmt src $ use_R fmt mask []) [mk fmt dst]
     PEXT   fmt src mask dst -> mkRU (use_R fmt src $ use_R fmt mask []) [mk fmt dst]
 
-    FMA3 fmt _ _ src3 src2 dst -> usageFMA fmt src3 src2 dst
+    FMA3 fmt _ _ src3 src2 dst
+      -> mkRU (use_R fmt src3 [mk fmt src2, mk fmt dst]) [mk fmt dst]
 
     -- note: might be a better way to do this
     PREFETCH _  fmt src -> mkRU (use_R fmt src []) []
@@ -707,73 +708,44 @@ regUsageOfInstr platform instr
     -- are read.
 
     -- 2 operand form; first operand Read; second Written
-    usageRW :: HasDebugCallStack => Format -> Operand -> Operand -> RegUsage
-    usageRW fmt op (OpReg reg)      = mkRU (use_R fmt op []) [mk fmt reg]
-    usageRW fmt op (OpAddr ea)      = mkRUR (use_R fmt op $! use_EA ea [])
-    usageRW _ _ _                   = panic "X86.RegInfo.usageRW: no match"
+    usageRW :: Format -> Operand -> Operand -> RegUsage
+    usageRW fmt = usageRW' fmt fmt
 
-    usageRW' :: HasDebugCallStack => Format -> Format -> Operand -> Operand -> RegUsage
-    usageRW' fmt1 fmt2 op (OpReg reg) = mkRU (use_R fmt1 op []) [mk fmt2 reg]
-    usageRW' fmt1 _    op (OpAddr ea) = mkRUR (use_R fmt1 op $! use_EA ea [])
-    usageRW' _  _ _ _                 = panic "X86.RegInfo.usageRW: no match"
+    usageRW' :: Format -> Format -> Operand -> Operand -> RegUsage
+    usageRW' fmt1 fmt2 op dst@OpReg{} = mkRU (use_R fmt1 op []) (def_W fmt2 dst)
+    usageRW' fmt1 _    op dst         = usageRM fmt1 op dst  -- alike if OpAddr
 
     -- 2 operand form; first operand Read; second Modified
-    usageRM :: HasDebugCallStack => Format -> Operand -> Operand -> RegUsage
-    usageRM fmt op (OpReg reg)      = mkRU (use_R fmt op [mk fmt reg]) [mk fmt reg]
-    usageRM fmt op (OpAddr ea)      = mkRUR (use_R fmt op $! use_EA ea [])
-    usageRM _ _ _                   = panic "X86.RegInfo.usageRM: no match"
+    usageRM :: Format -> Operand -> Operand -> RegUsage
+    usageRM fmt op dst = mkRU (use_R fmt op $! use_R fmt dst []) (def_W fmt dst)
 
     -- 2 operand form; first operand Modified; second Modified
-    usageMM :: HasDebugCallStack => Format -> Operand -> Operand -> RegUsage
-    usageMM fmt (OpReg src) (OpReg dst) = mkRU [mk fmt src, mk fmt dst] [mk fmt src, mk fmt dst]
-    usageMM fmt (OpReg src) (OpAddr ea) = mkRU (use_EA ea [mk fmt src]) [mk fmt src]
-    usageMM fmt (OpAddr ea) (OpReg dst) = mkRU (use_EA ea [mk fmt dst]) [mk fmt dst]
-    usageMM _ _ _                       = panic "X86.RegInfo.usageMM: no match"
+    usageMM :: Format -> Operand -> Operand -> RegUsage
+    usageMM fmt dst1 dst2 =
+      mkRU (use_R fmt dst1 $! use_R fmt dst2 [])
+           (def_W fmt dst1 ++ def_W fmt dst2)
 
     -- 3 operand form; first operand Read; second Modified; third Modified
-    usageRMM :: HasDebugCallStack => Format -> Operand -> Operand -> Operand -> RegUsage
-    usageRMM fmt (OpReg src) (OpReg dst) (OpReg reg) = mkRU [mk fmt src, mk fmt dst, mk fmt reg] [mk fmt dst, mk fmt reg]
-    usageRMM fmt (OpReg src) (OpAddr ea) (OpReg reg) = mkRU (use_EA ea [mk fmt src, mk fmt reg]) [mk fmt reg]
-    usageRMM _ _ _ _                                 = panic "X86.RegInfo.usageRMM: no match"
-
-    -- 3 operand form of FMA instructions.
-    usageFMA :: HasDebugCallStack => Format -> Operand -> Reg -> Reg -> RegUsage
-    usageFMA fmt (OpReg src1) src2 dst =
-      mkRU [mk fmt src1, mk fmt src2, mk fmt dst] [mk fmt dst]
-    usageFMA fmt (OpAddr ea1) src2 dst
-      = mkRU (use_EA ea1 [mk fmt src2, mk fmt  dst]) [mk fmt dst]
-    usageFMA _ _ _ _
-      = panic "X86.RegInfo.usageFMA: no match"
+    usageRMM :: Format -> Operand -> Operand -> Operand -> RegUsage
+    usageRMM fmt src dst1 dst2 =
+      mkRU (use_R fmt src $! use_R fmt dst1 $! use_R fmt dst2 [])
+           (def_W fmt dst1 ++ def_W fmt dst2)
 
     -- 1 operand form; operand Modified
-    usageM :: HasDebugCallStack => Format -> Operand -> RegUsage
-    usageM fmt (OpReg reg) =
-      let r' = mk fmt reg
-      in mkRU [r'] [r']
-    usageM _ (OpAddr ea) = mkRUR (use_EA ea [])
-    usageM _ _ = panic "X86.RegInfo.usageM: no match"
+    usageM :: Format -> Operand -> RegUsage
+    usageM fmt op = mkRU (use_R fmt op []) (def_W fmt op)
 
     -- Registers defd when an operand is written.
-    def_W fmt (OpReg reg)         = [mk fmt reg]
-    def_W _   (OpAddr _ )         = []
-    def_W _   _                   = panic "X86.RegInfo.def_W: no match"
+    def_W !fmt (OpReg reg)        = [mk fmt reg]
+    def_W _    (OpAddr _ )        = []
+    def_W _    _                  = panic "X86.Instr.def_W: no match"
 
-    -- Registers used when an operand is read.
-    use_R :: HasDebugCallStack => Format -> Operand -> [RegWithFormat] -> [RegWithFormat]
-    use_R fmt (OpReg reg)  tl = mk fmt reg : tl
-    use_R _   (OpImm _)    tl = tl
-    use_R _   (OpAddr ea)  tl = use_EA ea tl
-
-    -- Registers used to compute an effective address.
-    use_EA (AddrBaseIndex base index _) tl =
-        use_base base $! use_index index tl
-        where use_base (EABaseReg r)  tl = mk addrFmt r : tl
-              use_base _              tl = tl
-              use_index EAIndexNone   tl = tl
-              use_index (EAIndex i _) tl = mk addrFmt i : tl
-
-    mkRUR :: [RegWithFormat] -> RegUsage
-    mkRUR src = mkRU src []
+    -- Registers used when an operand is read. The bangs here and in def_W spare
+    -- a thunk of mk's result.
+    use_R :: Format -> Operand -> [RegWithFormat] -> [RegWithFormat]
+    use_R !fmt (OpReg reg) tl = mk fmt reg : tl
+    use_R _    (OpImm _)   tl = tl
+    use_R _    (OpAddr ea) tl = useAddr platform ea tl
 
     mkRU :: [RegWithFormat] -> [RegWithFormat] -> RegUsage
     mkRU src dst = RU (keep src) (keep dst)
@@ -793,6 +765,19 @@ regUsageOfInstr platform instr
     mkFmt r = RegWithFormat r $ case targetClassOfReg platform r of
       RcInteger -> addrFmt
       RcFloatOrVector -> FF64
+
+-- Add the registers of an address to those an instruction reads. The ones mkRU
+-- would drop, as Sp and Hp, are left out here to spare it a copy of the list.
+-- This is not local to regUsageOfInstr, where GHC would build a closure of it
+-- at every call.
+useAddr :: Platform -> AddrMode -> [RegWithFormat] -> [RegWithFormat]
+useAddr platform (AddrBaseIndex base ix _) tl
+  | EABaseReg r <- base, interesting platform r = RegWithFormat r fmt : tl'
+  | otherwise = tl'
+  where
+    !tl' | EAIndex r _ <- ix, interesting platform r = RegWithFormat r fmt : tl
+         | otherwise = tl
+    !fmt = archWordFormat (target32Bit platform)
 
 -- | Applies the supplied function to all registers in instructions.
 -- Typically used to change virtual registers to real registers.
