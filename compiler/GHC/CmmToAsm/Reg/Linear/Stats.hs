@@ -42,7 +42,7 @@ countRegRegMovesNat
         => Platform
         -> NatCmmDecl statics instr -> Int
 
-countRegRegMovesNat platform cmm
+countRegRegMovesNat _ cmm
         = execState (mapGenBlockTopM countBlock cmm) 0
  where
         countBlock b@(BasicBlock _ instrs)
@@ -50,7 +50,7 @@ countRegRegMovesNat platform cmm
                 return  b
 
         countInstr instr
-                | Just _        <- takeRegRegMoveInstr platform instr
+                | Just _        <- takeRegRegMoveInstr instr
                 = do    modify (+ 1)
                         return instr
 

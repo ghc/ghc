@@ -163,13 +163,13 @@ regAlloc _ (CmmData sec d)
                 , Nothing
                 , Nothing )
 
-regAlloc _ (CmmProc (LiveInfo info _ _ _) lbl live [])
+regAlloc _ (CmmProc (LiveInfo info _ _ _ _) lbl live [])
         = return ( CmmProc info lbl live (ListGraph [])
                  , Nothing
                  , Nothing )
 
 regAlloc config (CmmProc static lbl live sccs)
-        | LiveInfo info entry_ids@(first_id:_) block_live _ <- static
+        | LiveInfo info entry_ids@(first_id:_) block_live _ _ <- static
         = do
                 -- do register allocation on each component.
                 !(!final_blocks, !stats, !stack_use)
@@ -368,7 +368,7 @@ initBlock id block_live
                             setFreeRegsR    (frInitFreeRegs platform)
                           Just live ->
                             setFreeRegsR $ foldl' (flip frAllocateReg) (frInitFreeRegs platform)
-                                                  (nonDetEltsUniqSet $ takeRealRegs $ getRegs live)
+                                                  [ r | RegReal r <- nonDetEltsUniqSet live ]
                             -- See Note [Unique Determinism and code generation]
                         setAssigR       emptyRegMap
 
@@ -414,19 +414,23 @@ raInsn
                 ( [instr]                       -- new instructions
                 , [NatBasicBlock instr])        -- extra fixup blocks
 
-raInsn _     new_instrs _ (LiveInstr ii Nothing)
-        | Just n        <- takeDeltaInstr ii
+raInsn _     new_instrs _ LiveInstr { liveInstr = i }
+        | Just n        <- takeDeltaInstr i
         = do    setDeltaR n
                 return (new_instrs, [])
 
-raInsn _     new_instrs _ (LiveInstr ii@(Instr i) Nothing)
-        | isMetaInstr ii
+        | isMetaInstr i
         = return (i : new_instrs, [])
 
 
-raInsn block_live new_instrs id (LiveInstr (Instr instr) (Just live))
+raInsn block_live new_instrs id live@LiveInstr { liveInstr = instr }
  = do
-    platform <- getPlatform
+    let -- a register that only a jump's targets need dies at the jump too
+        for_targets = unionManyUniqSets
+                        [ mapFindWithDefault emptyUniqSet target block_live
+                        | target <- jumpDestsOfInstr instr ]
+        r_dying     = liveDieRead live `unionUniqSets`
+                        (for_targets `minusUniqSet` liveAfter live)
     assig    <- getAssigR
 
     -- If we have a reg->reg move between virtual registers, where the
@@ -436,8 +440,9 @@ raInsn block_live new_instrs id (LiveInstr (Instr instr) (Just live))
     -- then we can eliminate the instruction.
     -- (we can't eliminate it if the source register is on the stack, because
     --  we do not want to use one spill slot for different virtual registers)
-    case takeRegRegMoveInstr platform instr of
-        Just (src,dst)  | Just fmt <- lookupReg src (liveDieRead live),
+    case takeRegRegMoveInstr instr of
+        Just (src,dst)  | src `elementOfUniqSet` liveDieRead live,
+                          RU _ (RegWithFormat _ fmt : _) <- liveUsage live,
                           isVirtualReg dst,
                           not (dst `elemUFM` assig),
                           isRealReg src || isInReg src assig -> do
@@ -461,15 +466,10 @@ raInsn block_live new_instrs id (LiveInstr (Instr instr) (Just live))
            return (new_instrs, [])
 
         _ -> genRaInsn block_live new_instrs id instr
-                        (map regWithFormat_reg $ nonDetEltsUniqSet $ getRegs $ liveDieRead live)
-                        (map regWithFormat_reg $ nonDetEltsUniqSet $ getRegs $ liveDieWrite live)
+                        (nonDetEltsUniqSet r_dying)
+                        (nonDetEltsUniqSet $ liveDieWrite live)
                         -- See Note [Unique Determinism and code generation]
 
-raInsn _ _ _ instr
-        = do
-            platform <- getPlatform
-            let instr' = fmap (pprInstr platform) instr
-            pprPanic "raInsn" (text "no match for:" <> ppr instr')
 
 -- ToDo: what can we do about
 --
@@ -580,7 +580,7 @@ genRaInsn block_live new_instrs block_id instr r_dying w_dying = do
 
         patched_instr :: instr
         patched_instr
-                = patchRegsOfInstr platform adjusted_instr patchLookup
+                = patchRegsOfInstr adjusted_instr patchLookup
 
         patchLookup :: Reg -> Reg
         patchLookup x
@@ -594,7 +594,7 @@ genRaInsn block_live new_instrs block_id instr r_dying w_dying = do
     -- erase reg->reg moves where the source and destination are the same.
     --  If the src temp didn't die in this instr but happened to be allocated
     --  to the same real reg as the destination, then we can erase the move anyway.
-    let squashed_instr  = case takeRegRegMoveInstr platform patched_instr of
+    let squashed_instr  = case takeRegRegMoveInstr patched_instr of
                                 Just (src, dst)
                                  | src == dst   -> []
                                 _               -> [patched_instr]
@@ -894,7 +894,7 @@ allocRegsAndSpill_spill :: (FR freeRegs, Instruction instr)
 allocRegsAndSpill_spill reading keep spills alloc r@(VirtualRegWithFormat vr vrFmt) rs assig spill_loc
  = do   platform <- getPlatform
         freeRegs <- getFreeRegsR
-        let regclass = classOfVirtualReg (platformArch platform) vr
+        let regclass = classOfVirtualReg vr
             freeRegs_thisClass = frGetFreeRegs regclass freeRegs :: [RealReg]
 
         -- Can we put the variable into a register it already was?
@@ -1044,17 +1044,11 @@ alllocated registers:
     When we write to a register 'r' at format 'fmt', we consider the register
     to hold that format going forwards.
 
-    (In cases where a partial write is desired, the move instruction should
-     specify that the destination format is the full register, even if, say,
-     the instruction only writes to the low 64 bits of the register.
-     See also Wrinkle [Don't allow scalar partial writes] in
-     Note [Register formats in liveness analysis] in GHC.CmmToAsm.Reg.Liveness.)
+    (An instruction that keeps a part of the register that is wanted later must
+     have the format of the full register as its destination's, and must list
+     the register as read: see Regs in GHC.CmmToAsm.Reg.Liveness.)
 
   RF2. Reads from a register do not redefine its format.
-
-    Generally speaking, as explained in Note [Register formats in liveness analysis]
-    in GHC.CmmToAsm.Reg.Liveness, when computing the used format from a collection
-    of reads, we take a least upper bound.
 
 It is particularly important to get (RF1) correct, as otherwise we can end up in
 the situation of T26411b, where code such as

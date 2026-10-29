@@ -69,8 +69,8 @@ type Slot = Int
 cleanSpills
         :: Instruction instr
         => NCGConfig
-        -> LiveCmmDecl statics instr
-        -> LiveCmmDecl statics instr
+        -> LiveCmmDecl statics (InstrSR instr)
+        -> LiveCmmDecl statics (InstrSR instr)
 
 cleanSpills config cmm
         = evalState (cleanSpin config 0 cmm) initCleanS
@@ -81,8 +81,8 @@ cleanSpin
         :: Instruction instr
         => NCGConfig
         -> Int                              -- ^ Iteration number for the cleaner.
-        -> LiveCmmDecl statics instr        -- ^ Liveness annotated code to clean.
-        -> CleanM (LiveCmmDecl statics instr)
+        -> LiveCmmDecl statics (InstrSR instr) -- ^ Liveness annotated code to clean.
+        -> CleanM (LiveCmmDecl statics (InstrSR instr))
 
 cleanSpin config spinCount code
  = do
@@ -123,8 +123,8 @@ cleanSpin config spinCount code
 cleanBlockForward
         :: Instruction instr
         => NCGConfig
-        -> LiveBasicBlock instr
-        -> CleanM (LiveBasicBlock instr)
+        -> LiveBasicBlock (InstrSR instr)
+        -> CleanM (LiveBasicBlock (InstrSR instr))
 
 cleanBlockForward config (BasicBlock blockId instrs)
  = do
@@ -151,9 +151,10 @@ cleanForward
         -> BlockId                  -- ^ the block that we're currently in
         -> Assoc Store              -- ^ two store locations are associated if
                                     --     they have the same value
-        -> [LiveInstr instr]        -- ^ acc
-        -> [LiveInstr instr]        -- ^ instrs to clean (in backwards order)
-        -> CleanM [LiveInstr instr] -- ^ cleaned instrs  (in forward   order)
+        -> [LiveInstr (InstrSR instr)] -- ^ acc
+        -> [LiveInstr (InstrSR instr)] -- ^ instrs to clean (in backwards order)
+        -> CleanM [LiveInstr (InstrSR instr)]
+                                    -- ^ cleaned instrs  (in forward   order)
 
 cleanForward _ _ _ acc []
         = return acc
@@ -161,17 +162,17 @@ cleanForward _ _ _ acc []
 -- Rewrite live range joins via spill slots to just a spill and a reg-reg move
 -- hopefully the spill will be also be cleaned in the next pass
 cleanForward config blockId assoc acc (li1 : li2 : instrs)
-        | LiveInstr (SPILL  reg1  slot1) _ <- li1
-        , LiveInstr (RELOAD slot2 reg2)  _ <- li2
+        | SPILL  reg1  slot1 <- liveInstr li1
+        , RELOAD slot2 reg2  <- liveInstr li2
         , slot1 == slot2
         = do
                 modify $ \s -> s { sCleanedReloadsAcc = sCleanedReloadsAcc s + 1 }
                 cleanForward config blockId assoc acc
-                 $ li1 : LiveInstr (mkRegRegMoveInstr config (regWithFormat_format reg2) (regWithFormat_reg reg1) (regWithFormat_reg reg2)) Nothing
+                 $ li1 : unannotated (mkRegRegMoveInstr config (regWithFormat_format reg2) (regWithFormat_reg reg1) (regWithFormat_reg reg2))
                        : instrs
 
-cleanForward config blockId assoc acc (li@(LiveInstr i1 _) : instrs)
-        | Just (r1, r2) <- takeRegRegMoveInstr (ncgPlatform config) i1
+cleanForward config blockId assoc acc (li : instrs)
+        | Just (r1, r2) <- takeRegRegMoveInstr (liveInstr li)
         = if r1 == r2
                 -- Erase any left over nop reg reg moves while we're here
                 -- this will also catch any nop moves that the previous case
@@ -190,14 +191,14 @@ cleanForward config blockId assoc acc (li@(LiveInstr i1 _) : instrs)
 cleanForward config blockId assoc acc (li : instrs)
 
         -- Update association due to the spill.
-        | LiveInstr (SPILL reg slot) _  <- li
+        | SPILL reg slot        <- liveInstr li
         = let   assoc'  = addAssoc (SReg $ regWithFormat_reg reg)  (SSlot slot)
                         $ delAssoc (SSlot slot)
                         $ assoc
           in    cleanForward config blockId assoc' (li : acc) instrs
 
         -- Clean a reload instr.
-        | LiveInstr (RELOAD{}) _        <- li
+        | RELOAD{}              <- liveInstr li
         = do    (assoc', mli)   <- cleanReload config blockId assoc li
                 case mli of
                  Nothing        -> cleanForward config blockId assoc' acc
@@ -207,15 +208,13 @@ cleanForward config blockId assoc acc (li : instrs)
                                                 instrs
 
         -- Remember the association over a jump.
-        | LiveInstr instr _     <- li
-        , targets               <- jumpDestsOfInstr instr
+        | targets               <- jumpDestsOfInstr (liveInstr li)
         , not $ null targets
         = do    mapM_ (accJumpValid assoc) targets
                 cleanForward config blockId assoc (li : acc) instrs
 
         -- Writing to a reg changes its value.
-        | LiveInstr instr _     <- li
-        , RU _ written          <- regUsageOfInstr (ncgPlatform config) instr
+        | RU _ written          <- regUsageOfInstr (ncgPlatform config) (liveInstr li)
         = let assoc'    = foldr delAssoc assoc (map SReg $ nub $ map regWithFormat_reg written)
           in  cleanForward config blockId assoc' (li : acc) instrs
 
@@ -227,10 +226,10 @@ cleanReload
         => NCGConfig
         -> BlockId
         -> Assoc Store
-        -> LiveInstr instr
-        -> CleanM (Assoc Store, Maybe (LiveInstr instr))
+        -> LiveInstr (InstrSR instr)
+        -> CleanM (Assoc Store, Maybe (LiveInstr (InstrSR instr)))
 
-cleanReload config blockId assoc li@(LiveInstr (RELOAD slot (RegWithFormat reg fmt)) _)
+cleanReload config blockId assoc li@LiveInstr { liveInstr = RELOAD slot (RegWithFormat reg fmt) }
 
         -- If the reg we're reloading already has the same value as the slot
         --      then we can erase the instruction outright.
@@ -248,7 +247,7 @@ cleanReload config blockId assoc li@(LiveInstr (RELOAD slot (RegWithFormat reg f
                                 $ assoc
 
                 return  ( assoc'
-                        , Just $ LiveInstr (mkRegRegMoveInstr config fmt reg2 reg) Nothing )
+                        , Just $ unannotated (mkRegRegMoveInstr config fmt reg2 reg) )
 
         -- Gotta keep this instr.
         | otherwise
@@ -302,8 +301,8 @@ cleanReload _ _ _ _
 --
 cleanTopBackward
         :: Instruction instr
-        => LiveCmmDecl statics instr
-        -> CleanM (LiveCmmDecl statics instr)
+        => LiveCmmDecl statics (InstrSR instr)
+        -> CleanM (LiveCmmDecl statics (InstrSR instr))
 
 cleanTopBackward cmm
  = case cmm of
@@ -311,16 +310,15 @@ cleanTopBackward cmm
          -> return cmm
 
         CmmProc info label live sccs
-         | LiveInfo _ _ _ liveSlotsOnEntry <- info
-         -> do  sccs'   <- mapM (mapSCCM (cleanBlockBackward liveSlotsOnEntry)) sccs
+         -> do  sccs'   <- mapM (mapM (cleanBlockBackward (li_slots info))) sccs
                 return  $ CmmProc info label live sccs'
 
 
 cleanBlockBackward
         :: Instruction instr
         => BlockMap IntSet
-        -> LiveBasicBlock instr
-        -> CleanM (LiveBasicBlock instr)
+        -> LiveBasicBlock (InstrSR instr)
+        -> CleanM (LiveBasicBlock (InstrSR instr))
 
 cleanBlockBackward liveSlotsOnEntry (BasicBlock blockId instrs)
  = do   instrs_spill    <- cleanBackward liveSlotsOnEntry  emptyUniqSet  [] instrs
@@ -332,9 +330,10 @@ cleanBackward
         :: Instruction instr
         => BlockMap IntSet          -- ^ Slots live on entry to each block
         -> UniqSet Int              -- ^ Slots that have been spilled, but not reloaded from
-        -> [LiveInstr instr]        -- ^ acc
-        -> [LiveInstr instr]        -- ^ Instrs to clean (in forwards order)
-        -> CleanM [LiveInstr instr] -- ^ Cleaned instrs  (in backwards order)
+        -> [LiveInstr (InstrSR instr)] -- ^ acc
+        -> [LiveInstr (InstrSR instr)] -- ^ Instrs to clean (in forwards order)
+        -> CleanM [LiveInstr (InstrSR instr)]
+                                    -- ^ Cleaned instrs  (in backwards order)
 
 cleanBackward liveSlotsOnEntry noReloads acc lis
  = do   reloadedBy      <- gets sReloadedBy
@@ -346,9 +345,9 @@ cleanBackward'
         => BlockMap IntSet
         -> UniqFM Store [BlockId]
         -> UniqSet Int
-        -> [LiveInstr instr]
-        -> [LiveInstr instr]
-        -> State CleanS [LiveInstr instr]
+        -> [LiveInstr (InstrSR instr)]
+        -> [LiveInstr (InstrSR instr)]
+        -> State CleanS [LiveInstr (InstrSR instr)]
 
 cleanBackward' _ _ _      acc []
         = return  acc
@@ -356,12 +355,12 @@ cleanBackward' _ _ _      acc []
 cleanBackward' liveSlotsOnEntry reloadedBy noReloads acc (li : instrs)
 
         -- If nothing ever reloads from this slot then we don't need the spill.
-        | LiveInstr (SPILL _ slot) _    <- li
+        | SPILL _ slot  <- liveInstr li
         , Nothing       <- lookupUFM reloadedBy (SSlot slot)
         = do    modify $ \s -> s { sCleanedSpillsAcc = sCleanedSpillsAcc s + 1 }
                 cleanBackward liveSlotsOnEntry noReloads acc instrs
 
-        | LiveInstr (SPILL _ slot) _    <- li
+        | SPILL _ slot  <- liveInstr li
         = if elementOfUniqSet slot noReloads
 
            -- We can erase this spill because the slot won't be read until
@@ -376,7 +375,7 @@ cleanBackward' liveSlotsOnEntry reloadedBy noReloads acc (li : instrs)
                 cleanBackward liveSlotsOnEntry noReloads' (li : acc) instrs
 
         -- if we reload from a slot then it's no longer unused
-        | LiveInstr (RELOAD slot _) _   <- li
+        | RELOAD slot _         <- liveInstr li
         , noReloads'            <- delOneFromUniqSet noReloads slot
         = cleanBackward liveSlotsOnEntry noReloads' (li : acc) instrs
 
@@ -386,8 +385,7 @@ cleanBackward' liveSlotsOnEntry reloadedBy noReloads acc (li : instrs)
         --       If the target block _ever_ used the slot then we assume
         --       it always does, but if those reloads are cleaned the slot
         --       liveness map doesn't get updated.
-        | LiveInstr instr _     <- li
-        , targets               <- jumpDestsOfInstr instr
+        | targets               <- jumpDestsOfInstr (liveInstr li)
         = do
                 let slotsReloadedByTargets
                         = IntSet.unions

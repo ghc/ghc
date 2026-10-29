@@ -14,36 +14,34 @@ module GHC.CmmToAsm.Reg.Liveness (
         LiveCmmDecl,
         InstrSR   (..),
         LiveInstr (..),
-        Liveness (..),
+        unannotated,
+        liveBorn,
+        liveDieRead,
+        liveDieWrite,
         LiveInfo (..),
         LiveBasicBlock,
+        Regs,
 
-        mapBlockTop,    mapBlockTopM,   mapSCCM,
-        mapGenBlockTop, mapGenBlockTopM,
+        mapBlockTopM,
+        mapGenBlockTopM,
         mapLiveCmmDecl, pprLiveCmmDecl,
         stripLive,
         stripLiveBlock,
-        slurpConflicts,
+        liveSets,
         slurpReloadCoalesce,
-        eraseDeltasLive,
         patchEraseLive,
-        patchRegsLiveInstr,
-        reverseBlocksInTops,
         regLiveness,
-        cmmTopLiveness,
+        cmmTopLiveness
 
-        module GHC.CmmToAsm.Reg.Regs
   ) where
 import GHC.Prelude
 
 import GHC.Platform.Reg
 import GHC.CmmToAsm.Instr
-import GHC.CmmToAsm.CFG
 import GHC.CmmToAsm.Config
 import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Types
 import GHC.CmmToAsm.Utils
-import GHC.CmmToAsm.Reg.Regs
 
 import GHC.Cmm.BlockId
 import GHC.Cmm.Dataflow.Label
@@ -58,11 +56,10 @@ import GHC.Platform
 import GHC.Types.Unique (Uniquable(..))
 import GHC.Types.Unique.Set
 import GHC.Types.Unique.FM
-import GHC.Types.Unique.DSM
 import GHC.Data.Bag
 import GHC.Utils.Monad.StrictState
 
-import Data.List (mapAccumL, sortOn)
+import Data.List (sortOn, (\\))
 import Data.Maybe
 import Data.IntSet              (IntSet)
 import GHC.Utils.Misc
@@ -70,16 +67,22 @@ import GHC.Utils.Misc
 -----------------------------------------------------------------------------
 
 -- | Map from some kind of register to a.
---
--- While we give the type for keys as Reg which is the common case
--- sometimes we end up using VirtualReq or naked Uniques.
--- See Note [UniqFM and the register allocator]
 type RegMap a = UniqFM Reg a
 
 emptyRegMap :: RegMap a
 emptyRegMap = emptyUFM
 
 type BlockMap a = LabelMap a
+
+-- | A set of live registers. It says nothing of their formats: every write ends
+-- the liveness of a register's old value, so an instruction that keeps a part
+-- of that value for later must list the register as read too. See (RF1) in Note
+-- [Allocated register formats] in GHC.CmmToAsm.Reg.Linear.
+type Regs = UniqSet Reg
+
+addRegs, delRegs :: Regs -> [RegWithFormat] -> Regs
+addRegs = foldl' (\ rs (RegWithFormat r _) -> addOneToUniqSet rs r)
+delRegs = foldl' (\ rs (RegWithFormat r _) -> delOneFromUniqSet rs r)
 
 type SlotMap a = UniqFM Slot a
 
@@ -93,7 +96,7 @@ type LiveCmmDecl statics instr
                 [SCC (LiveBasicBlock instr)]
 
 
--- | The register allocator also wants to use SPILL/RELOAD meta instructions,
+-- | The graph allocator also wants to use SPILL/RELOAD meta instructions,
 --   so we'll keep those here.
 data InstrSR instr
         -- | A real machine instruction
@@ -114,9 +117,9 @@ instance Instruction instr => Instruction (InstrSR instr) where
                 SPILL  reg _  -> RU [reg] []
                 RELOAD _ reg  -> RU [] [reg]
 
-        patchRegsOfInstr platform i f
+        patchRegsOfInstr i f
          = case i of
-                Instr instr     -> Instr (patchRegsOfInstr platform instr f)
+                Instr instr     -> Instr (patchRegsOfInstr instr f)
                 SPILL  reg slot -> SPILL (updReg f reg) slot
                 RELOAD slot reg -> RELOAD slot (updReg f reg)
           where
@@ -159,9 +162,9 @@ instance Instruction instr => Instruction (InstrSR instr) where
         mkRegRegMoveInstr platform fmt r1 r2
             = Instr (mkRegRegMoveInstr platform fmt r1 r2)
 
-        takeRegRegMoveInstr platform i
+        takeRegRegMoveInstr i
          = case i of
-                Instr instr     -> takeRegRegMoveInstr platform instr
+                Instr instr     -> takeRegRegMoveInstr instr
                 _               -> Nothing
 
         mkJumpInstr target      = map Instr (mkJumpInstr target)
@@ -179,31 +182,53 @@ instance Instruction instr => Instruction (InstrSR instr) where
 
 -- | An instruction with liveness information.
 data LiveInstr instr
-        = LiveInstr (InstrSR instr) (Maybe Liveness)
+        = LiveInstr
+        { liveInstr     :: !instr
+        , liveUsage     :: !RegUsage -- ^ what 'regUsageOfInstr' gives for this instruction,
+                                     --   'noUsage' for a meta instruction and for one that is 'unannotated'.
+        , liveAfter     :: !Regs     -- ^ the registers live on entry to the block's next instruction;
+                                     --   after a jump, not those that only its targets need.
+        }
         deriving (Functor)
 
--- | Liveness information.
---   The regs which die are ones which are no longer live in the *next* instruction
---   in this sequence.
---   (NB. if the instruction is a jump, these registers might still be live
---   at the jump target(s) - you have to check the liveness at the destination
---   block to find out).
+-- | An instruction that the graph allocator changed or added, for which
+--   no liveness was computed since: 'regLiveness' does that after a spill.
+unannotated :: instr -> LiveInstr instr
+unannotated instr
+        = LiveInstr instr noUsage emptyUniqSet
 
-data Liveness
-        = Liveness
-        { liveBorn      :: Regs      -- ^ registers born in this instruction (written to for first time).
-        , liveDieRead   :: Regs      -- ^ registers that died because they were read for the last time.
-        , liveDieWrite  :: Regs }    -- ^ registers that died because they were clobbered by something.
+-- | Registers born in this instruction (written and not read).
+liveBorn :: LiveInstr instr -> Regs
+liveBorn LiveInstr { liveUsage = RU read written }
+        = addRegs emptyUniqSet written `delRegs` read
+
+-- | Registers that died because the block read them for the last time; a jump's
+--   targets may still need them. One that only the targets need is not among
+--   them: the linear allocator adds it (raInsn).
+liveDieRead :: LiveInstr instr -> Regs
+liveDieRead LiveInstr { liveUsage = RU read written, liveAfter = after }
+        = mkUniqSet [ r | RegWithFormat r _ <- read
+                        , not $ any (\ w -> getUnique w == getUnique r) written
+                        , not $ r `elementOfUniqSet` after ]
+
+-- | Registers that died because they were clobbered by something.
+liveDieWrite :: LiveInstr instr -> Regs
+liveDieWrite LiveInstr { liveUsage = RU _ written, liveAfter = after }
+        = mkUniqSet [ r | RegWithFormat r _ <- written
+                        , not $ r `elementOfUniqSet` after ]
 
 
 -- | Stash regs live on entry to each basic block in the info part of the cmm code.
 data LiveInfo
         = LiveInfo
-                (LabelMap RawCmmStatics)  -- cmm info table static stuff
-                [BlockId]                 -- entry points (first one is the
-                                          -- entry point for the proc).
-                (BlockMap Regs)       -- argument locals live on entry to this block
-                (BlockMap IntSet)         -- stack slots live on entry to this block
+        { li_statics :: LabelMap RawCmmStatics -- ^ cmm info table static stuff
+        , li_entries :: [BlockId]              -- ^ entry points (first one is the
+                                               --   entry point for the proc; none
+                                               --   where the proc has no blocks).
+        , li_regs    :: BlockMap Regs          -- ^ registers live on entry to this block, virtual and real
+        , li_slots   :: BlockMap IntSet        -- ^ stack slots live on entry to this block
+        , li_targets :: BlockMap [BlockId]     -- ^ each block's jump targets
+        }
 
 
 -- | A basic block with liveness information.
@@ -233,23 +258,23 @@ instance Outputable instr
                 comma,
                 ppr reg]
 
+instance OutputableP env instr => OutputableP env (InstrSR instr) where
+   pdoc env i = ppr (fmap (pdoc env) i)
+
 instance Outputable instr
       => Outputable (LiveInstr instr) where
 
-        ppr (LiveInstr instr Nothing)
-         = ppr instr
-
-        ppr (LiveInstr instr (Just live))
-         =  ppr instr
+        ppr li
+         =  ppr (liveInstr li)
                 $$ (nest 8
                         $ vcat
-                        [ pprRegs (text "# born:    ") (liveBorn live)
-                        , pprRegs (text "# r_dying: ") (liveDieRead live)
-                        , pprRegs (text "# w_dying: ") (liveDieWrite live) ]
+                        [ pprRegs (text "# born:    ") (liveBorn li)
+                        , pprRegs (text "# r_dying: ") (liveDieRead li)
+                        , pprRegs (text "# w_dying: ") (liveDieWrite li) ]
                     $+$ space)
 
          where  pprRegs :: SDoc -> Regs -> SDoc
-                pprRegs name ( Regs regs )
+                pprRegs name regs
                  | isEmptyUniqSet regs  = empty
                  | otherwise            = name <>
                      (pprUFM (getUniqSet regs) (hcat . punctuate space . map ppr))
@@ -258,23 +283,13 @@ instance OutputableP env instr => OutputableP env (LiveInstr instr) where
    pdoc env i = ppr (fmap (pdoc env) i)
 
 instance OutputableP Platform LiveInfo where
-    pdoc env (LiveInfo mb_static entryIds liveVRegsOnEntry liveSlotsOnEntry)
-        =  (pdoc env mb_static)
-        $$ text "# entryIds         = " <> ppr entryIds
-        $$ text "# liveVRegsOnEntry = " <> ppr liveVRegsOnEntry
-        $$ text "# liveSlotsOnEntry = " <> ppr liveSlotsOnEntry
+    pdoc env info
+        =  (pdoc env (li_statics info))
+        $$ text "# entryIds         = " <> ppr (li_entries info)
+        $$ text "# liveVRegsOnEntry = " <> ppr (li_regs info)
+        $$ text "# liveSlotsOnEntry = " <> ppr (li_slots info)
 
 
-
-
--- | map a function across all the basic blocks in this code
---
-mapBlockTop
-        :: (LiveBasicBlock instr -> LiveBasicBlock instr)
-        -> LiveCmmDecl statics instr -> LiveCmmDecl statics instr
-
-mapBlockTop f cmm
-        = evalState (mapBlockTopM (\x -> return $ f x) cmm) ()
 
 
 -- | map a function across all the basic blocks in this code (monadic version)
@@ -288,26 +303,8 @@ mapBlockTopM _ cmm@(CmmData{})
         = return cmm
 
 mapBlockTopM f (CmmProc header label live sccs)
- = do   sccs'   <- mapM (mapSCCM f) sccs
+ = do   sccs'   <- mapM (mapM f) sccs
         return  $ CmmProc header label live sccs'
-
-mapSCCM :: Monad m => (a -> m b) -> SCC a -> m (SCC b)
-mapSCCM f (AcyclicSCC x)
- = do   x'      <- f x
-        return  $ AcyclicSCC x'
-
-mapSCCM f (CyclicSCC xs)
- = do   xs'     <- mapM f xs
-        return  $ CyclicSCC xs'
-
-
--- map a function across all the basic blocks in this code
-mapGenBlockTop
-        :: (GenBasicBlock             i -> GenBasicBlock            i)
-        -> (GenCmmDecl d h (ListGraph i) -> GenCmmDecl d h (ListGraph i))
-
-mapGenBlockTop f cmm
-        = evalState (mapGenBlockTopM (\x -> return $ f x) cmm) ()
 
 
 -- | map a function across all the basic blocks in this code (monadic version)
@@ -324,73 +321,19 @@ mapGenBlockTopM f (CmmProc header label live (ListGraph blocks))
         return  $ CmmProc header label live (ListGraph blocks')
 
 
--- | Slurp out the list of register conflicts and reg-reg moves from this top level thing.
---   Slurping of conflicts and moves is wrapped up together so we don't have
---   to make two passes over the same code when we want to build the graph.
---
-slurpConflicts
-        :: Instruction instr
-        => Platform
-        -> LiveCmmDecl statics instr
-        -> (Bag Regs, Bag (Reg, Reg))
-
-slurpConflicts platform live
-        = slurpCmm (emptyBag, emptyBag) live
-
- where  slurpCmm   rs  CmmData{}                = rs
-        slurpCmm   rs (CmmProc info _ _ sccs)
-                = foldl' (slurpSCC info) rs sccs
-
-        slurpSCC  info rs (AcyclicSCC b)
-                = slurpBlock info rs b
-
-        slurpSCC  info rs (CyclicSCC bs)
-                = foldl'  (slurpBlock info) rs bs
-
-        slurpBlock info rs (BasicBlock blockId instrs)
-                | LiveInfo _ _ blockLive _        <- info
-                , Just rsLiveEntry                <- mapLookup blockId blockLive
-                , (conflicts, moves)              <- slurpLIs rsLiveEntry rs instrs
-                = (consBag rsLiveEntry conflicts, moves)
-
-                | otherwise
-                = panic "Liveness.slurpConflicts: bad block"
-
-        slurpLIs rsLive (conflicts, moves) []
-                = (consBag rsLive conflicts, moves)
-
-        slurpLIs rsLive rs (LiveInstr _ Nothing     : lis)
-                = slurpLIs rsLive rs lis
-
-        slurpLIs rsLiveEntry (conflicts, moves) (LiveInstr instr (Just live) : lis)
-         = let
-                -- regs that die because they are read for the last time at the start of an instruction
-                --      are not live across it.
-                rsLiveAcross    = rsLiveEntry `minusRegs` (liveDieRead live)
-
-                -- regs live on entry to the next instruction.
-                --      be careful of orphans, make sure to delete dying regs _after_ unioning
-                --      in the ones that are born here.
-                rsLiveNext      = (rsLiveAcross `unionRegsMaxFmt`  (liveBorn     live))
-                                                `minusCoveredRegs` (liveDieWrite live)
-
-                -- orphan vregs are the ones that die in the same instruction they are born in.
-                --      these are likely to be results that are never used, but we still
-                --      need to assign a hreg to them..
-                rsOrphans       = intersectRegsMaxFmt
-                                        (liveBorn live)
-                                        (unionRegsMaxFmt (liveDieWrite live) (liveDieRead live))
-
-                rsConflicts     = unionRegsMaxFmt rsLiveNext rsOrphans
-
-          in    case takeRegRegMoveInstr platform instr of
-                 Just rr        -> slurpLIs rsLiveNext
-                                        ( consBag rsConflicts conflicts
-                                        , consBag rr moves) lis
-
-                 Nothing        -> slurpLIs rsLiveNext
-                                        ( consBag rsConflicts conflicts
-                                        , moves) lis
+-- | The sets of registers in conflict: those live on entry to a block and, for
+--   each of its instructions, those live after it or written by it. One written
+--   and never read, likely a result that is not used, needs a hreg too. Those
+--   that only a jump's targets need are in the set before the jump.
+liveSets :: Instruction instr => [LiveCmmDecl statics instr] -> [Regs]
+liveSets code
+        = [ rs
+          | CmmProc info _ _ sccs <- code
+          , BasicBlock blockId instrs <- flattenSCCs sccs
+          , rs <- mapFindWithDefault (panic "liveSets: bad block")
+                                     blockId (li_regs info)
+                  : [ liveAfter li `addRegs` writes (liveUsage li)
+                    | li <- instrs, not $ isMetaInstr $ liveInstr li ] ]
 
 
 -- | For spill\/reloads
@@ -405,7 +348,7 @@ slurpConflicts platform live
 --
 slurpReloadCoalesce
         :: forall statics instr. Instruction instr
-        => LiveCmmDecl statics instr
+        => LiveCmmDecl statics (InstrSR instr)
         -> Bag (Reg, Reg)
 
 slurpReloadCoalesce live
@@ -413,20 +356,20 @@ slurpReloadCoalesce live
 
  where
         slurpCmm :: Bag (Reg, Reg)
-                 -> GenCmmDecl t t1 [SCC (LiveBasicBlock instr)]
+                 -> GenCmmDecl t t1 [SCC (LiveBasicBlock (InstrSR instr))]
                  -> Bag (Reg, Reg)
         slurpCmm cs CmmData{}   = cs
         slurpCmm cs (CmmProc _ _ _ sccs)
                 = slurpComp cs (flattenSCCs sccs)
 
         slurpComp :: Bag (Reg, Reg)
-                     -> [LiveBasicBlock instr]
+                     -> [LiveBasicBlock (InstrSR instr)]
                      -> Bag (Reg, Reg)
         slurpComp  cs blocks
          = let  (moveBags, _)   = runState (slurpCompM blocks) emptyUFM
            in   unionManyBags (cs : moveBags)
 
-        slurpCompM :: [LiveBasicBlock instr]
+        slurpCompM :: [LiveBasicBlock (InstrSR instr)]
                    -> State (UniqFM BlockId [UniqFM Slot Reg]) [Bag (Reg, Reg)]
         slurpCompM blocks
          = do   -- run the analysis once to record the mapping across jumps.
@@ -438,7 +381,7 @@ slurpReloadCoalesce live
                 --      not worth the trouble.
                 mapM    (slurpBlock True) blocks
 
-        slurpBlock :: Bool -> LiveBasicBlock instr
+        slurpBlock :: Bool -> LiveBasicBlock (InstrSR instr)
                    -> State (UniqFM BlockId [UniqFM Slot Reg]) (Bag (Reg, Reg))
         slurpBlock propagate (BasicBlock blockId instrs)
          = do   -- grab the slot map for entry to this block
@@ -450,7 +393,7 @@ slurpReloadCoalesce live
                 return $ listToBag $ catMaybes mMoves
 
         slurpLI :: SlotMap Reg                           -- current slotMap
-                -> LiveInstr instr
+                -> LiveInstr (InstrSR instr)
                 -> State (UniqFM BlockId [SlotMap Reg])  -- blockId -> [slot -> reg]
                                                         --      for tracking slotMaps across jumps
 
@@ -460,12 +403,12 @@ slurpReloadCoalesce live
         slurpLI slotMap li
 
                 -- remember what reg was stored into the slot
-                | LiveInstr (SPILL (RegWithFormat reg _fmt) slot) _  <- li
-                , slotMap'                                       <- addToUFM slotMap slot reg
+                | SPILL (RegWithFormat reg _fmt) slot  <- liveInstr li
+                , slotMap'                             <- addToUFM slotMap slot reg
                 = return (slotMap', Nothing)
 
                 -- add an edge between the this reg and the last one stored into the slot
-                | LiveInstr (RELOAD slot (RegWithFormat reg _fmt)) _ <- li
+                | RELOAD slot (RegWithFormat reg _fmt) <- liveInstr li
                 = case lookupUFM slotMap slot of
                         Just reg2
                          | reg /= reg2  -> return (slotMap, Just (reg, reg2))
@@ -474,8 +417,7 @@ slurpReloadCoalesce live
                         Nothing         -> return (slotMap, Nothing)
 
                 -- if we hit a jump, remember the current slotMap
-                | LiveInstr (Instr instr) _     <- li
-                , targets                       <- jumpDestsOfInstr instr
+                | targets       <- jumpDestsOfInstr (liveInstr li)
                 , not $ null targets
                 = do    mapM_   (accSlotMap slotMap) targets
                         return  (slotMap, Nothing)
@@ -512,31 +454,17 @@ slurpReloadCoalesce live
 
 -- | Strip away liveness information, yielding NatCmmDecl
 stripLive
-        :: (OutputableP Platform statics, Instruction instr)
+        :: Instruction instr
         => NCGConfig
-        -> LiveCmmDecl statics instr
+        -> LiveCmmDecl statics (InstrSR instr)
         -> NatCmmDecl statics instr
 
-stripLive config live
-        = stripCmm live
-
- where  stripCmm :: (OutputableP Platform statics, Instruction instr)
-                 => LiveCmmDecl statics instr -> NatCmmDecl statics instr
-        stripCmm (CmmData sec ds)       = CmmData sec ds
-        stripCmm (CmmProc (LiveInfo info (first_id:_) _ _) label live sccs)
-         = let  final_blocks    = flattenSCCs sccs
-
-                -- make sure the block that was first in the input list
-                --      stays at the front of the output. This is the entry point
-                --      of the proc, and it needs to come first.
-                final_blocks' = sortOn ((/= first_id) . blockId) final_blocks
-
-           in   CmmProc info label live $ ListGraph $
-                map (stripLiveBlock config) final_blocks'
-
-        -- If the proc has blocks but we don't know what the first one was, then we're dead.
-        stripCmm proc
-                 = pprPanic "RegAlloc.Liveness.stripLive: no first_id on proc" (pprLiveCmmDecl (ncgPlatform config) proc)
+stripLive _ (CmmData sec ds)
+        = CmmData sec ds
+stripLive config (CmmProc info label live sccs)
+        = CmmProc (li_statics info) label live $ ListGraph $ map (stripLiveBlock config) $
+                -- the later passes take the entry point from the front
+                sortOn (\b -> blockId b /= head (li_entries info)) $ flattenSCCs sccs
 
 
 -- | Pretty-print a `LiveCmmDecl`
@@ -557,7 +485,7 @@ mapLiveCmmDecl f proc = fmap (fmap (fmap (fmap (fmap f)))) proc
 stripLiveBlock
         :: Instruction instr
         => NCGConfig
-        -> LiveBasicBlock instr
+        -> LiveBasicBlock (InstrSR instr)
         -> NatBasicBlock instr
 
 stripLiveBlock config (BasicBlock i lis)
@@ -566,19 +494,19 @@ stripLiveBlock config (BasicBlock i lis)
  where  (instrs', _)
                 = runState (spillNat nilOL lis) 0
 
-        spillNat :: Instruction instr => OrdList instr -> [LiveInstr instr] -> State Int [instr]
+        spillNat :: Instruction instr => OrdList instr -> [LiveInstr (InstrSR instr)] -> State Int [instr]
         spillNat acc []
          =      return (fromOL acc)
 
-        spillNat acc (LiveInstr (SPILL reg slot) _ : instrs)
+        spillNat acc (LiveInstr { liveInstr = SPILL reg slot } : instrs)
          = do   delta   <- get
                 spillNat (acc `appOL` toOL (mkSpillInstr config reg delta slot)) instrs
 
-        spillNat acc (LiveInstr (RELOAD slot reg) _ : instrs)
+        spillNat acc (LiveInstr { liveInstr = RELOAD slot reg } : instrs)
          = do   delta   <- get
                 spillNat (acc `appOL` toOL (mkLoadInstr config reg delta slot)) instrs
 
-        spillNat acc (LiveInstr (Instr instr) _ : instrs)
+        spillNat acc (LiveInstr { liveInstr = Instr instr } : instrs)
          | Just i <- takeDeltaInstr instr
          = do   put i
                 spillNat acc instrs
@@ -586,47 +514,25 @@ stripLiveBlock config (BasicBlock i lis)
          =      spillNat (acc `snocOL` instr) instrs
 
 
--- | Erase Delta instructions.
-
-eraseDeltasLive
-        :: Instruction instr
-        => LiveCmmDecl statics instr
-        -> LiveCmmDecl statics instr
-
-eraseDeltasLive cmm
-        = mapBlockTop eraseBlock cmm
- where
-        eraseBlock (BasicBlock id lis)
-                = BasicBlock id
-                $ filter (\(LiveInstr i _) -> not $ isJust $ takeDeltaInstr i)
-                $ lis
-
-
 -- | Patch the registers in this code according to this register mapping.
 --   also erase reg -> reg moves when the reg is the same.
 --   also erase reg -> reg moves when the destination dies in this instr.
+--   The liveness of the instructions goes, as it names the old registers.
 patchEraseLive
         :: (Instruction instr, HasDebugCallStack)
-        => Platform
-        -> (Reg -> Reg)
+        => (Reg -> Reg)
         -> LiveCmmDecl statics instr -> LiveCmmDecl statics instr
 
-patchEraseLive platform patchF cmm
+patchEraseLive patchF cmm
         = patchCmm cmm
  where
         patchCmm cmm@CmmData{}  = cmm
 
         patchCmm (CmmProc info label live sccs)
-         | LiveInfo static id blockMap mLiveSlots <- info
-         = let
-                  -- See Note [Unique Determinism and code generation]
-                blockMap'       = mapMap (mapRegs patchF) blockMap
-
-                info'           = LiveInfo static id blockMap' mLiveSlots
-           in   CmmProc info' label live $ map patchSCC sccs
-
-        patchSCC (AcyclicSCC b)  = AcyclicSCC (patchBlock b)
-        patchSCC (CyclicSCC  bs) = CyclicSCC  (map patchBlock bs)
+         = let  -- See Note [Unique Determinism and code generation]
+                regs = mapMap (mapUniqSet patchF) (li_regs info)
+           in   CmmProc info { li_regs = regs } label live $
+                map (fmap patchBlock) sccs
 
         patchBlock (BasicBlock id lis)
                 = BasicBlock id $ patchInstrs lis
@@ -634,300 +540,118 @@ patchEraseLive platform patchF cmm
         patchInstrs []          = []
         patchInstrs (li : lis)
 
-                | LiveInstr i (Just live)       <- li'
-                , Just (r1, r2) <- takeRegRegMoveInstr platform i
-                , eatMe r1 r2 live
+                | Just (r1, r2) <- takeRegRegMoveInstr (liveInstr li)
+                , patchF r1 == patchF r2 || r2 `elementOfUniqSet` liveDieWrite li
                 = patchInstrs lis
 
                 | otherwise
-                = li' : patchInstrs lis
-
-                where   li'     = patchRegsLiveInstr platform patchF li
-
-        eatMe   r1 r2 live
-                -- source and destination regs are the same
-                | r1 == r2      = True
-
-                -- destination reg is never used
-                | r2 `elemRegs` liveBorn live
-                , r2 `elemRegs` liveDieRead live || r2 `elemRegs` liveDieWrite live
-                = True
-
-                | otherwise     = False
-
-
--- | Patch registers in this LiveInstr, including the liveness information.
---
-patchRegsLiveInstr
-        :: (Instruction instr, HasDebugCallStack)
-        => Platform
-        -> (Reg -> Reg)
-        -> LiveInstr instr -> LiveInstr instr
-
-patchRegsLiveInstr platform patchF li
- = case li of
-        LiveInstr instr Nothing
-         -> LiveInstr (patchRegsOfInstr platform instr patchF) Nothing
-
-        LiveInstr instr (Just live)
-         -> LiveInstr
-                (patchRegsOfInstr platform instr patchF)
-                (Just live
-                        { -- WARNING: have to go via lists here because patchF changes the uniq in the Reg
-                          liveBorn      = mapRegs patchF $ liveBorn live
-                        , liveDieRead   = mapRegs patchF $ liveDieRead live
-                        , liveDieWrite  = mapRegs patchF $ liveDieWrite live })
-                          -- See Note [Unique Determinism and code generation]
+                = unannotated (patchRegsOfInstr (liveInstr li) patchF)
+                : patchInstrs lis
 
 --------------------------------------------------------------------------------
 -- | Convert a NatCmmDecl to a LiveCmmDecl, with liveness information
 
 cmmTopLiveness
         :: Instruction instr
-        => Maybe CFG
-        -> Platform
+        => Platform
         -> NatCmmDecl statics instr
-        -> UniqDSM (LiveCmmDecl statics instr)
-cmmTopLiveness cfg platform cmm
-        = regLiveness platform $ natCmmTopToLive cfg cmm
-
-natCmmTopToLive
-        :: Instruction instr
-        => Maybe CFG -> NatCmmDecl statics instr
         -> LiveCmmDecl statics instr
-
-natCmmTopToLive _ (CmmData i d)
+cmmTopLiveness _ (CmmData i d)
         = CmmData i d
 
-natCmmTopToLive _ (CmmProc info lbl live (ListGraph []))
-        = CmmProc (LiveInfo info [] mapEmpty mapEmpty) lbl live []
-
-natCmmTopToLive mCfg proc@(CmmProc info lbl live (ListGraph blocks@(first : _)))
-        = CmmProc (LiveInfo info' (first_id : entry_ids) mapEmpty mapEmpty)
-                lbl live sccsLive
+cmmTopLiveness platform proc@(CmmProc info lbl live (ListGraph blocks))
+        = CmmProc (LiveInfo info entries block_live mapEmpty targets)
+                lbl live live_sccs
    where
-        first_id        = blockId first
-        all_entry_ids   = entryBlocks proc
-        sccs            = sccBlocks blocks all_entry_ids mCfg
-        sccsLive        = map (fmap (\(BasicBlock l instrs) ->
-                                       BasicBlock l (map (\i -> LiveInstr (Instr i) Nothing) instrs)))
-                        $ sccs
+        (block_live, live_sccs)
+                        = livenessSCCs platform
+                        $ reverse  -- each SCC came after those it jumps to
+                        $ stronglyConnCompFromEdgedVerticesUniqR nodes
+        nodes           = [ DigraphNode block id
+                              (concatMap jumpDestsOfInstr instrs)
+                          | block@(BasicBlock id instrs) <- blocks ]
+        targets         = mapFromList
+                          [ (b, ds) | DigraphNode _ b ds <- nodes ]
 
-        entry_ids       = filter (reachable_node) .
-                          filter (/= first_id) $ all_entry_ids
-        info'           = mapFilterWithKey (\node _ -> reachable_node node) info
-        reachable_node
-          | Just cfg <- mCfg
-          = hasNode cfg
-          | otherwise
-          = const True
-
---
--- Compute the liveness graph of the set of basic blocks.  Important:
--- we also discard any unreachable code here, starting from the entry
--- points (the first block in the list, and any blocks with info
--- tables).  Unreachable code arises when code blocks are orphaned in
--- earlier optimisation passes, and may confuse the register allocator
--- by referring to registers that are not initialised.  It's easy to
--- discard the unreachable code as part of the SCC pass, so that's
--- exactly what we do. (#7574)
---
-sccBlocks
-        :: forall instr . Instruction instr
-        => [NatBasicBlock instr]
-        -> [BlockId]
-        -> Maybe CFG
-        -> [SCC (NatBasicBlock instr)]
-
-sccBlocks blocks entries mcfg = map (fmap node_payload) sccs
-  where
-        nodes :: [ Node BlockId (NatBasicBlock instr) ]
-        nodes = [ DigraphNode block id (getOutEdges instrs)
-                | block@(BasicBlock id instrs) <- blocks ]
-
-        g1 = graphFromEdgedVerticesUniq nodes
-
-        reachable :: LabelSet
-        reachable
-            | Just cfg <- mcfg
-            -- Our CFG only contains reachable nodes by construction at this point.
-            = setFromList $ getCfgNodes cfg
-            | otherwise
-            = setFromList $ [ node_key node | node <- reachablesG g1 roots ]
-
-        g2 = graphFromEdgedVerticesUniq [ node | node <- nodes
-                                               , node_key node
-                                                  `setMember` reachable ]
-
-        sccs = stronglyConnCompG g2
-
-        getOutEdges :: Instruction instr => [instr] -> [BlockId]
-        getOutEdges instrs = concatMap jumpDestsOfInstr instrs
-
-        -- This is truly ugly, but I don't see a good alternative.
-        -- Digraph just has the wrong API.  We want to identify nodes
-        -- by their keys (BlockId), but Digraph requires the whole
-        -- node: (NatBasicBlock, BlockId, [BlockId]).  This takes
-        -- advantage of the fact that Digraph only looks at the key,
-        -- even though it asks for the whole triple.
-        roots = [DigraphNode (panic "sccBlocks") b (panic "sccBlocks")
-                | b <- entries ]
+        first           = map blockId (take 1 blocks)
+        entries         = first ++ (entryBlocks proc \\ first)
 
 --------------------------------------------------------------------------------
 -- Annotate code with register liveness information
 --
 
+-- | Annotate code again that the graph allocator changed.
 regLiveness
         :: Instruction instr
         => Platform
         -> LiveCmmDecl statics instr
-        -> UniqDSM (LiveCmmDecl statics instr)
+        -> LiveCmmDecl statics instr
 
 regLiveness _ (CmmData i d)
-        = return $ CmmData i d
-
-regLiveness _ (CmmProc info lbl live [])
-        | LiveInfo static mFirst _ _    <- info
-        = return $ CmmProc
-                        (LiveInfo static mFirst mapEmpty mapEmpty)
-                        lbl live []
+        = CmmData i d
 
 regLiveness platform (CmmProc info lbl live sccs)
-        | LiveInfo static mFirst _ liveSlotsOnEntry     <- info
-        = let   (ann_sccs, block_live)  = computeLiveness platform sccs
+        = CmmProc info { li_regs = block_live } lbl live live_sccs
+   where
+        (block_live, live_sccs) = livenessSCCs platform
+                                $ map (fmap (node . fmap liveInstr)) sccs
+        node block@(BasicBlock i _)
+                = DigraphNode block i (mapFindWithDefault [] i (li_targets info))
 
-          in    return $ CmmProc (LiveInfo static mFirst block_live liveSlotsOnEntry)
-                           lbl live ann_sccs
-
-
--- -----------------------------------------------------------------------------
--- | Check ordering of Blocks
---   The computeLiveness function requires SCCs to be in reverse
---   dependent order.  If they're not the liveness information will be
---   wrong, and we'll get a bad allocation.  Better to check for this
---   precondition explicitly or some other poor sucker will waste a
---   day staring at bad assembly code..
---
-checkIsReverseDependent
-        :: Instruction instr
-        => [SCC (LiveBasicBlock instr)]         -- ^ SCCs of blocks that we're about to run the liveness determinator on.
-        -> Maybe BlockId                        -- ^ BlockIds that fail the test (if any)
-
-checkIsReverseDependent sccs'
- = go emptyUniqSet sccs'
-
- where  go _ []
-         = Nothing
-
-        go blocksSeen (AcyclicSCC block : sccs)
-         = let  dests           = slurpJumpDestsOfBlock block
-                blocksSeen'     = unionUniqSets blocksSeen $ mkUniqSet [blockId block]
-                badDests        = dests `minusUniqSet` blocksSeen'
-           in   case nonDetEltsUniqSet badDests of
-                 -- See Note [Unique Determinism and code generation]
-                 []             -> go blocksSeen' sccs
-                 bad : _        -> Just bad
-
-        go blocksSeen (CyclicSCC blocks : sccs)
-         = let  dests           = unionManyUniqSets $ map slurpJumpDestsOfBlock blocks
-                blocksSeen'     = unionUniqSets blocksSeen $ mkUniqSet $ map blockId blocks
-                badDests        = dests `minusUniqSet` blocksSeen'
-           in   case nonDetEltsUniqSet badDests of
-                 -- See Note [Unique Determinism and code generation]
-                 []             -> go blocksSeen' sccs
-                 bad : _        -> Just bad
-
-        slurpJumpDestsOfBlock (BasicBlock _ instrs)
-                = unionManyUniqSets
-                $ map (mkUniqSet . jumpDestsOfInstr)
-                        [ i | LiveInstr i _ <- instrs]
-
-
--- | If we've compute liveness info for this code already we have to reverse
---   the SCCs in each top to get them back to the right order so we can do it again.
-reverseBlocksInTops :: LiveCmmDecl statics instr -> LiveCmmDecl statics instr
-reverseBlocksInTops top
- = case top of
-        CmmData{}                       -> top
-        CmmProc info lbl live sccs      -> CmmProc info lbl live (reverse sccs)
-
-
--- | Computing liveness
---
---  On entry, the SCCs must be in "reverse" order: later blocks may transfer
---  control to earlier ones only, else `panic`.
---
---  The SCCs returned are in the *opposite* order, which is exactly what we
---  want for the next pass.
---
-computeLiveness
+-- | Annotate the blocks of SCCs, given each before those it jumps to, and return
+--   the registers live on entry to each block with them.
+livenessSCCs
         :: Instruction instr
         => Platform
-        -> [SCC (LiveBasicBlock instr)]
-        -> ([SCC (LiveBasicBlock instr)],       -- instructions annotated with list of registers
-                                                -- which are "dead after this instruction".
-               BlockMap Regs)               -- blocks annotated with set of live registers
-                                                -- on entry to the block.
+        -> [SCC (Node BlockId (NatBasicBlock instr))]
+        -> (BlockMap Regs, [SCC (LiveBasicBlock instr)])
 
-computeLiveness platform sccs
- = case checkIsReverseDependent sccs of
-        Nothing         -> livenessSCCs platform mapEmpty [] sccs
-        Just bad        -> let sccs' = fmap (fmap (fmap (fmap (pprInstr platform)))) sccs
-                           in pprPanic "RegAlloc.Liveness.computeLiveness"
-                                (vcat   [ text "SCCs aren't in reverse dependent order"
-                                        , text "bad blockId" <+> ppr bad
-                                        , ppr sccs'])
+livenessSCCs platform = foldr walk (mapEmpty, [])
+ where
+        -- a block jumps only to blocks of its own SCC and of later ones
+        walk scc (!blockmap, done) = (: done) <$> case scc of
+          AcyclicSCC node  -> AcyclicSCC
+                <$> livenessBlock platform blockmap (node_payload node)
+          CyclicSCC  nodes -> CyclicSCC <$> livenessCyclic platform blockmap nodes
 
-livenessSCCs
+
+-- | Annotate the blocks of a cyclic SCC with register liveness information,
+--   walking a block again where the registers live on entry to a block it jumps
+--   to have changed since.
+livenessCyclic
        :: Instruction instr
        => Platform
        -> BlockMap Regs
-       -> [SCC (LiveBasicBlock instr)]          -- accum
-       -> [SCC (LiveBasicBlock instr)]
-       -> ( [SCC (LiveBasicBlock instr)]
-          , BlockMap Regs)
+       -> [Node BlockId (NatBasicBlock instr)]
+       -> (BlockMap Regs, [LiveBasicBlock instr])
 
-livenessSCCs _ blockmap done []
-        = (done, blockmap)
+livenessCyclic platform blockmap nodes
+   -- livenessBlock looks up blocks of the SCC in the first walk already
+ = go ( foldl' (\m n -> mapInsert (node_key n) emptyUniqSet m) blockmap nodes
+      , mapEmpty, setEmpty )
+ where
+        -- A round visits all blocks, from the last to the first; the rounds end
+        -- as the registers live on entry only grow. grown: the blocks for which
+        -- they grew at the last visit.
+        go st
+         | setNull grown = (bm, mapMaybe (\n -> mapLookup (node_key n) out) nodes)
+         | otherwise     = go st'
+         where st'@(bm, out, grown) = foldr visit st order
 
-livenessSCCs platform blockmap done (AcyclicSCC block : sccs)
- = let  (blockmap', block')     = livenessBlock platform blockmap block
-   in   livenessSCCs platform blockmap' (AcyclicSCC block' : done) sccs
+        -- Between two visits to a block each other one is visited once, so that
+        -- grown has those of its targets that grew since its last visit.
+        visit (DigraphNode block i dests) (!bm, !out, !grown)
+         | i `mapMember` out, not (any (`setMember` grown) dests)
+         = (bm, out, setDelete i grown)
+         | otherwise
+         = ( bm', mapInsert i block' out
+           , if mapLookup i bm == mapLookup i bm' then setDelete i grown
+                                                  else setInsert i grown )
+         where (bm', block') = livenessBlock platform bm block
 
-livenessSCCs platform blockmap done
-        (CyclicSCC blocks : sccs) =
-        livenessSCCs platform blockmap' (CyclicSCC blocks':done) sccs
- where      (blockmap', blocks')
-                = iterateUntilUnchanged linearLiveness equalBlockMaps
-                                      blockmap blocks
-
-            iterateUntilUnchanged
-                :: (a -> b -> (a,c)) -> (a -> a -> Bool)
-                -> a -> b
-                -> (a,c)
-
-            iterateUntilUnchanged f eq aa b = go aa
-              where
-                go a = if eq a a' then ac else go a'
-                  where
-                    ac@(a', _) = f a b
-
-            linearLiveness
-                :: Instruction instr
-                => BlockMap Regs -> [LiveBasicBlock instr]
-                -> (BlockMap Regs, [LiveBasicBlock instr])
-
-            linearLiveness = mapAccumL (livenessBlock platform)
-
-                -- probably the least efficient way to compare two
-                -- BlockMaps for equality.
-            equalBlockMaps :: BlockMap Regs -> BlockMap Regs -> Bool
-            equalBlockMaps a b
-                = a' == b'
-              where a' = mapToList a
-                    b' = mapToList b
-                    -- See Note [Unique Determinism and code generation]
-
+        -- The blocks in reverse postorder: each comes before those it jumps
+        -- to, but for the jumps back that make the loops.
+        order = topologicalSortG $ graphFromEdgedVerticesUniq nodes
 
 
 -- | Annotate a basic block with register liveness information.
@@ -936,217 +660,28 @@ livenessBlock
         :: Instruction instr
         => Platform
         -> BlockMap Regs
-        -> LiveBasicBlock instr
+        -> NatBasicBlock instr
         -> (BlockMap Regs, LiveBasicBlock instr)
 
 livenessBlock platform blockmap (BasicBlock block_id instrs)
- = let
-        (regsLiveOnEntry, instrs1)
-            = livenessBack platform noRegs blockmap [] (reverse instrs)
-        blockmap'       = mapInsert block_id regsLiveOnEntry blockmap
+ = (blockmap', BasicBlock block_id instrs')
+ where
+        !(!regsLiveOnEntry, instrs') = back instrs
+        !blockmap'          = mapInsert block_id regsLiveOnEntry blockmap
 
-        instrs2         = livenessForward platform regsLiveOnEntry instrs1
+        back []             = (emptyUniqSet, [])
+        back (instr : rest)
+         = let !(!after, rest') = back rest
+               -- on some targets regUsageOfInstr panics on a meta instruction
+               !usage@(RU read written)
+                 | isMetaInstr instr = noUsage
+                 | otherwise         = regUsageOfInstr platform instr
+               !before = foldl' unionUniqSets
+                                ((after `delRegs` written) `addRegs` read)
+                                (map liveInto (jumpDestsOfInstr instr))
+           in  (before, LiveInstr instr usage after : rest')
 
-        output          = BasicBlock block_id instrs2
-
-   in   ( blockmap', output)
-
--- | Calculate liveness going forwards,
---   filling in when regs are born
-
-livenessForward
-        :: Instruction instr
-        => Platform
-        -> Regs -- regs live on this instr
-        -> [LiveInstr instr] -> [LiveInstr instr]
-
-livenessForward _        _           []  = []
-livenessForward platform rsLiveEntry (li@(LiveInstr instr mLive) : lis)
-        | Just live <- mLive
-        = let
-                RU _ rsWritten  = regUsageOfInstr platform instr
-                -- Regs that are written to but weren't live on entry to this instruction
-                --      are recorded as being born here.
-                rsBorn          = mkRegsMaxFmt
-                                    [ reg
-                                    | reg@( RegWithFormat r _ ) <- rsWritten
-                                    , not $ r `elemRegs` rsLiveEntry
-                                    ]
-
-                   -- See Note [Register formats in liveness analysis]
-                rsLiveNext      = (rsLiveEntry `addRegsMaxFmt` rsWritten)
-                                        `minusRegs` (liveDieRead live)  -- (FmtFwd1)
-                                        `minusRegs` (liveDieWrite live) -- (FmtFwd2)
-
-        in LiveInstr instr (Just live { liveBorn = rsBorn })
-                : livenessForward platform rsLiveNext lis
-
-        | otherwise
-        = li : livenessForward platform rsLiveEntry lis
-
-
--- | Calculate liveness going backwards,
---   filling in when regs die, and what regs are live across each instruction
-
-livenessBack
-        :: Instruction instr
-        => Platform
-        -> Regs           -- ^ regs live on this instr
-        -> BlockMap Regs  -- ^ regs live on entry to other BBs
-        -> [LiveInstr instr]  -- ^ instructions (accum)
-        -> [LiveInstr instr]  -- ^ instructions
-        -> (Regs, [LiveInstr instr])
-
-livenessBack _        liveregs _        done []  = (liveregs, done)
-
-livenessBack platform liveregs blockmap acc (instr : instrs)
- = let  !(!liveregs', instr')     = liveness1 platform liveregs blockmap instr
-   in   livenessBack platform liveregs' blockmap (instr' : acc) instrs
-
--- don't bother tagging comments or deltas with liveness
-liveness1
-        :: Instruction instr
-        => Platform
-        -> Regs
-        -> BlockMap Regs
-        -> LiveInstr instr
-        -> (Regs, LiveInstr instr)
-
-liveness1 _ liveregs _ (LiveInstr instr _)
-        | isMetaInstr instr
-        = (liveregs, LiveInstr instr Nothing)
-
-liveness1 platform liveregs blockmap (LiveInstr instr _)
-
-        | not_a_branch
-        = (liveregs1, LiveInstr instr
-                        (Just $ Liveness
-                        { liveBorn      = noRegs
-                        , liveDieRead   = r_dying
-                        , liveDieWrite  = w_dying }))
-
-        | otherwise
-        = (liveregs_br, LiveInstr instr
-                        (Just $ Liveness
-                        { liveBorn      = noRegs
-                        , liveDieRead   = r_dying_br
-                        , liveDieWrite  = w_dying }))
-
-        where
-            !(RU read written) = regUsageOfInstr platform instr
-
-            -- registers that were written here are dead going backwards.
-            -- registers that were read here are live going backwards.
-            -- As for the formats, see Note [Register formats in liveness analysis]
-            liveregs1   = (liveregs `minusCoveredRegs` mkRegsMaxFmt written) -- (FmtBwd2)
-                                    `addRegsMaxFmt` read                     -- (FmtBwd1)
-
-            -- registers that are not live beyond this point are recorded
-            -- as dying here.
-            r_dying     = mkRegsMaxFmt
-                          [ reg
-                          | reg@(RegWithFormat r _) <- read
-                          , not $ any (\ w -> getUnique w == getUnique r) written
-                          , not $ r `elemRegs` liveregs ]
-
-            w_dying     = mkRegsMaxFmt
-                          [ reg
-                          | reg@(RegWithFormat r _) <- written
-                          , not $ r `elemRegs` liveregs ]
-
-            -- union in the live regs from all the jump destinations of this
-            -- instruction.
-            targets      = jumpDestsOfInstr instr -- where we go from here
-            not_a_branch = null targets
-
-            targetLiveRegs target
-                  = case mapLookup target blockmap of
-                                Just ra -> ra
-                                Nothing -> noRegs
-
-            -- registers that are live only in the branch targets should
-            -- be listed as dying here.
-            live_from_branch = unionManyRegsMaxFmt (map targetLiveRegs targets)
-            liveregs_br = liveregs1 `unionRegsMaxFmt` live_from_branch
-            live_branch_only = live_from_branch `minusRegs` liveregs
-            r_dying_br  = r_dying `unionRegsMaxFmt` live_branch_only
-              -- NB: we treat registers live in branches similar to any other
-              -- registers read by the instruction, so the logic here matches
-              -- the logic in the definition of 'r_dying' above.
-
-{- Note [Register formats in liveness analysis]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-We keep track of which format each virtual register is live at, and make use
-of this information during liveness analysis.
-
-First, we do backwards liveness analysis:
-
-  (FmtBwd1) Take the larger format when computing registers live going backwards.
-
-    Suppose for example that we have:
-
-      <previous instructions>
-      movps  %v0 %v1
-      movupd %v0 %v2
-
-    Here we read %v0 both at format F64 and F64x2, so we must consider it live
-    at format F64x2, going backwards, in the previous instructions.
-    Not doing so caused #26411.
-
-  (FmtBwd2) Only consider fully clobbered registers to be dead going backwards.
-
-    Consider for example the liveness of %v0 going backwards in the following
-    instruction block:
-
-      movlhps %v5 %v0  -- write the upper F64 of %v0
-      movupd  %v1 %v2  -- some unrelated instruction
-      movsd   %v3 %v0  -- write the lower F64 of %v0
-      movupd  %v0 %v4  -- read %v0 at format F64x2
-
-    We must not consider %v0 to be dead going backwards from 'movsd %v3 %v0'.
-    If we do, that means we think %v0 is dead during 'movupd %v1 %v2', and thus
-    that we can assign both %v0 and %v2 to the same real register. However, this
-    would be catastrophic, as 'movupd %v1 %v2' would then clobber the data
-    written to '%v0' in 'movlhps %v5 %v0'.
-
-    Wrinkle [Don't allow scalar partial writes]
-
-      We don't allow partial writes within scalar registers, for many reasons:
-
-        - partial writes can cause partial register stalls, which can have
-          disastrous performance implications (as seen in #20405)
-        - partial writes makes register allocation more difficult, as they can
-          require preserving the contents of a register across many instructions,
-          as in:
-
-            mulw %v0             -- 32-bit write to %rax
-            <many instructions>
-            mulb %v1             -- 16-bit partial write to %rax
-
-          The current register allocator is not equipped for spilling real
-          registers (only virtual registers), which means that e.g. on i386 we
-          end up with only 2 allocatable real GP registers for <many instructions>,
-          which is insufficient for instructions that require 3 registers.
-
-      We could allow this to be customised depending on the architecture, but
-      currently we simply never allow scalar partial writes.
-
-The forwards analysis is a bit simpler:
-
-  (FmtFwd1) Remove without considering format when dead going forwards.
-
-    If a register is no longer read after an instruction, then it is dead
-    going forwards. The format doesn't matter.
-
-  (FmtFwd2) Consider all writes as making a register dead going forwards.
-
-    If we write to the lower 64 bits of a 128 bit register, we don't currently
-    have a way to say "the lower 64 bits are dead but the top 64 bits are still live".
-    We would need a notion of partial register, similar to 'VirtualRegHi' for
-    the top 32 bits of a I32x2 virtual register.
-
-    As a result, the current approach is to consider the entire register to
-    be dead. This might cause us to unnecessarily spill/reload an entire vector
-    register to avoid its lower bits getting clobbered even though later
-    instructions might only care about its upper bits.
--}
+        -- A target is missing where the SCCs are out of order.
+        liveInto target
+         = fromMaybe (pprPanic "livenessBlock: unknown target" (ppr target))
+                     (mapLookup target blockmap)

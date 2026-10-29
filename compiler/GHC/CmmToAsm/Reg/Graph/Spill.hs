@@ -11,7 +11,6 @@ import GHC.Prelude
 
 import GHC.CmmToAsm.Format ( RegWithFormat(..) )
 import GHC.CmmToAsm.Reg.Liveness
-import GHC.CmmToAsm.Reg.Utils
 import GHC.CmmToAsm.Instr
 import GHC.Platform.Reg
 import GHC.Cmm
@@ -51,12 +50,12 @@ import qualified Data.IntSet    as IntSet
 regSpill
         :: Instruction instr
         => Platform
-        -> [LiveCmmDecl statics instr]  -- ^ the code
+        -> [LiveCmmDecl statics (InstrSR instr)] -- ^ the code
         -> UniqSet Int                  -- ^ available stack slots
         -> Int                          -- ^ current number of spill slots.
         -> UniqSet VirtualReg           -- ^ the regs to spill
         -> UniqDSM
-            ([LiveCmmDecl statics instr]
+            ([LiveCmmDecl statics (InstrSR instr)]
                  -- code with SPILL and RELOAD meta instructions added.
             , UniqSet Int               -- left over slots
             , Int                       -- slot count in use now.
@@ -75,10 +74,9 @@ regSpill platform code slotsFree slotCount regs
                 -- Allocate a slot for each of the spilled regs.
                 let slots       = take (sizeUniqSet regs) $ nonDetEltsUniqSet slotsFree
                 let
-                    regSlotMap  = toRegMap -- Cast keys from VirtualReg to Reg
-                                           -- See Note [UniqFM and the register allocator]
-                                $ listToUFM
-                                $ zip (nonDetEltsUniqSet regs) slots :: UniqFM Reg Int
+                    regSlotMap  = listToUFM
+                                $ zip (map RegVirtual $ nonDetEltsUniqSet regs)
+                                      slots
                     -- This is non-deterministic but we do not
                     -- currently support deterministic code-generation.
                     -- See Note [Unique Determinism and code generation]
@@ -104,11 +102,11 @@ regSpill platform code slotsFree slotCount regs
 regSpill_top
         :: Instruction instr
         => Platform
-        -> RegMap Int
+        -> UniqFM Reg Int
                 -- ^ map of vregs to slots they're being spilled to.
-        -> LiveCmmDecl statics instr
+        -> LiveCmmDecl statics (InstrSR instr)
                 -- ^ the top level thing.
-        -> SpillM (LiveCmmDecl statics instr)
+        -> SpillM (LiveCmmDecl statics (InstrSR instr))
 
 regSpill_top platform regSlotMap cmm
  = case cmm of
@@ -116,26 +114,17 @@ regSpill_top platform regSlotMap cmm
          -> return cmm
 
         CmmProc info label live sccs
-         |  LiveInfo static firstId liveVRegsOnEntry liveSlotsOnEntry <- info
          -> do
-                -- The liveVRegsOnEntry contains the set of vregs that are live
-                -- on entry to each basic block. If we spill one of those vregs
-                -- we remove it from that set and add the corresponding slot
-                -- number to the liveSlotsOnEntry set. The spill cleaner needs
-                -- this information to erase unneeded spill and reload instructions
-                -- after we've done a successful allocation.
-                let liveSlotsOnEntry' :: BlockMap IntSet
-                    liveSlotsOnEntry'
-                        = mapFoldlWithKey patchLiveSlot
-                                          liveSlotsOnEntry liveVRegsOnEntry
-
-                let info'
-                        = LiveInfo static firstId
-                                liveVRegsOnEntry
-                                liveSlotsOnEntry'
+                -- li_regs contains the set of vregs that are live on entry
+                -- to each basic block. If we spill one of those vregs we
+                -- add the corresponding slot number to li_slots. The spill
+                -- cleaner needs this information to erase unneeded spill and
+                -- reload instructions after we've done a successful allocation.
+                let info' = info { li_slots = mapFoldlWithKey patchLiveSlot
+                                                (li_slots info) (li_regs info) }
 
                 -- Apply the spiller to all the basic blocks in the CmmProc.
-                sccs'   <- mapM (mapSCCM (regSpill_block platform regSlotMap)) sccs
+                sccs'   <- mapM (mapM (regSpill_block platform regSlotMap)) sccs
 
                 return  $ CmmProc info' label live sccs'
 
@@ -153,9 +142,8 @@ regSpill_top platform regSlotMap cmm
                                 $ mapLookup blockId slotMap
 
                 moreSlotsLive   = IntSet.fromList
-                                $ mapMaybe (lookupUFM regSlotMap . regWithFormat_reg)
-                                $ nonDetEltsUniqSet
-                                $ getRegs regsLive
+                                $ mapMaybe (lookupUFM regSlotMap)
+                                $ nonDetEltsUniqSet regsLive
                     -- See Note [Unique Determinism and code generation]
 
                 slotMap'
@@ -170,8 +158,8 @@ regSpill_block
         :: Instruction instr
         => Platform
         -> UniqFM Reg Int   -- ^ map of vregs to slots they're being spilled to.
-        -> LiveBasicBlock instr
-        -> SpillM (LiveBasicBlock instr)
+        -> LiveBasicBlock (InstrSR instr)
+        -> SpillM (LiveBasicBlock (InstrSR instr))
 
 regSpill_block platform regSlotMap (BasicBlock i instrs)
  = do   instrss'        <- mapM (regSpill_instr platform regSlotMap) instrs
@@ -186,10 +174,10 @@ regSpill_instr
         :: Instruction instr
         => Platform
         -> UniqFM Reg Int -- ^ map of vregs to slots they're being spilled to.
-        -> LiveInstr instr
-        -> SpillM [LiveInstr instr]
-regSpill_instr _ _ li@(LiveInstr _ Nothing) = return [li]
-regSpill_instr platform regSlotMap (LiveInstr instr (Just _)) = do
+        -> LiveInstr (InstrSR instr)
+        -> SpillM [LiveInstr (InstrSR instr)]
+regSpill_instr _ _ li | isMetaInstr (liveInstr li) = return [li]
+regSpill_instr platform regSlotMap LiveInstr { liveInstr = instr } = do
   -- work out which regs are read and written in this instr
   let RU rlRead rlWritten = regUsageOfInstr platform instr
 
@@ -211,41 +199,36 @@ regSpill_instr platform regSlotMap (LiveInstr instr (Just _)) = do
   let rsSpillModify       = filter (\r -> elemUFM (regWithFormat_reg r) regSlotMap) rsModify
 
   -- rewrite the instr and work out spill code.
-  (instr1, prepost1)      <- mapAccumLM (spillRead   platform regSlotMap) instr  rsSpillRead
-  (instr2, prepost2)      <- mapAccumLM (spillWrite  platform regSlotMap) instr1 rsSpillWritten
-  (instr3, prepost3)      <- mapAccumLM (spillModify platform regSlotMap) instr2 rsSpillModify
+  (instr1, prepost1)      <- mapAccumLM (spillRead   regSlotMap) instr  rsSpillRead
+  (instr2, prepost2)      <- mapAccumLM (spillWrite  regSlotMap) instr1 rsSpillWritten
+  (instr3, prepost3)      <- mapAccumLM (spillModify regSlotMap) instr2 rsSpillModify
 
   let (mPrefixes, mPostfixes) = unzip (prepost1 ++ prepost2 ++ prepost3)
   let prefixes                = concat mPrefixes
   let postfixes               = concat mPostfixes
 
   -- final code
-  let instrs' =  prefixes
-              ++ [LiveInstr instr3 Nothing]
-              ++ postfixes
-
-  return instrs'
+  return $ map unannotated $ prefixes ++ [instr3] ++ postfixes
 
 
 -- | Add a RELOAD met a instruction to load a value for an instruction that
 --   writes to a vreg that is being spilled.
 spillRead
         :: Instruction instr
-        => Platform
-        -> UniqFM Reg Int
+        => UniqFM Reg Int
         -> instr
         -> RegWithFormat
-        -> SpillM (instr, ([LiveInstr instr'], [LiveInstr instr']))
+        -> SpillM (instr, ([InstrSR instr'], [InstrSR instr']))
 
-spillRead platform regSlotMap instr (RegWithFormat reg fmt)
+spillRead regSlotMap instr (RegWithFormat reg fmt)
  | Just slot     <- lookupUFM regSlotMap reg
- = do    (instr', nReg)  <- patchInstr platform reg instr
+ = do    (instr', nReg)  <- patchInstr reg instr
 
          modify $ \s -> s
                 { stateSpillSL  = addToUFM_C accSpillSL (stateSpillSL s) reg (reg, 0, 1) }
 
          return  ( instr'
-                 , ( [LiveInstr (RELOAD slot (RegWithFormat nReg fmt)) Nothing]
+                 , ( [RELOAD slot (RegWithFormat nReg fmt)]
                  , []) )
 
  | otherwise     = panic "RegSpill.spillRead: no slot defined for spilled reg"
@@ -255,22 +238,21 @@ spillRead platform regSlotMap instr (RegWithFormat reg fmt)
 --   writes to a vreg that is being spilled.
 spillWrite
         :: Instruction instr
-        => Platform
-        -> UniqFM Reg Int
+        => UniqFM Reg Int
         -> instr
         -> RegWithFormat
-        -> SpillM (instr, ([LiveInstr instr'], [LiveInstr instr']))
+        -> SpillM (instr, ([InstrSR instr'], [InstrSR instr']))
 
-spillWrite platform regSlotMap instr (RegWithFormat reg fmt)
+spillWrite regSlotMap instr (RegWithFormat reg fmt)
  | Just slot     <- lookupUFM regSlotMap reg
- = do    (instr', nReg)  <- patchInstr platform reg instr
+ = do    (instr', nReg)  <- patchInstr reg instr
 
          modify $ \s -> s
                 { stateSpillSL  = addToUFM_C accSpillSL (stateSpillSL s) reg (reg, 1, 0) }
 
          return  ( instr'
                  , ( []
-                   , [LiveInstr (SPILL (RegWithFormat nReg fmt) slot) Nothing]))
+                   , [SPILL (RegWithFormat nReg fmt) slot]))
 
  | otherwise     = panic "RegSpill.spillWrite: no slot defined for spilled reg"
 
@@ -279,22 +261,21 @@ spillWrite platform regSlotMap instr (RegWithFormat reg fmt)
 --   both reads and writes to a vreg that is being spilled.
 spillModify
         :: Instruction instr
-        => Platform
-        -> UniqFM Reg Int
+        => UniqFM Reg Int
         -> instr
         -> RegWithFormat
-        -> SpillM (instr, ([LiveInstr instr'], [LiveInstr instr']))
+        -> SpillM (instr, ([InstrSR instr'], [InstrSR instr']))
 
-spillModify platform regSlotMap instr (RegWithFormat reg fmt)
+spillModify regSlotMap instr (RegWithFormat reg fmt)
  | Just slot     <- lookupUFM regSlotMap reg
- = do    (instr', nReg)  <- patchInstr platform reg instr
+ = do    (instr', nReg)  <- patchInstr reg instr
 
          modify $ \s -> s
                 { stateSpillSL  = addToUFM_C accSpillSL (stateSpillSL s) reg (reg, 1, 1) }
 
          return  ( instr'
-                 , ( [LiveInstr (RELOAD slot (RegWithFormat nReg fmt)) Nothing]
-                   , [LiveInstr (SPILL (RegWithFormat nReg fmt) slot) Nothing]))
+                 , ( [RELOAD slot (RegWithFormat nReg fmt)]
+                   , [SPILL (RegWithFormat nReg fmt) slot]))
 
  | otherwise     = panic "RegSpill.spillModify: no slot defined for spilled reg"
 
@@ -303,9 +284,9 @@ spillModify platform regSlotMap instr (RegWithFormat reg fmt)
 --   virtual reg.
 patchInstr
         :: Instruction instr
-        => Platform -> Reg -> instr -> SpillM (instr, Reg)
+        => Reg -> instr -> SpillM (instr, Reg)
 
-patchInstr platform reg instr
+patchInstr reg instr
  = do   nUnique         <- newUnique
 
         -- The register we're rewriting is supposed to be virtual.
@@ -318,19 +299,19 @@ patchInstr platform reg instr
                 RegReal{}
                  -> panic "RegAlloc.Graph.Spill.patchIntr: not patching real reg"
 
-        let instr'      = patchReg1 platform reg nReg instr
+        let instr'      = patchReg1 reg nReg instr
         return          (instr', nReg)
 
 
 patchReg1
         :: Instruction instr
-        => Platform -> Reg -> Reg -> instr -> instr
+        => Reg -> Reg -> instr -> instr
 
-patchReg1 platform old new instr
+patchReg1 old new instr
  = let  patchF r
                 | r == old      = new
                 | otherwise     = r
-   in   patchRegsOfInstr platform instr patchF
+   in   patchRegsOfInstr instr patchF
 
 
 -- Spiller monad --------------------------------------------------------------

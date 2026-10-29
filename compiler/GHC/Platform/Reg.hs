@@ -35,10 +35,6 @@ import GHC.Utils.Panic
 import GHC.Types.Unique
 import GHC.Builtin.Uniques
 import GHC.Platform.Reg.Class
-import qualified GHC.Platform.Reg.Class.Unified   as Unified
-import qualified GHC.Platform.Reg.Class.Separate  as Separate
-import qualified GHC.Platform.Reg.Class.NoVectors as NoVectors
-import GHC.Platform.ArchOS
 import GHC.Platform.Reg.Class.Unified
 
 -- | An identifier for a primitive real machine register.
@@ -96,39 +92,20 @@ instance Outputable VirtualReg where
 renameVirtualReg :: Unique -> VirtualReg -> VirtualReg
 renameVirtualReg u r = r { virtualRegUnique = u }
 
-classOfVirtualReg :: Arch -> VirtualReg -> RegClass
-classOfVirtualReg arch vr
-  = case vr of
-        VirtualRegI{} ->
-          case regArch of
-            Unified   ->   Unified.RcInteger
-            Separate  ->  Separate.RcInteger
-            NoVectors -> NoVectors.RcInteger
-        VirtualRegHi{} ->
-          case regArch of
-            Unified   ->   Unified.RcInteger
-            Separate  ->  Separate.RcInteger
-            NoVectors -> NoVectors.RcInteger
-        VirtualRegD{} ->
-          case regArch of
-            Unified   ->   Unified.RcFloatOrVector
-            Separate  ->  Separate.RcFloat
-            NoVectors -> NoVectors.RcFloat
-        VirtualRegV128{} ->
-          case regArch of
-            Unified   ->  Unified.RcFloatOrVector
-            Separate  -> Separate.RcVector
-            NoVectors -> pprPanic "classOfVirtualReg VirtualRegV128"
-                           ( text "arch:" <+> text ( show arch ) )
-  where
-    regArch = registerArch arch
+-- | The class of a virtual register.
+classOfVirtualReg :: VirtualReg -> RegClass
+classOfVirtualReg vr = case vr of
+  VirtualRegI{}    -> RcInteger
+  VirtualRegHi{}   -> RcInteger
+  VirtualRegD{}    -> RcFloatOrVector
+  VirtualRegV128{} -> RcFloatOrVector
 
 -- | Whether a register is one for floating-point numbers and vectors,
 -- on a target whose real ones start at the given number.
 isFloatReg :: RegNo -> Reg -> Bool
 isFloatReg first reg = case reg of
   RegReal (RealRegSingle n) -> n >= first
-  RegVirtual vr             -> classOfVirtualReg ArchX86_64 vr == RcFloatOrVector
+  RegVirtual vr             -> classOfVirtualReg vr == RcFloatOrVector
 
 -- Determine the upper-half vreg for a 64-bit quantity on a 32-bit platform
 -- when supplied with the vreg for the lower-half of the quantity.

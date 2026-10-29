@@ -49,7 +49,7 @@ data NCGConfig = NCGConfig
    , ncgEnableShortcutting    :: !Bool            -- ^ Enable shortcutting (don't jump to blocks only containing a jump)
    , ncgEnableInterModuleFarJumps:: !Bool            -- ^ Use far-jumps for cross-module jumps.
    , ncgComputeUnwinding      :: !Bool            -- ^ Compute block unwinding tables
-   , ncgEnableDeadCodeElimination :: !Bool        -- ^ Whether to enable the dead-code elimination
+   , ncgEnableDeadCodeElimination :: !Bool        -- ^ Whether the CFG is kept in step with the code, for block layout
    , ncgLa664Enabled          :: !Bool            -- ^ la664 is equal to isav1.1
    }
 

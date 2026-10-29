@@ -50,22 +50,6 @@ instance Outputable node => Outputable (Edge node) where
 
 type IntGraph = G.Graph
 
-------------------------------------------------------------
--- Depth first search numbering
-------------------------------------------------------------
-
--- Data.Tree has flatten for Tree, but nothing for Forest
-preorderF           :: Forest a -> [a]
-preorderF ts         = concatMap flatten ts
-
-------------------------------------------------------------
--- Finding reachable vertices
-------------------------------------------------------------
-
--- This generalizes reachable which was found in Data.Graph
-reachable    :: IntGraph -> [Vertex] -> [Vertex]
-reachable g vs = preorderF (G.dfs g vs)
-
 scc :: IntGraph -> [SCC Vertex]
 scc graph = map decode forest
   where

@@ -7,3 +7,5 @@ test('regalloc_unit_tests',
      compile_and_run,
      ['-package ghc'])
 x86_64_grep('cmm_chains', r'(\(%rsp\))', '-ddump-asm', cmm_src)
+x86_64_grep('T27619', r'(%vV128_\S+ :: FF64)', '-fno-cse -ddump-asm-liveness')
+x86_64_grep('broadcast_loop', r'(%xmm\d+,\s*\d+\(%rsp\))')

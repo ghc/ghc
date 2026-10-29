@@ -42,7 +42,7 @@ ncgLA64 config =
 -- | `Instruction` instance for LA64
 instance Instruction LA64.Instr where
   regUsageOfInstr       = LA64.regUsageOfInstr
-  patchRegsOfInstr _    = LA64.patchRegsOfInstr
+  patchRegsOfInstr      = LA64.patchRegsOfInstr
   isJumpishInstr        = LA64.isJumpishInstr
   canFallthroughTo      = LA64.canFallthroughTo
   jumpDestsOfInstr      = LA64.jumpDestsOfInstr
@@ -52,7 +52,7 @@ instance Instruction LA64.Instr where
   takeDeltaInstr        = LA64.takeDeltaInstr
   isMetaInstr           = LA64.isMetaInstr
   mkRegRegMoveInstr _ _ = LA64.mkRegRegMoveInstr
-  takeRegRegMoveInstr _ = LA64.takeRegRegMoveInstr
+  takeRegRegMoveInstr   = LA64.takeRegRegMoveInstr
   mkJumpInstr           = LA64.mkJumpInstr
   mkStackAllocInstr     = LA64.mkStackAllocInstr
   mkStackDeallocInstr   = LA64.mkStackDeallocInstr

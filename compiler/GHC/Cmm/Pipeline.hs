@@ -354,9 +354,9 @@ _GLOBAL_OFFSET_TABLE_, regardless of which entry point we arrived via.
 {- Note [unreachable blocks]
    ~~~~~~~~~~~~~~~~~~~~~~~~~
 The control-flow optimiser sometimes leaves unreachable blocks behind
-containing junk code.  These aren't necessarily a problem, but
-removing them is good because it might save time in the native code
-generator later.
+containing junk code. They have to go before the native code generator, which
+does not look for them: its register allocators fail on a block that reads
+a register which nothing writes.
 
 To make unreachable blocks visible in -ddump-cmm-* output, add -dppr-debug.
 -}

@@ -33,8 +33,6 @@ module GHC.CmmToAsm.Format (
     scalarFormatFormat,
     VirtualRegWithFormat(..),
     RegWithFormat(..),
-    takeVirtualRegs,
-    takeRealRegs,
 )
 
 where
@@ -42,9 +40,8 @@ where
 import GHC.Prelude
 
 import GHC.Cmm
-import GHC.Platform.Reg ( Reg(..), RealReg, VirtualReg, Reg, VirtualReg(..) )
+import GHC.Platform.Reg ( Reg(..), VirtualReg, Reg, VirtualReg(..) )
 import GHC.Types.Unique ( Unique, Uniquable(..) )
-import GHC.Types.Unique.Set
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 
@@ -273,7 +270,8 @@ data VirtualRegWithFormat
 -- are using it at.
 data RegWithFormat
     = RegWithFormat
-    { regWithFormat_reg :: {-# UNPACK #-} !Reg
+    { regWithFormat_reg :: !Reg
+      -- ^ Not unpacked, for live sets to take it without boxing it again.
     , regWithFormat_format :: !Format
     }
 
@@ -288,15 +286,3 @@ instance Outputable VirtualRegWithFormat where
 
 instance Outputable RegWithFormat where
   ppr (RegWithFormat reg fmt) = ppr reg <+> dcolon <+> ppr fmt
-
--- | Take all the virtual registers from this set.
-takeVirtualRegs :: UniqSet RegWithFormat -> UniqSet VirtualReg
-takeVirtualRegs = mapMaybeUniqSet_sameUnique $
-  \ case { RegWithFormat { regWithFormat_reg = RegVirtual vr } -> Just vr; _ -> Nothing }
-  -- See Note [Unique Determinism and code generation]
-
--- | Take all the real registers from this set.
-takeRealRegs :: UniqSet RegWithFormat -> UniqSet RealReg
-takeRealRegs = mapMaybeUniqSet_sameUnique $
-  \ case { RegWithFormat { regWithFormat_reg = RegReal rr } -> Just rr; _ -> Nothing }
-  -- See Note [Unique Determinism and code generation]

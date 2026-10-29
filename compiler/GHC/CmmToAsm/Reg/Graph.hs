@@ -16,12 +16,13 @@ import GHC.CmmToAsm.Reg.Graph.Stats
 import GHC.CmmToAsm.Reg.Graph.TrivColorable
 import GHC.CmmToAsm.Instr
 import GHC.CmmToAsm.Config
-import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Types
 import GHC.Platform.Reg.Class
 import GHC.Platform.Reg
 
+import GHC.Cmm
 import GHC.Data.Bag
+import GHC.Data.Graph.Directed          (flattenSCCs)
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Platform
@@ -29,7 +30,6 @@ import GHC.Types.Unique.FM
 import GHC.Types.Unique.Set
 import GHC.Types.Unique.DSM
 import GHC.Utils.Misc (seqList, HasDebugCallStack)
-import GHC.CmmToAsm.CFG
 
 import Data.Maybe
 import Control.Monad
@@ -52,13 +52,12 @@ regAlloc
         -> UniqSet Int                  -- ^ set of available spill slots.
         -> Int                          -- ^ current number of spill slots
         -> [LiveCmmDecl statics instr]  -- ^ code annotated with liveness information.
-        -> Maybe CFG                    -- ^ CFG of basic blocks if available
         -> UniqDSM ( [NatCmmDecl statics instr]
                    , Maybe Int, [RegAllocStats statics instr] )
            -- ^ code with registers allocated, additional stacks required
            -- and stats for each stage of allocation
 
-regAlloc config regsFree slotsFree slotsCount code cfg
+regAlloc config regsFree slotsFree slotsCount code
  = do
         let platform = ncgPlatform config
             triv = trivColorable platform
@@ -66,7 +65,8 @@ regAlloc config regsFree slotsFree slotsCount code cfg
         (code_final, debug_codeGraphs, slotsCount', _)
                 <- regAlloc_spin config 0
                         triv
-                        regsFree slotsFree slotsCount [] code cfg
+                        regsFree slotsFree slotsCount []
+                        (map (mapLiveCmmDecl Instr) code)
 
         let needStack
                 | slotsCount == slotsCount'
@@ -100,14 +100,14 @@ regAlloc_spin
         -> UniqSet Int                   -- ^ Free stack slots that we can use.
         -> Int                           -- ^ Number of spill slots in use
         -> [RegAllocStats statics instr] -- ^ Current regalloc stats to add to.
-        -> [LiveCmmDecl statics instr]   -- ^ Liveness annotated code to allocate.
-        -> Maybe CFG
+        -> [LiveCmmDecl statics (InstrSR instr)]
+                                         -- ^ Liveness annotated code to allocate.
         -> UniqDSM ( [NatCmmDecl statics instr]
                   , [RegAllocStats statics instr]
                   , Int                  -- Slots in use
                   , Color.Graph VirtualReg RegClass RealReg)
 
-regAlloc_spin config spinCount triv regsFree slotsFree slotsCount debug_codeGraphs code cfg
+regAlloc_spin config spinCount triv regsFree slotsFree slotsCount debug_codeGraphs code
  = do
         let platform = ncgPlatform config
 
@@ -135,7 +135,7 @@ regAlloc_spin config spinCount triv regsFree slotsFree slotsCount debug_codeGrap
 
         -- Build the register conflict graph from the cmm code.
         (graph  :: Color.Graph VirtualReg RegClass RealReg)
-                <- {-# SCC "BuildGraph" #-} buildGraph platform code
+                <- {-# SCC "BuildGraph" #-} buildGraph code
 
         -- VERY IMPORTANT:
         --   We really do want the graph to be fully evaluated _before_ we
@@ -147,8 +147,7 @@ regAlloc_spin config spinCount triv regsFree slotsFree slotsCount debug_codeGrap
         -- Build a map of the cost of spilling each instruction.
         -- This is a lazy binding, so the map will only be computed if we
         -- actually have to spill to the stack.
-        let spillCosts  = foldl' plusSpillCostInfo zeroSpillCostInfo
-                        $ map (slurpSpillCostInfo platform cfg) code
+        let spillCosts  = slurpSpillCostInfo code
 
         -- The function to choose regs to leave uncolored.
         let spill       = chooseSpill spillCosts
@@ -182,8 +181,8 @@ regAlloc_spin config spinCount triv regsFree slotsFree slotsCount debug_codeGrap
                 | otherwise
                 = reg
 
-        let (code_coalesced :: [LiveCmmDecl statics instr])
-                = map (patchEraseLive platform patchF) code
+        let (code_coalesced :: [LiveCmmDecl statics (InstrSR instr)])
+                = map (patchEraseLive patchF) code
 
         -- Check whether we've found a coloring.
         if isEmptyUniqSet rsSpill
@@ -229,7 +228,7 @@ regAlloc_spin config spinCount triv regsFree slotsFree slotsCount debug_codeGrap
                         , raSpillClean          = code_spillclean
                         , raFinal               = code_final
                         , raSRMs                = foldl' addSRM (0, 0, 0)
-                                                $ map (countSRMs platform) code_spillclean
+                                                $ map countSRMs code_spillclean
                         , raPlatform    = platform
                      }
 
@@ -264,11 +263,7 @@ regAlloc_spin config spinCount triv regsFree slotsFree slotsCount debug_codeGrap
                         <- regSpill platform code_coalesced slotsFree slotsCount rsSpill
 
                 -- Recalculate liveness information.
-                -- NOTE: we have to reverse the SCCs here to get them back into
-                --       the reverse-dependency order required by computeLiveness.
-                --       If they're not in the correct order that function will panic.
-                code_relive     <- mapM (regLiveness platform . reverseBlocksInTops)
-                                        code_spilled
+                let code_relive = map (regLiveness platform) code_spilled
 
                 -- Record what happened in this stage for debugging.
                 let stat        =
@@ -293,37 +288,35 @@ regAlloc_spin config spinCount triv regsFree slotsFree slotsCount debug_codeGrap
                 seqList statList (return ())
 
                 regAlloc_spin config (spinCount + 1) triv regsFree slotsFree'
-                              slotsCount' statList code_relive cfg
+                              slotsCount' statList code_relive
 
 
 -- | Build a graph from the liveness and coalesce information in this code.
 buildGraph
         :: Instruction instr
-        => Platform
-        -> [LiveCmmDecl statics instr]
+        => [LiveCmmDecl statics (InstrSR instr)]
         -> UniqDSM (Color.Graph VirtualReg RegClass RealReg)
 
-buildGraph platform code
+buildGraph code
  = do
-        -- Slurp out the conflicts and reg->reg moves from this code.
-        let (conflictList, moveList) =
-                unzip $ map (slurpConflicts platform) code
-
-        -- Slurp out the spill/reload coalesces.
-        let moveList2           = map slurpReloadCoalesce code
-
         -- Add the reg-reg conflicts to the graph.
-        let conflictBag         = unionManyBags conflictList
         let graph_conflict
-                = foldr (graphAddConflictSet platform) Color.initGraph conflictBag
+                = foldr graphAddConflictSet Color.initGraph
+                        (liveSets code)
 
-        -- Add the coalescences edges to the graph.
-        let moveBag
-                = unionBags (unionManyBags moveList2)
-                            (unionManyBags moveList)
+        -- Add the reg-reg moves, in order: of the preferences of a vreg, the
+        -- one added last is tried first (addPreference).
+        let graph_moves
+                = foldl' (flip graphAddCoalesce) graph_conflict
+                        [ rr | CmmProc _ _ _ sccs <- code
+                             , BasicBlock _ instrs <- flattenSCCs sccs
+                             , li <- instrs
+                             , Just rr <- [takeRegRegMoveInstr (liveInstr li)] ]
 
+        -- Add the spill/reload coalesces.
         let graph_coalesce
-                = foldr (graphAddCoalesce platform) graph_conflict moveBag
+                = foldr graphAddCoalesce graph_moves
+                        (unionManyBags (map slurpReloadCoalesce code))
 
         return  graph_coalesce
 
@@ -331,22 +324,17 @@ buildGraph platform code
 -- | Add some conflict edges to the graph.
 --   Conflicts between virtual and real regs are recorded as exclusions.
 graphAddConflictSet
-        :: Platform
-        -> Regs
+        :: Regs
         -> Color.Graph VirtualReg RegClass RealReg
         -> Color.Graph VirtualReg RegClass RealReg
 
-graphAddConflictSet platform regs graph
- = let  arch = platformArch platform
-        virtuals = takeVirtualRegs $ getRegs regs
-        reals    = takeRealRegs $ getRegs regs
+graphAddConflictSet regs graph
+ = let  virtuals = mapMaybeUniqSet_sameUnique takeVirtualReg regs
+        reals    = mapMaybeUniqSet_sameUnique takeRealReg regs
 
-        graph1  = Color.addConflicts virtuals (classOfVirtualReg arch) graph
-          -- NB: we could add "arch" as argument to functions such as "addConflicts"
-          -- and "addExclusion" if it turns out that the partial application
-          -- "classOfVirtualReg arch" affects performance.
+        graph1  = Color.addConflicts virtuals classOfVirtualReg graph
 
-        graph2  = foldr (\(r1, r2) -> Color.addExclusion r1 (classOfVirtualReg arch) r2)
+        graph2  = foldr (\(r1, r2) -> Color.addExclusion r1 classOfVirtualReg r2)
                         graph1
                         [ (vr, rr)
                         | vr <- nonDetEltsUniqSet virtuals
@@ -359,25 +347,24 @@ graphAddConflictSet platform regs graph
 -- | Add some coalescence edges to the graph
 --   Coalescences between virtual and real regs are recorded as preferences.
 graphAddCoalesce
-        :: Platform
-        -> (Reg, Reg)
+        :: (Reg, Reg)
         -> Color.Graph VirtualReg RegClass RealReg
         -> Color.Graph VirtualReg RegClass RealReg
 
-graphAddCoalesce platform (r1, r2) graph
+graphAddCoalesce (r1, r2) graph
         | RegReal rr            <- r1
         , RegVirtual vr         <- r2
-        = Color.addPreference (vr, classOfVirtualReg arch vr) rr graph
+        = Color.addPreference (vr, classOfVirtualReg vr) rr graph
 
         | RegReal rr            <- r2
         , RegVirtual vr         <- r1
-        = Color.addPreference (vr, classOfVirtualReg arch vr) rr graph
+        = Color.addPreference (vr, classOfVirtualReg vr) rr graph
 
         | RegVirtual vr1        <- r1
         , RegVirtual vr2        <- r2
         = Color.addCoalesce
-                (vr1, classOfVirtualReg arch vr1)
-                (vr2, classOfVirtualReg arch vr2)
+                (vr1, classOfVirtualReg vr1)
+                (vr2, classOfVirtualReg vr2)
                 graph
 
         -- We can't coalesce two real regs, but there could well be existing
@@ -386,8 +373,6 @@ graphAddCoalesce platform (r1, r2) graph
         | RegReal _             <- r1
         , RegReal _             <- r2
         = graph
-        where
-          arch = platformArch platform
 
 
 -- | Patch registers in code using the reg -> reg mapping in this graph.
@@ -397,7 +382,7 @@ patchRegsFromGraph
         -> LiveCmmDecl statics instr -> LiveCmmDecl statics instr
 
 patchRegsFromGraph platform graph code
- = patchEraseLive platform patchF code
+ = patchEraseLive patchF code
  where
         -- Function to lookup the hardreg for a virtual reg from the graph.
         patchF reg

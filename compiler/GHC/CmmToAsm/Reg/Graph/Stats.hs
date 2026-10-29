@@ -37,7 +37,7 @@ data RegAllocStats statics instr
         -- Information about the initial conflict graph.
         = RegAllocStatsStart
         { -- | Initial code, with liveness.
-          raLiveCmm     :: [LiveCmmDecl statics instr]
+          raLiveCmm     :: [LiveCmmDecl statics (InstrSR instr)]
 
           -- | The initial, uncolored graph.
         , raGraph       :: Color.Graph VirtualReg RegClass RealReg
@@ -55,7 +55,7 @@ data RegAllocStats statics instr
         -- instruction stream.
         | RegAllocStatsSpill
         { -- | Code we tried to allocate registers for.
-          raCode        :: [LiveCmmDecl statics instr]
+          raCode        :: [LiveCmmDecl statics (InstrSR instr)]
 
           -- | Partially colored graph.
         , raGraph       :: Color.Graph VirtualReg RegClass RealReg
@@ -70,7 +70,7 @@ data RegAllocStats statics instr
         , raSpillCosts  :: SpillCostInfo
 
           -- | Code with spill instructions added.
-        , raSpilled     :: [LiveCmmDecl statics instr]
+        , raSpilled     :: [LiveCmmDecl statics (InstrSR instr)]
 
           -- | Target platform
         , raPlatform    :: !Platform
@@ -80,7 +80,7 @@ data RegAllocStats statics instr
         -- a successful coloring
         | RegAllocStatsColored
         { -- | Code we tried to allocate registers for.
-          raCode          :: [LiveCmmDecl statics instr]
+          raCode          :: [LiveCmmDecl statics (InstrSR instr)]
 
           -- | Uncolored graph.
         , raGraph         :: Color.Graph VirtualReg RegClass RealReg
@@ -92,13 +92,13 @@ data RegAllocStats statics instr
         , raCoalesced     :: UniqFM VirtualReg VirtualReg
 
           -- | Code with coalescings applied.
-        , raCodeCoalesced :: [LiveCmmDecl statics instr]
+        , raCodeCoalesced :: [LiveCmmDecl statics (InstrSR instr)]
 
           -- | Code with vregs replaced by hregs.
-        , raPatched       :: [LiveCmmDecl statics instr]
+        , raPatched       :: [LiveCmmDecl statics (InstrSR instr)]
 
           -- | Code with unneeded spill\/reloads cleaned out.
-        , raSpillClean    :: [LiveCmmDecl statics instr]
+        , raSpillClean    :: [LiveCmmDecl statics (InstrSR instr)]
 
           -- | Final code.
         , raFinal         :: [NatCmmDecl statics instr]
@@ -221,10 +221,10 @@ pprStatsLifetimes
         :: [RegAllocStats statics instr] -> SDoc
 
 pprStatsLifetimes stats
- = let  info            = foldl' plusSpillCostInfo zeroSpillCostInfo
+ = let  info            = plusUFMListWith (+)
                           [ sc | RegAllocStatsStart{ raSpillCosts = sc } <- stats ]
 
-        lifeBins        = binLifetimeCount $ lifeMapFromSpillCostInfo info
+        lifeBins        = binLifetimeCount info
 
    in   (  text "-- vreg-population-lifetimes"
         $$ text "--   (instruction_count, number_of_vregs_that_lived_that_long)"
@@ -232,10 +232,9 @@ pprStatsLifetimes stats
         $$ text "\n")
 
 
-binLifetimeCount :: UniqFM VirtualReg (VirtualReg, Int) -> UniqFM Int (Int, Int)
+binLifetimeCount :: SpillCostInfo -> UniqFM Int (Int, Int)
 binLifetimeCount fm
  = let  lifes   = map (\l -> (l, (l, 1)))
-                $ map snd
                 $ nonDetEltsUFM fm
                 -- See Note [Unique Determinism and code generation]
 
@@ -269,14 +268,11 @@ pprStatsLifeConflict
         -> SDoc
 
 pprStatsLifeConflict stats graph
- = let  lifeMap = lifeMapFromSpillCostInfo
-                $ foldl' plusSpillCostInfo zeroSpillCostInfo
-                $ [ sc | RegAllocStatsStart{ raSpillCosts = sc } <- stats ]
+ = let  lifeMap = plusUFMListWith (+)
+                  [ sc | RegAllocStatsStart{ raSpillCosts = sc } <- stats ]
 
         scatter =
-          [ let lifetime  = case lookupUFM lifeMap r of
-                    Just (_, l) -> l
-                    Nothing     -> 0
+          [ let lifetime  = lookupWithDefaultUFM lifeMap 0 r
             in parens $ hcat $ punctuate (text ", ")
               [ doubleQuotes $ ppr $ Color.nodeId node
               , ppr $ sizeUniqSet (Color.nodeConflicts node)
@@ -297,39 +293,37 @@ pprStatsLifeConflict stats graph
 --      Lets us see how well the register allocator has done.
 countSRMs
         :: Instruction instr
-        => Platform
-        -> LiveCmmDecl statics instr -> (Int, Int, Int)
+        => LiveCmmDecl statics (InstrSR instr) -> (Int, Int, Int)
 
-countSRMs platform cmm
-        = execState (mapBlockTopM (countSRM_block platform) cmm) (0, 0, 0)
+countSRMs cmm
+        = execState (mapBlockTopM countSRM_block cmm) (0, 0, 0)
 
 
 countSRM_block
         :: Instruction instr
-        => Platform
-        -> GenBasicBlock (LiveInstr instr)
-        -> State (Int, Int, Int) (GenBasicBlock (LiveInstr instr))
+        => LiveBasicBlock (InstrSR instr)
+        -> State (Int, Int, Int) (LiveBasicBlock (InstrSR instr))
 
-countSRM_block platform (BasicBlock i instrs)
- = do   instrs' <- mapM (countSRM_instr platform) instrs
+countSRM_block (BasicBlock i instrs)
+ = do   instrs' <- mapM countSRM_instr instrs
         return  $ BasicBlock i instrs'
 
 
 countSRM_instr
         :: Instruction instr
-        => Platform -> LiveInstr instr -> State (Int, Int, Int) (LiveInstr instr)
+        => LiveInstr (InstrSR instr)
+        -> State (Int, Int, Int) (LiveInstr (InstrSR instr))
 
-countSRM_instr platform li
-        | LiveInstr SPILL{} _    <- li
+countSRM_instr li
+        | SPILL{}       <- liveInstr li
         = do    modify  $ \(s, r, m)    -> (s + 1, r, m)
                 return li
 
-        | LiveInstr RELOAD{} _  <- li
+        | RELOAD{}      <- liveInstr li
         = do    modify  $ \(s, r, m)    -> (s, r + 1, m)
                 return li
 
-        | LiveInstr instr _     <- li
-        , Just _        <- takeRegRegMoveInstr platform instr
+        | Just _        <- takeRegRegMoveInstr (liveInstr li)
         = do    modify  $ \(s, r, m)    -> (s, r, m + 1)
                 return li
 

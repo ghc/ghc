@@ -781,8 +781,8 @@ useAddr platform (AddrBaseIndex base ix _) tl
 
 -- | Applies the supplied function to all registers in instructions.
 -- Typically used to change virtual registers to real registers.
-patchRegsOfInstr :: HasDebugCallStack => Platform -> Instr -> (Reg -> Reg) -> Instr
-patchRegsOfInstr platform instr env
+patchRegsOfInstr :: HasDebugCallStack => Instr -> (Reg -> Reg) -> Instr
+patchRegsOfInstr instr env
   = case instr of
     MOV fmt src dst      -> MOV fmt (patchOp src) (patchOp dst)
     MOVD fmt1 fmt2 src dst -> patch2 (MOVD fmt1 fmt2) src dst
@@ -869,7 +869,7 @@ patchRegsOfInstr platform instr env
 
     PREFETCH lvl format src -> PREFETCH lvl format (patchOp src)
 
-    LOCK i               -> LOCK (patchRegsOfInstr platform i env)
+    LOCK i               -> LOCK (patchRegsOfInstr i env)
     XADD fmt src dst     -> patch2 (XADD fmt) src dst
     CMPXCHG fmt src dst  -> patch2 (CMPXCHG fmt) src dst
     XCHG fmt src dst     -> XCHG fmt (patchOp src) (env dst)
@@ -1268,11 +1268,10 @@ scalarMoveFormat platform fmt
 --      by assigning the src and dest temporaries to the same real register.
 --
 takeRegRegMoveInstr
-        :: Platform
-        -> Instr
+        :: Instr
         -> Maybe (Reg,Reg)
 
-takeRegRegMoveInstr platform = \case
+takeRegRegMoveInstr = \case
   MOV fmt (OpReg r1) (OpReg r2)
     -- When used with vector registers, MOV only moves the lower part,
     -- so it is not a real move. For example, MOVSS/MOVSD between xmm registers
@@ -1281,7 +1280,7 @@ takeRegRegMoveInstr platform = \case
     -- Don't eliminate a move between e.g. RAX and XMM:
     -- even though we might be using XMM to store a scalar integer value,
     -- some instructions only support XMM registers.
-    , targetClassOfReg platform r1 == targetClassOfReg platform r2
+    , isFloatReg firstxmm r1 == isFloatReg firstxmm r2
     -> Just (r1, r2)
   MOVD {}
     -- MOVD moves between xmm registers and general-purpose registers,

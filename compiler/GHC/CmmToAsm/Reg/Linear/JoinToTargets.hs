@@ -91,7 +91,7 @@ joinToTargets' block_live new_blocks block_id instr (dest:dests)
         -- adjust the current assignment to remove any vregs that are not live
         -- on entry to the destination block.
         let live_set            = expectJust $ mapLookup dest block_live
-        let still_live uniq _   = uniq `elemUniqSet_Directly` getRegs live_set
+        let still_live uniq _   = uniq `elemUniqSet_Directly` live_set
         let adjusted_assig      = filterUFM_Directly still_live assig
 
         -- and free up those registers which are now free.
@@ -100,7 +100,7 @@ joinToTargets' block_live new_blocks block_id instr (dest:dests)
                         -- This is non-deterministic but we do not
                         -- currently support deterministic code-generation.
                         -- See Note [Unique Determinism and code generation]
-                        , not (elemUniqSet_Directly reg $ getRegs live_set)
+                        , not (elemUniqSet_Directly reg live_set)
                         , r          <- regsOfLoc loc ]
 
         case lookupBlockAssignment  dest block_assig of

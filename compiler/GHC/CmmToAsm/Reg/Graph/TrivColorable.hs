@@ -95,7 +95,7 @@ trivColorable
 trivColorable platform rc conflicts exclusions =
   let arch = platformArch platform
       allocatableRegsThisClass = allocatableRegs arch rc
-      count2 = accSqueeze 0       allocatableRegsThisClass ((rc ==) . classOfVirtualReg (platformArch platform)) conflicts
+      count2 = accSqueeze 0       allocatableRegsThisClass ((rc ==) . classOfVirtualReg) conflicts
       count3 = accSqueeze count2  allocatableRegsThisClass ((rc ==) . targetClassOfReg platform . RegReal) exclusions
   in count3 < allocatableRegsThisClass
 

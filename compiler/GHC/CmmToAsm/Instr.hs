@@ -81,8 +81,7 @@ class Instruction instr where
         --      instruction.
         patchRegsOfInstr
                 :: HasDebugCallStack
-                => Platform
-                -> instr
+                => instr
                 -> (Reg -> Reg)
                 -> instr
 
@@ -165,8 +164,7 @@ class Instruction instr where
         -- | Take the source and destination from this reg -> reg move instruction
         --      or Nothing if it's not one
         takeRegRegMoveInstr
-                :: Platform
-                -> instr
+                :: instr
                 -> Maybe (Reg, Reg)
 
         -- | Make an unconditional jump instruction.
