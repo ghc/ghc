@@ -3,6 +3,8 @@ module GHC.CmmToAsm.Instr
    ( Instruction(..)
    , RegUsage(..)
    , noUsage
+   , interesting
+   , mkRegUsage
    )
 where
 
@@ -10,6 +12,7 @@ import GHC.Prelude
 
 import GHC.Platform
 import GHC.Platform.Reg
+import GHC.Platform.Regs (freeReg)
 import GHC.Utils.Outputable (SDoc)
 
 import GHC.Cmm.BlockId
@@ -34,14 +37,27 @@ import GHC.Utils.Misc (HasDebugCallStack)
 --
 data RegUsage
         = RU    {
-                reads :: [RegWithFormat],
-                writes :: [RegWithFormat]
+                reads :: ![RegWithFormat],
+                writes :: ![RegWithFormat]
                 }
         deriving Show
 
 -- | No regs read or written to.
 noUsage :: RegUsage
 noUsage  = RU [] []
+
+-- | Is this register interesting for the register allocator?
+interesting :: Platform -> Reg -> Bool
+interesting _        (RegVirtual _)              = True
+interesting platform (RegReal (RealRegSingle i)) = freeReg platform i
+
+-- | The usage of an instruction that reads the first registers and writes
+--      the second, given how to tell the format of each. Inlined, it walks
+--      a list once.
+mkRegUsage :: Platform -> (r -> RegWithFormat) -> ([r], [r]) -> RegUsage
+{-# INLINE mkRegUsage #-}
+mkRegUsage platform mkFmt (src, dst) = RU (keep src) (keep dst)
+  where keep = filter (interesting platform . regWithFormat_reg) . map mkFmt
 
 -- | Common things that we can do with instructions, on all architectures.
 --      These are used by the shared parts of the native code generator,

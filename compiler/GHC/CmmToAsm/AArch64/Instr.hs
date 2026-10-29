@@ -9,7 +9,7 @@ import GHC.Prelude
 import GHC.CmmToAsm.AArch64.Cond
 import GHC.CmmToAsm.AArch64.Regs
 
-import GHC.CmmToAsm.Instr (RegUsage(..))
+import GHC.CmmToAsm.Instr (RegUsage(..), mkRegUsage)
 import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Types
 import GHC.CmmToAsm.Utils
@@ -17,8 +17,6 @@ import GHC.CmmToAsm.Config
 import GHC.CmmToAsm.Reg.Target (targetClassOfReg)
 import GHC.Platform.Reg
 import GHC.Platform.Reg.Class.Unified
-
-import GHC.Platform.Regs
 import GHC.Cmm.BlockId
 import GHC.Cmm.Dataflow.Label
 import GHC.Cmm
@@ -60,14 +58,6 @@ maxSpillSlots config
 spillSlotToOffset :: NCGConfig -> Int -> Int
 spillSlotToOffset _ slot
    = stackFrameHeaderSize + spillSlotSize * slot
-
--- | Get the registers that are being used by this instruction.
--- regUsage doesn't need to do any trickery for jumps and such.
--- Just state precisely the regs read and written by that insn.
--- The consequences of control flow transfers, as far as register
--- allocation goes, are taken care of by the register allocator.
---
--- RegUsage = RU [<read regs>] [<write regs>]
 
 instance Outputable RegUsage where
     ppr (RU reads writes) = text "RegUsage(reads:" <+> ppr reads <> comma <+> text "writes:" <+> ppr writes <> char ')'
@@ -185,11 +175,7 @@ regUsageOfInstr platform instr = case instr of
   NEWBLOCK{} -> panic $ "regUsageOfInstr: " ++ instrCon instr
 
   where
-        -- filtering the usage is necessary, otherwise the register
-        -- allocator will try to allocate pre-defined fixed stg
-        -- registers as well, as they show up.
-        usage (src, dst) = RU (map mkFmt $ filter (interesting platform) src)
-                              (map mkFmt $ filter (interesting platform) dst)
+        usage = mkRegUsage platform mkFmt
         mkFmt (r, w) = RegWithFormat r fmt
           where fmt = case targetClassOfReg platform r of
                         RcInteger -> II64
@@ -224,11 +210,6 @@ regUsageOfInstr platform instr = case instr of
         regTarget (TBlock _) = []
         regTarget (TLabel _) = []
         regTarget (TReg r1)  = [(r1, W64)]
-
-        -- Is this register interesting for the register allocator?
-        interesting :: Platform -> (Reg, Width) -> Bool
-        interesting _        (RegVirtual _, _)              = True
-        interesting platform (RegReal (RealRegSingle i), _) = freeReg platform i
 
 -- Note [AArch64 Register assignments]
 -- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -7,14 +7,12 @@ import GHC.Prelude
 import GHC.CmmToAsm.LA64.Cond
 import GHC.CmmToAsm.LA64.Regs
 
-import GHC.CmmToAsm.Instr (RegUsage(..))
+import GHC.CmmToAsm.Instr (RegUsage(..), mkRegUsage)
 import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Types
 import GHC.CmmToAsm.Utils
 import GHC.CmmToAsm.Config
 import GHC.Platform.Reg
-
-import GHC.Platform.Regs
 import GHC.Platform.Reg.Class.Separate
 import GHC.Cmm.BlockId
 import GHC.Cmm.Dataflow.Label
@@ -59,13 +57,6 @@ spillSlotToOffset slot
 instance Outputable RegUsage where
     ppr (RU reads writes) = text "RegUsage(reads:" <+> ppr reads <> comma <+> text "writes:" <+> ppr writes <> char ')'
 
--- | Get the registers that are being used by this instruction.
--- regUsage doesn't need to do any trickery for jumps and such.
--- Just state precisely the regs read and written by that insn.
--- The consequences of control flow transfers, as far as register
--- allocation goes, are taken care of by the register allocator.
---
--- RegUsage = RU [<read regs>] [<write regs>]
 regUsageOfInstr :: Platform -> Instr -> RegUsage
 regUsageOfInstr platform instr = case instr of
   -- Pseudo Instructions
@@ -201,14 +192,8 @@ regUsageOfInstr platform instr = case instr of
   _ -> panic $ "regUsageOfInstr: " ++ instrCon instr
 
   where
-        -- filtering the usage is necessary, otherwise the register
-        -- allocator will try to allocate pre-defined fixed stg
-        -- registers as well, as they show up.
         usage :: ([Reg], [Reg]) -> RegUsage
-        usage (srcRegs, dstRegs) =
-          RU
-            (map mkFmt $ filter (interesting platform) srcRegs)
-            (map mkFmt $ filter (interesting platform) dstRegs)
+        usage = mkRegUsage platform mkFmt
 
         mkFmt r = RegWithFormat r fmt
           where
@@ -234,11 +219,6 @@ regUsageOfInstr platform instr = case instr of
         regTarget (TBlock _) = []
         regTarget (TLabel _) = []
         regTarget (TReg r1)  = [r1]
-
-        -- Is this register interesting for the register allocator?
-        interesting :: Platform -> Reg -> Bool
-        interesting _        (RegVirtual _)                 = True
-        interesting platform (RegReal (RealRegSingle i))    = freeReg platform i
 
 -- | Caller-saved registers (according to calling convention)
 --------------------------------------------------------------------------------------------------------------------------------------------------------------------

@@ -38,14 +38,12 @@ import GHC.Prelude hiding (head, init, last, tail)
 import GHC.CmmToAsm.PPC.Regs
 import GHC.CmmToAsm.PPC.Cond
 import GHC.CmmToAsm.Types
-import GHC.CmmToAsm.Instr (RegUsage(..), noUsage)
+import GHC.CmmToAsm.Instr (RegUsage(..), noUsage, mkRegUsage)
 import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Reg.Target
 import GHC.CmmToAsm.Config
 import GHC.Platform.Reg.Class.Unified
 import GHC.Platform.Reg
-
-import GHC.Platform.Regs
 import GHC.Cmm.BlockId
 import GHC.Cmm.Dataflow.Label
 import GHC.Cmm
@@ -306,12 +304,6 @@ data Instr
                                 -- needs this as place holder to
                                 -- reload TOC pointer
 
--- | Get the registers that are being used by this instruction.
--- regUsage doesn't need to do any trickery for jumps and such.
--- Just state precisely the regs read and written by that insn.
--- The consequences of control flow transfers, as far as register
--- allocation goes, are taken care of by the register allocator.
---
 regUsageOfInstr :: Platform -> Instr -> RegUsage
 regUsageOfInstr platform instr
  = case instr of
@@ -388,8 +380,7 @@ regUsageOfInstr platform instr
     FMADD _ _ rt ra rc rb   -> usage ([ra, rc, rb], [rt])
     _                       -> noUsage
   where
-    usage (src, dst) = RU (map mkFmt $ filter (interesting platform) src)
-                          (map mkFmt $ filter (interesting platform) dst)
+    usage = mkRegUsage platform mkFmt
       -- SIMD NCG TODO: the format here is used for register spilling/unspilling.
       -- As the PowerPC NCG does not currently support SIMD registers,
       -- this simple logic is OK.
@@ -402,10 +393,6 @@ regUsageOfInstr platform instr
 
     regRI (RIReg r) = [r]
     regRI  _        = []
-
-interesting :: Platform -> Reg -> Bool
-interesting _        (RegVirtual _)              = True
-interesting platform (RegReal (RealRegSingle i)) = freeReg platform i
 
 
 -- | Apply a given mapping to all the register references in this
