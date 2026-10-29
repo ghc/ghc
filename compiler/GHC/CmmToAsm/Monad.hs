@@ -16,7 +16,6 @@ module GHC.CmmToAsm.Monad (
 
         NatM, -- instance Monad
         initNat,
-        addImportNat,
         addNodeBetweenNat,
         addImmediateSuccessorNat,
         updateCfgNat,
@@ -67,7 +66,7 @@ import GHC.Unit.Module
 
 import GHC.Utils.Outputable (SDoc, HDoc, ppr)
 import GHC.Utils.Panic      (pprPanic)
-import GHC.Utils.Monad.StrictState (State (..), runState, state)
+import GHC.Utils.Monad.StrictState (State (..), State, runState, state)
 import GHC.Utils.Misc
 import GHC.CmmToAsm.CFG
 import GHC.CmmToAsm.CFG.Weight
@@ -179,7 +178,6 @@ data NatM_State
         = NatM_State {
                 natm_us          :: DUniqSupply,
                 natm_delta       :: Int, -- ^ Stack offset for unwinding information
-                natm_imports     :: [(CLabel)],
                 natm_pic         :: Maybe Reg,
                 natm_config      :: NCGConfig,
                 natm_fileid      :: DwarfFiles,
@@ -211,7 +209,6 @@ mkNatM_State us delta config
                 NatM_State
                         { natm_us = us
                         , natm_delta = delta
-                        , natm_imports = []
                         , natm_pic = Nothing
                         , natm_config = config
                         , natm_fileid = dwf
@@ -245,10 +242,6 @@ getThisModuleNat = NatM $ \ st -> (ncgThisModule $ natm_config st, st)
 
 instance HasModule NatM where
   getModule = getThisModuleNat
-
-addImportNat :: CLabel -> NatM ()
-addImportNat imp
-        = NatM $ \ st -> ((), st {natm_imports = imp : natm_imports st})
 
 updateCfgNat :: (CFG -> CFG) -> NatM ()
 updateCfgNat f

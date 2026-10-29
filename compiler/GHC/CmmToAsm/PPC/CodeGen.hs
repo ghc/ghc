@@ -61,7 +61,7 @@ import GHC.Data.OrdList
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 
-import Control.Monad    ( mapAndUnzipM, when )
+import Control.Monad    ( mapAndUnzipM, void, when )
 import Data.Bifunctor (first)
 import Data.Word
 
@@ -92,9 +92,7 @@ cmmTopCodeGen (CmmProc info lab live graph) = do
     ArchPPC | os == OSAIX -> return tops
             | otherwise -> do
       picBaseMb <- getPicBaseMaybeNat
-      case picBaseMb of
-           Just picBase -> initializePicBase_ppc arch os picBase tops
-           Nothing -> return tops
+      return $ maybe id initializePicBase_ppc picBaseMb proc : concat statics
     ArchPPC_64 ELF_V1 -> fixup_entry tops
                       -- generating function descriptor is handled in
                       -- pretty printer
@@ -722,7 +720,7 @@ getRegister' _ _ (CmmLit (CmmInt i rep))
 
 getRegister' config _ (CmmLit (CmmFloat f fty)) = do
     lbl <- getNewLabelNat
-    dynRef <- cmmMakeDynamicReference config DataReference lbl
+    let dynRef = cmmMakeDynamicReference config DataReference lbl
     Amode addr addr_code <- getAmode D dynRef
     let frep = litFloatingTypeWidth fty
         format = floatFormat frep
@@ -743,7 +741,7 @@ getRegister' config platform (CmmLit lit)
     in return (Any (cmmTypeFormat rep) code)
   | otherwise
   = do lbl <- getNewLabelNat
-       dynRef <- cmmMakeDynamicReference config DataReference lbl
+       let dynRef = cmmMakeDynamicReference config DataReference lbl
        Amode addr addr_code <- getAmode D dynRef
        let rep = cmmLitType platform lit
            format = cmmTypeFormat rep
@@ -851,7 +849,6 @@ getAmode _ (CmmMachOp (MO_Add W32) [x, CmmLit lit])
   where
       isCmmLabelType (CmmLabel {})        = True
       isCmmLabelType (CmmLabelOff {})     = True
-      isCmmLabelType (CmmLabelDiffOff {}) = True
       isCmmLabelType _                    = False
 
 getAmode _ (CmmLit lit)
@@ -1697,26 +1694,25 @@ genCCall' config gcp target dest_regs args
                                                    initialStackOffset
                                                    nilOL []
 
-        (labelOrExpr, reduceToFF32) <- case target of
-            ForeignTarget (CmmLit (CmmLabel lbl)) _ -> do
-                uses_pic_base_implicitly
-                return (Left lbl, False)
-            ForeignTarget expr _ -> do
-                uses_pic_base_implicitly
-                return (Right expr, False)
-            PrimTarget mop -> outOfLineMachOp mop
+        -- See Note [implicit register in PPC PIC code]
+        -- on why we claim to use PIC register here
+        when (ncgPIC config && target32Bit platform) $
+            void $ getPicBaseNat $ archWordFormat True
 
-        let codeBefore = move_sp_down finalStack `appOL` passArgumentsCode
+        let (callee, reduceToFF32) = case target of
+                ForeignTarget expr _ -> (expr, False)
+                PrimTarget mop       -> outOfLineMachOp mop
+            codeBefore = move_sp_down finalStack `appOL` passArgumentsCode
             codeAfter = move_sp_up finalStack `appOL` moveResult reduceToFF32
 
-        case labelOrExpr of
-            Left lbl -> -- the linker does all the work for us
+        case callee of
+            CmmLit (CmmLabel lbl) -> -- the linker does all the work for us
                 return (         codeBefore
                         `snocOL` BL lbl usedRegs
                         `appOL`  maybeNOP -- some ABI require a NOP after BL
                         `appOL`  codeAfter)
-            Right dyn -> do -- implement call through function pointer
-                (dynReg, dynCode) <- getSomeReg dyn
+            _ -> do -- implement call through function pointer
+                (dynReg, dynCode) <- getSomeReg callee
                 case gcp of
                      GCP64ELF 1      -> return ( dynCode
                        `appOL`  codeBefore
@@ -1755,13 +1751,6 @@ genCCall' config gcp target dest_regs args
                        `appOL`  codeAfter)
     where
         platform = ncgPlatform config
-
-        uses_pic_base_implicitly =
-            -- See Note [implicit register in PPC PIC code]
-            -- on why we claim to use PIC register here
-            when (ncgPIC config && target32Bit platform) $ do
-                _ <- getPicBaseNat $ archWordFormat True
-                return ()
 
         initialStackOffset = case gcp of
                              GCPAIX     -> 24
@@ -2005,13 +1994,9 @@ genCCall' config gcp target dest_regs args
                 _ -> panic "genCCall' moveResult: Bad dest_regs"
 
         outOfLineMachOp mop =
-            do
-                mopExpr <- cmmMakeDynamicReference config CallReference $
-                              mkForeignLabel functionName ForeignLabelInThisPackage IsFunction
-                let mopLabelOrExpr = case mopExpr of
-                        CmmLit (CmmLabel lbl) -> Left lbl
-                        _ -> Right mopExpr
-                return (mopLabelOrExpr, reduce)
+            ( cmmMakeDynamicReference config CallReference $
+                mkForeignLabel functionName ForeignLabelInThisPackage IsFunction
+            , reduce )
             where
                 (functionName, reduce) = case mop of
                     MO_F32_Exp   -> (fsLit "exp", True)
@@ -2155,8 +2140,8 @@ genSwitch config expr targets
       appOL table_code <$> jump target ids lbl
   | otherwise = do
       lbl <- getNewLabelNat
-      table <- cmmMakeDynamicReference config DataReference lbl
-      let (entry, ids) = switchEntry platform expr targets table
+      let (entry, ids) = switchEntry platform expr targets $
+            cmmMakeDynamicReference config DataReference lbl
       jump entry ids lbl
   where
     platform = ncgPlatform config
@@ -2419,7 +2404,7 @@ coerceInt2FP' ArchPPC fromRep toRep x = do
     ftmp <- getNewRegNat FF64
     config <- getConfig
     platform <- getPlatform
-    dynRef <- cmmMakeDynamicReference config DataReference lbl
+    let dynRef = cmmMakeDynamicReference config DataReference lbl
     Amode addr addr_code <- getAmode D dynRef
     let
         code' dst = code `appOL` maybe_exts `appOL` toOL [

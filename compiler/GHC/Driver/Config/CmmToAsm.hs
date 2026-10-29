@@ -36,6 +36,7 @@ initNCGConfig dflags this_mod = NCGConfig
      -- in the native code generator.
    , ncgDoConstantFolding     = not (gopt Opt_CmmSink dflags)
 
+   , ncgInfoTableMap          = gopt Opt_InfoTableMap dflags
    , ncgDumpRegAllocStages    = dopt Opt_D_dump_asm_regalloc_stages dflags
    , ncgDumpAsmStats          = dopt Opt_D_dump_asm_stats dflags
    , ncgDumpAsmConflicts      = dopt Opt_D_dump_asm_conflicts dflags

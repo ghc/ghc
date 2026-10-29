@@ -29,3 +29,5 @@ test('cmm_fold_lit', [cmm_src, only_ways(['optasm']), when(wordsize(32), skip),
                       when(arch('riscv64') or arch('loongarch64'), skip),
                       grep_errmsg(r'(\(1 - |\(-1\) - |\+ [01];|MO_[US][US]_Conv_W8_W64|shortened)', [1])],
      compile, ['-no-hs-main -ddump-cmm -dsuppress-all'])
+x86_64_grep('DeadReturnPoint', r'(imulq \$5555,)', '-ddump-asm', cmm_src,
+            way='normal')

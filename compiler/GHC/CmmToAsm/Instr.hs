@@ -13,10 +13,12 @@ import GHC.Platform.Reg
 import GHC.Utils.Outputable (SDoc)
 
 import GHC.Cmm.BlockId
+import GHC.Cmm.CLabel (CLabel)
 
 import GHC.CmmToAsm.Config
 import GHC.Data.FastString
 import GHC.CmmToAsm.Format
+import GHC.CmmToAsm.Types (NatCmmDecl)
 
 import GHC.Utils.Misc (HasDebugCallStack)
 
@@ -178,3 +180,8 @@ class Instruction instr where
 
         -- Create a comment instruction
         mkComment :: FastString -> [instr]
+
+        -- | The symbols whose pointers the code loads and the file is
+        --      to define, see pprImportedSymbol
+        symbolPtrsOf :: NatCmmDecl statics instr -> [CLabel]
+        symbolPtrsOf _ = []

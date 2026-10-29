@@ -29,6 +29,7 @@ module GHC.CmmToAsm.PPC.Instr
    , regUsageOfInstr
    , isJumpishInstr
    , isMetaInstr
+   , symbolPtrsOf
    )
 where
 
@@ -729,3 +730,12 @@ makeFarBranches _platform info_env blocks
         nearLimit = 7000 - mapSize info_env * maxRetInfoTableSizeW
 
         blockAddressMap = listToUFM $ zip (map blockId blocks) blockAddressList
+
+-- | A symbol pointer is named only by the immediate of the LD that loads it:
+-- cmmMakeDynamicReference makes no other reference to one, see getAmode.
+symbolPtrsOf :: NatCmmDecl statics Instr -> [CLabel]
+symbolPtrsOf (CmmProc _ _ _ (ListGraph blocks)) =
+  [ lbl | BasicBlock _ instrs <- blocks, LD _ _ (AddrRegImm _ imm) <- instrs
+        , ImmCLbl ptr <- [case imm of { LO lo -> lo; _ -> imm }]
+        , Just (_, lbl) <- [dynamicLinkerLabelInfo ptr] ]
+symbolPtrsOf _ = []

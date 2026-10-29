@@ -32,6 +32,7 @@ data NCGConfig = NCGConfig
    , ncgRegsGraph             :: !Bool
    , ncgAsmLinting            :: !Bool            -- ^ Perform ASM linting pass
    , ncgDoConstantFolding     :: !Bool            -- ^ Perform CMM constant folding
+   , ncgInfoTableMap          :: !Bool            -- ^ Whether an info table map is made, which names every info table (#20428)
    , ncgCpuFeatures           :: !CpuFeatures     -- ^ Enabled CPU features
    , ncgDumpRegAllocStages    :: !Bool
    , ncgDumpAsmStats          :: !Bool

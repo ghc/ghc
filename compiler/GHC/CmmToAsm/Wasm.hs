@@ -1,6 +1,5 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE Strict #-}
-{-# OPTIONS_GHC -Wno-incomplete-uni-patterns #-}
 
 module GHC.CmmToAsm.Wasm (ncgWasm) where
 
@@ -71,11 +70,10 @@ streamCmmGroups ncg_config platform cmms = withDUS $ \us -> do
         -- Run the generic cmm optimizations like other NCGs, followed
         -- by a late control-flow optimization pass that does shrink
         -- the CFG block count in some cases.
-        opt decl = case decl of
-          CmmData {} -> decl
-          CmmProc {} -> CmmProc info lbl live $ cmmCfgOpts False graph
-            where
-              (CmmProc info lbl live graph, _) = cmmToCmm ncg_config decl
+        opt decl = case cmmToCmm ncg_config decl of
+          CmmProc info lbl live graph ->
+            CmmProc info lbl live $ cmmCfgOpts False graph
+          dat -> dat
 
 doTailCall :: ToolSettings -> Bool
 doTailCall ts = Option "-mtail-call" `elem` as_args

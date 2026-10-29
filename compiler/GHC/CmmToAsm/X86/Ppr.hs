@@ -1000,15 +1000,6 @@ pprInstr platform i = case i of
                          pprReg platform II32 reg ]
                 ]
 
-    -- FETCHPC for PIC on Darwin/x86
-    -- get the instruction pointer into a register
-    -- (Terminology note: the IP is called Program Counter on PPC,
-    --  and it's a good thing to use the same name on both platforms)
-   FETCHPC reg
-      -> lines_ [ text "\tcall 1f",
-                  hcat [ text "1:\tpopl\t", pprReg platform II32 reg ]
-                ]
-
    -- the
    -- GST fmt src addr ==> FLD dst ; FSTPsz addr
    g@(X87Store fmt  addr)

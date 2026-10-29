@@ -71,7 +71,7 @@ Things to do:
 
  - Currently AsmCodeGen top level calls AsmCodeGen.cmmToCmm, which is a small
    C-- optimiser.  It has quite a lot of boilerplate folding code in AsmCodeGen
-   (cmmBlockConFold, cmmStmtConFold, cmmExprConFold), before calling out to
+   (cmmStmtConFold, cmmExprNative), before calling out to
    CmmOpt.  ToDo: see what optimisations are being done; and do them before
    AsmCodeGen.
 

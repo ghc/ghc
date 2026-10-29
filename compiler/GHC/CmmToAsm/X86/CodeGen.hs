@@ -112,14 +112,8 @@ cmmTopCodeGen (CmmProc info lab live graph) = do
   let blocks = toBlockListEntryFirst graph
   (nat_blocks,statics) <- mapAndUnzipM basicBlockCodeGen blocks
   picBaseMb <- getPicBaseMaybeNat
-  platform <- getPlatform
   let proc = CmmProc info lab live (ListGraph $ concat nat_blocks)
-      tops = proc : concat statics
-      os   = platformOS platform
-
-  case picBaseMb of
-      Just picBase -> initializePicBase_x86 os picBase tops
-      Nothing -> return tops
+  return $ maybe id initializePicBase_x86 picBaseMb proc : concat statics
 
 cmmTopCodeGen (CmmData sec dat) =
   return [CmmData sec (mkAlignment 1, dat)]  -- no translation, we just use CmmStatic
@@ -3598,15 +3592,7 @@ memConstant align lit = do
   lbl <- getNewLabelNat
   let rosection = Section ReadOnlyData lbl
   config <- getConfig
-  platform <- getPlatform
-  (addr, addr_code) <- if target32Bit platform
-                       then do dynRef <- cmmMakeDynamicReference
-                                             config
-                                             DataReference
-                                             lbl
-                               Amode addr addr_code <- getAmode dynRef
-                               return (addr, addr_code)
-                       else return (ripRel (ImmCLbl lbl), nilOL)
+  Amode addr addr_code <- getAmode $ cmmMakeDynamicReference config DataReference lbl
   let code =
         LDATA rosection (align, CmmStaticsRaw lbl [CmmStaticLit lit])
         `consOL` addr_code
@@ -4251,8 +4237,8 @@ genSimplePrim bid MO_F64_Pwr           [dst]   [x,y]          = genLibCCall bid 
 genSimplePrim bid MO_F64_Asinh         [dst]   [src]          = genLibCCall bid (fsLit "asinh") [dst] [src]
 genSimplePrim bid MO_F64_Acosh         [dst]   [src]          = genLibCCall bid (fsLit "acosh") [dst] [src]
 genSimplePrim bid MO_F64_Atanh         [dst]   [src]          = genLibCCall bid (fsLit "atanh") [dst] [src]
-genSimplePrim bid MO_SuspendThread     [tok]   [rs,i]         = genRTSCCall bid (fsLit "suspendThread") [tok] [rs,i]
-genSimplePrim bid MO_ResumeThread      [rs]    [tok]          = genRTSCCall bid (fsLit "resumeThread") [rs] [tok]
+genSimplePrim bid MO_SuspendThread     [tok]   [rs,i]         = genLibCCall bid (fsLit "suspendThread") [tok] [rs,i]
+genSimplePrim bid MO_ResumeThread      [rs]    [tok]          = genLibCCall bid (fsLit "resumeThread") [rs] [tok]
 genSimplePrim bid MO_I64_Quot          [dst]   [x,y]          = genPrimCCall bid (fsLit "hs_quotInt64") [dst] [x,y]
 genSimplePrim bid MO_I64_Rem           [dst]   [x,y]          = genPrimCCall bid (fsLit "hs_remInt64") [dst] [x,y]
 genSimplePrim bid MO_W64_Quot          [dst]   [x,y]          = genPrimCCall bid (fsLit "hs_quotWord64") [dst] [x,y]
@@ -4389,45 +4375,34 @@ genPrimCCall
   -> [CmmFormal]
   -> [CmmActual]
   -> NatM InstrBlock
-genPrimCCall bid lbl_txt dsts args = do
-  config <- getConfig
+genPrimCCall bid lbl_txt =
   -- FIXME: we should use mkForeignLabel instead of mkCmmCodeLabel
-  let lbl = mkCmmCodeLabel ghcInternalUnitId lbl_txt
-  addr <- cmmMakeDynamicReference config CallReference lbl
-  let conv = ForeignConvention CCallConv [] [] CmmMayReturn
-  genCCall bid addr conv dsts args
+  genLabelCCall bid (mkCmmCodeLabel ghcInternalUnitId lbl_txt)
 
--- | Generate C call to the given function in libc
+-- | Generate C call to the given function in libc or the RTS
 genLibCCall
   :: BlockId
   -> FastString
   -> [CmmFormal]
   -> [CmmActual]
   -> NatM InstrBlock
-genLibCCall bid lbl_txt dsts args = do
-  config <- getConfig
+genLibCCall bid lbl_txt =
   -- Assume we can call these functions directly, and that they're not in a dynamic library.
   -- TODO: Why is this ok? Under linux this code will be in libm.so
   --       Is it because they're really implemented as a primitive instruction by the assembler??  -- BL 2009/12/31
-  let lbl = mkForeignLabel lbl_txt ForeignLabelInThisPackage IsFunction
-  addr <- cmmMakeDynamicReference config CallReference lbl
-  let conv = ForeignConvention CCallConv [] [] CmmMayReturn
-  genCCall bid addr conv dsts args
+  genLabelCCall bid (mkForeignLabel lbl_txt ForeignLabelInThisPackage IsFunction)
 
--- | Generate C call to the given function in the RTS
-genRTSCCall
+-- | Generate C call to the function with the given label
+genLabelCCall
   :: BlockId
-  -> FastString
+  -> CLabel
   -> [CmmFormal]
   -> [CmmActual]
   -> NatM InstrBlock
-genRTSCCall bid lbl_txt dsts args = do
+genLabelCCall bid lbl dsts args = do
   config <- getConfig
-  -- Assume we can call these functions directly, and that they're not in a dynamic library.
-  let lbl = mkForeignLabel lbl_txt ForeignLabelInThisPackage IsFunction
-  addr <- cmmMakeDynamicReference config CallReference lbl
-  let conv = ForeignConvention CCallConv [] [] CmmMayReturn
-  genCCall bid addr conv dsts args
+  genCCall bid (cmmMakeDynamicReference config CallReference lbl)
+           (ForeignConvention CCallConv [] [] CmmMayReturn) dsts args
 
 -- | Generate a real C call to the given address with the given convention
 genCCall
@@ -5371,13 +5346,12 @@ genSwitch :: CmmExpr -> SwitchTargets -> BlockId -> NatM InstrBlock
 genSwitch expr targets bid = do
   config <- getConfig
   table_lbl <- getNewLabelNat
-  let bid_lbl = blockLbl bid
-  table <- cmmMakeDynamicReference config DataReference table_lbl
-  base <- cmmMakeDynamicReference config DataReference bid_lbl
   let platform = ncgPlatform config
-      (entry, blockIds) = switchEntry platform expr targets table
+      ref = cmmMakeDynamicReference config DataReference
+      (entry, blockIds) = switchEntry platform expr targets (ref table_lbl)
+      bid_lbl = blockLbl bid
       (dest, base_lbl) = if ncgPIC config
-        then (cmmAddWord platform base entry, Just bid_lbl)
+        then (cmmAddWord platform (ref bid_lbl) entry, Just bid_lbl)
         else (entry, Nothing)
   (target, code) <- getNonClobberedOperand dest
   pure $ code `snocOL` JMP_TBL target (map (fmap DestBlockId) blockIds)

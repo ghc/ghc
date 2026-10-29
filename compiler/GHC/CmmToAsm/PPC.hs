@@ -58,4 +58,5 @@ instance Instruction PPC.Instr where
    mkStackAllocInstr   = PPC.mkStackAllocInstr
    mkStackDeallocInstr = PPC.mkStackDeallocInstr
    pprInstr            = PPC.pprInstr
+   symbolPtrsOf        = PPC.symbolPtrsOf
    mkComment           = pure . PPC.COMMENT

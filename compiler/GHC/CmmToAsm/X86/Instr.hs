@@ -274,10 +274,6 @@ data Instr
                                  --       call 1f
                                  -- 1:    popl %reg
                                  --       addl __GLOBAL_OFFSET_TABLE__+.-1b, %reg
-        | FETCHPC     Reg        -- pseudo-insn for Darwin position-independent code
-                                 -- pretty-prints as
-                                 --       call 1f
-                                 -- 1:    popl %reg
 
     -- bit counting instructions
         | POPCNT      Format Operand Reg -- [SSE4.2] count number of bits set to 1
@@ -533,7 +529,6 @@ regUsageOfInstr platform instr
     SQRT fmt src dst      -> mkRU (use_R fmt src []) [mk fmt dst]
 
     FETCHGOT reg        -> mkRU [] [mk addrFmt reg]
-    FETCHPC  reg        -> mkRU [] [mk addrFmt reg]
 
     COMMENT _           -> noUsage
     LOCATION{}          -> noUsage
@@ -868,7 +863,6 @@ patchRegsOfInstr platform instr env
     CALL (Right reg) p  -> CALL (Right (env reg)) p
 
     FETCHGOT reg        -> FETCHGOT (env reg)
-    FETCHPC  reg        -> FETCHPC  (env reg)
 
     NOP                 -> instr
     COMMENT _           -> instr

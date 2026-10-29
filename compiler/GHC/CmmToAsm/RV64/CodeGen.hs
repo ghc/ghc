@@ -8,7 +8,6 @@ module GHC.CmmToAsm.RV64.CodeGen
 where
 
 import Control.Monad
-import Data.Maybe
 import GHC.Cmm
 import GHC.Cmm.BlockId
 import GHC.Cmm.CLabel
@@ -28,7 +27,6 @@ import GHC.CmmToAsm.Monad
     getDebugBlock,
     getFileId,
     getNewRegNat,
-    getPicBaseMaybeNat,
     getPlatform,
   )
 import GHC.CmmToAsm.JumpTable
@@ -63,9 +61,6 @@ cmmTopCodeGen ::
   NatM [NatCmmDecl RawCmmStatics Instr]
 -- Thus we'll have to deal with either CmmProc ...
 cmmTopCodeGen _cmm@(CmmProc info lab live graph) = do
-  picBaseMb <- getPicBaseMaybeNat
-  when (isJust picBaseMb) $ panic "RV64.cmmTopCodeGen: Unexpected PIC base register (RISCV ISA does not define one)"
-
   let blocks = toBlockListEntryFirst graph
   (nat_blocks, statics) <- mapAndUnzipM basicBlockCodeGen blocks
 
@@ -478,12 +473,6 @@ opRegWidth w = pprPanic "opRegWidth" (text "Unsupported width" <+> ppr w)
 --  .option pic
 --
 -- See https://sourceware.org/binutils/docs/as/RISC_002dV_002dDirectives.html#RISC_002dV_002dDirectives
---
--- CmmGlobal @PicBaseReg@'s are generated in @GHC.CmmToAsm.PIC@ in the
--- @cmmMakePicReference@.  This is in turn called from @cmmMakeDynamicReference@
--- also in @Cmm.CmmToAsm.PIC@ from where it is also exported.  There are two
--- callsites for this. One is in this module to produce the @target@ in @genCCall@
--- the other is in @GHC.CmmToAsm@ in @cmmExprNative@.
 --
 -- Conceptually we do not want any special PicBaseReg to be used on RV64. If
 -- we want to distinguish between symbol loading, we need to address this through
@@ -1826,10 +1815,9 @@ genCCall (PrimTarget mop) dest_regs arg_regs = do
     mkCCall :: FastString -> NatM InstrBlock
     mkCCall name = do
       config <- getConfig
-      target <-
-        cmmMakeDynamicReference config CallReference
-          $ mkForeignLabel name ForeignLabelInThisPackage IsFunction
-      let cconv = ForeignConvention CCallConv [NoHint] [NoHint] CmmMayReturn
+      let target = cmmMakeDynamicReference config CallReference
+            $ mkForeignLabel name ForeignLabelInThisPackage IsFunction
+          cconv = ForeignConvention CCallConv [NoHint] [NoHint] CmmMayReturn
       genCCall (ForeignTarget target cconv) dest_regs arg_regs
 
     unaryFloatOp w op arg_reg dest_reg = do

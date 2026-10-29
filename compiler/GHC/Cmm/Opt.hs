@@ -32,10 +32,12 @@ constantFoldNode :: Platform -> CmmNode e x -> CmmNode e x
 constantFoldNode platform = mapExp (constantFoldExpr platform)
 
 constantFoldExpr :: Platform -> CmmExpr -> CmmExpr
-constantFoldExpr platform = wrapRecExp f
-  where f (CmmMachOp op args) = cmmMachOpFold platform op args
-        f (CmmRegOff r 0) = CmmReg r
-        f e = e
+constantFoldExpr platform expr = case expr of
+  CmmLoad addr ty align -> CmmLoad (fold addr) ty align
+  CmmMachOp op args     -> cmmMachOpFold platform op (map fold args)
+  CmmRegOff r 0         -> CmmReg r
+  _                     -> expr
+  where fold = constantFoldExpr platform
 
 -- -----------------------------------------------------------------------------
 -- MachOp constant folder

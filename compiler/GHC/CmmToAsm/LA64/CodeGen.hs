@@ -9,8 +9,6 @@ module GHC.CmmToAsm.LA64.CodeGen (
 )
 
 where
-
-import Data.Maybe
 import GHC.Cmm
 import GHC.Cmm.BlockId
 import GHC.Cmm.CLabel
@@ -28,7 +26,6 @@ import GHC.CmmToAsm.Monad
     getDebugBlock,
     getFileId,
     getNewRegNat,
-    getPicBaseMaybeNat,
     getPlatform
   )
 import GHC.CmmToAsm.JumpTable
@@ -53,7 +50,6 @@ import GHC.Utils.Misc
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Utils.Monad
-import Control.Monad
 import GHC.Cmm.Dataflow.Label
 import GHC.Types.Unique.DSM
 import GHC.Types.Literal.Floating
@@ -70,9 +66,6 @@ cmmTopCodeGen ::
   NatM [NatCmmDecl RawCmmStatics Instr]
 -- Thus we'll have to deal with either CmmProc ...
 cmmTopCodeGen _cmm@(CmmProc info lab live graph) = do
-  picBaseMb <- getPicBaseMaybeNat
-  when (isJust picBaseMb) $ panic "LA64.cmmTopCodeGen: Unexpected PIC base register"
-
   let blocks = toBlockListEntryFirst graph
   (nat_blocks, statics) <- mapAndUnzipM basicBlockCodeGen blocks
 
@@ -363,12 +356,6 @@ litToImm' = OpImm . litToImm
 --
 -- PIC can be enabled/disabled through:
 --  .option pic
---
--- CmmGlobal @PicBaseReg@'s are generated in @GHC.CmmToAsm.PIC@ in the
--- @cmmMakePicReference@.  This is in turn called from @cmmMakeDynamicReference@
--- also in @Cmm.CmmToAsm.PIC@ from where it is also exported.  There are two
--- callsites for this. One is in this module to produce the @target@ in @genCCall@
--- the other is in @GHC.CmmToAsm@ in @cmmExprNative@.
 --
 -- Conceptually we do not want any special PicBaseReg to be used on LA64. If
 -- we want to distinguish between symbol loading, we need to address this through
@@ -1811,9 +1798,8 @@ genPrimCCall
 
 genPrimCCall name dsts args = do
   config <- getConfig
-  target <-
-    cmmMakeDynamicReference config CallReference
-      $ mkCmmCodeLabel ghcInternalUnitId name
+  let target = cmmMakeDynamicReference config CallReference
+        $ mkCmmCodeLabel ghcInternalUnitId name
   let cconv = ForeignConvention CCallConv [NoHint] [NoHint] CmmMayReturn
   genCCall target cconv dsts args
 
@@ -1821,9 +1807,8 @@ genPrimCCall name dsts args = do
 genLibCCall :: FastString -> [CmmFormal] -> [CmmActual] -> NatM InstrBlock
 genLibCCall name dsts args = do
   config <- getConfig
-  target <-
-    cmmMakeDynamicReference config CallReference
-      $ mkForeignLabel name ForeignLabelInThisPackage IsFunction
+  let target = cmmMakeDynamicReference config CallReference
+        $ mkForeignLabel name ForeignLabelInThisPackage IsFunction
   let cconv = ForeignConvention CCallConv [NoHint] [NoHint] CmmMayReturn
   genCCall target cconv dsts args
 

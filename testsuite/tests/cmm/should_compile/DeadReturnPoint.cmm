@@ -1,0 +1,12 @@
+#include "Cmm.h"
+
+// The code generator folds the condition, at -O0. The code that the call
+// returns to must go with the call.
+cutOff (W_ x)
+{
+    if (3 == 4) {
+        (W_ y) = call cutOff(x);
+        return (y * 5555);
+    }
+    return (x);
+}

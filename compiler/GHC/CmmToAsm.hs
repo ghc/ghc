@@ -61,7 +61,7 @@ module GHC.CmmToAsm
    )
 where
 
-import GHC.Prelude hiding (head)
+import GHC.Prelude
 
 import qualified GHC.CmmToAsm.X86   as X86
 import qualified GHC.CmmToAsm.PPC   as PPC
@@ -104,7 +104,6 @@ import GHC.Cmm.CLabel
 import GHC.Types.Unique.FM
 import GHC.Types.Unique.DSM
 import GHC.Driver.DynFlags
-import GHC.Driver.Ppr
 import GHC.Utils.Misc
 import GHC.Utils.Logger
 
@@ -112,7 +111,6 @@ import GHC.Utils.BufHandle
 import GHC.Utils.Outputable as Outputable
 import GHC.Utils.Panic
 import GHC.Utils.Error
-import GHC.Utils.Exception (evaluate)
 import GHC.Utils.Constants (debugIsOn)
 
 import GHC.Data.FastString
@@ -124,7 +122,7 @@ import qualified GHC.Data.Stream as Stream
 import GHC.Settings
 
 import Data.List (sortBy)
-import Data.List.NonEmpty (groupAllWith, head)
+import Data.Containers.ListUtils (nubOrd, nubOrdOn)
 import Data.Maybe
 import Data.Ord         ( comparing )
 import Control.Monad
@@ -160,7 +158,7 @@ nativeCodeGen logger ts config modLoc h cmms
 -- | Data accumulated during code generation. Mostly about statistics,
 -- but also collects debug data for DWARF generation.
 data NativeGenAcc statics instr
-  = NGS { ngs_imports     :: ![[CLabel]]
+  = NGS { ngs_imports     :: ![CLabel]
         , ngs_natives     :: ![NatCmmDecl statics instr]
              -- ^ Native code generated, kept only for -ddump-asm-stats, as it
              -- might be a lot of data. So are the allocators' statistics.
@@ -269,7 +267,7 @@ finishNativeGen logger config modLoc bufh ngs
 
         -- write out the imports
         let ctx = ncgAsmContext config
-        bPutHDoc bufh ctx $ makeImportsDoc config (concat (ngs_imports ngs))
+        bPutHDoc bufh ctx $ makeImportsDoc config (ngs_imports ngs)
         bFlush bufh
 
         return ()
@@ -297,8 +295,7 @@ cmmNativeGenStream logger config modLoc ncgImpl h cmm_stream ngs
          -> UniqDSMT IO (NativeGenAcc statics instr, a)
     loop s ngs =
       case s of
-        Stream.Done a ->
-          return (ngs { ngs_imports = reverse $ ngs_imports ngs }, a)
+        Stream.Done a -> return (ngs, a)
         Stream.Effect m -> m >>= \cmm_stream' -> loop cmm_stream' ngs
         Stream.Yield cmms cmm_stream' -> do
           ngs'' <-
@@ -348,12 +345,12 @@ cmmNativeGens logger config ncgImpl h dbgMap = go
        -> NativeGenAcc statics instr -> Int -> DUniqSupply
        -> IO (NativeGenAcc statics instr, DUniqSupply)
 
-    go [] ngs !_ !us =
+    go [] !ngs !_ !us =
         return (ngs, us)
 
-    go (cmm : cmms) ngs count us = do
+    go (cmm : cmms) !ngs count us = do
         let fileIds = ngs_dwarfFiles ngs
-        (us', fileIds', native, imports, colorStats, linearStats, unwinds, mcfg)
+        (us', fileIds', native, colorStats, linearStats, unwinds, mcfg)
           <- {-# SCC "cmmNativeGen" #-}
              cmmNativeGen logger ncgImpl us fileIds dbgMap
                           cmm count
@@ -385,10 +382,6 @@ cmmNativeGens logger config ncgImpl h dbgMap = go
            map pprDecl newFileIds ++
            map (pprNatCmmDeclS ncgImpl) native)
 
-        -- force evaluation all this stuff to avoid space leaks
-        let platform = ncgPlatform config
-        {-# SCC "seqString" #-} evaluate $ seqList (showSDocUnsafe $ vcat $ map (pprAsmLabel platform) imports) ()
-
         let !labels' = if ncgDwarfEnabled config
                        then cmmDebugLabels is_valid_label isMetaInstr native else []
             is_valid_label
@@ -398,7 +391,8 @@ cmmNativeGens logger config ncgImpl h dbgMap = go
               | otherwise        = const True
 
             ngs' = ngsStats
-                      { ngs_imports     = imports : ngs_imports ngs
+                      { ngs_imports     = foldl' (flip (:)) (ngs_imports ngs)
+                                            (concatMap symbolPtrsOf native)
                       , ngs_labels      = ngs_labels ngs ++ labels'
                       , ngs_dwarfFiles  = fileIds'
                       , ngs_unwinds     = ngs_unwinds ngs `mapUnion` unwinds
@@ -432,7 +426,6 @@ cmmNativeGen
         -> IO   ( DUniqSupply
                 , DwarfFiles
                 , [NatCmmDecl statics instr]                -- native code
-                , [CLabel]                                  -- things imported by this cmm
                 , [Color.RegAllocStats statics instr]       -- stats for the coloring register allocator
                 , [Linear.RegAllocStats]                    -- stats for the linear register allocators
                 , LabelMap [UnwindPoint]                    -- unwinding information for blocks
@@ -455,7 +448,7 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                 fixStgRegisters platform cmm
 
         -- cmm to cmm optimisations
-        let (opt_cmm, imports) =
+        let opt_cmm =
                 {-# SCC "cmmToCmm" #-}
                 cmmToCmm config fixed_cmm
 
@@ -467,7 +460,7 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                      getCfgProc platform weights opt_cmm
 
         -- generate native code from cmm
-        let ((native, lastMinuteImports, fileIds', nativeCfgWeights), usGen) =
+        let ((native, fileIds', nativeCfgWeights), usGen) =
                 {-# SCC "genMachCode" #-}
                 runUniqueDSM us $ genMachCode config
                                         (cmmTopCodeGen ncgImpl)
@@ -653,7 +646,6 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
         return  ( us_seq
                 , fileIds'
                 , branchOpt
-                , lastMinuteImports ++ imports
                 , colorStats
                 , linearStats
                 , unwinds
@@ -711,11 +703,12 @@ computeUnwinding _ ncgImpl (CmmProc _ _ _ (ListGraph blks)) =
     mapFromList [ (blk_lbl, extractUnwindPoints ncgImpl instrs)
                 | BasicBlock blk_lbl instrs <- blks ]
 
+
 -- | Build a doc for all the imports.
 --
 makeImportsDoc :: NCGConfig -> [CLabel] -> HDoc
 makeImportsDoc config imports
- = dyld_stubs imports
+ = symbol_pointers
             $$
             -- On recent versions of Darwin, the linker supports
             -- dead-stripping of code and data on a per-symbol basis.
@@ -744,25 +737,16 @@ makeImportsDoc config imports
  where
         platform = ncgPlatform config
 
-        -- Generate "symbol stubs" for all external symbols that might
-        -- come from a dynamic library.
-        dyld_stubs :: [CLabel] -> HDoc
-        -- (Hack) sometimes two Labels pretty-print the same, but have
-        -- different uniques; so we compare their text versions...
-        dyld_stubs imps
-                | needImportedSymbols config
-                = vcat $
-                        (pprGotDeclaration config :) $
-                        fmap (pprImportedSymbol config . fst . head) $
-                        groupAllWith snd $
-                        map doPpr $
-                        imps
-                | otherwise
-                = Outputable.empty
+        -- The symbol pointers that PowerPC code loads; symbolPtrsOf gives none
+        -- on the other targets.
+        symbol_pointers = vcat $ pprGotDeclaration config :
+          map (pprImportedSymbol platform)
+              (nubOrdOn label_text $ nubOrd imports)
 
-        doPpr lbl = (lbl, showSDocOneLine
-                              (ncgAsmContext config)
-                              (pprAsmLabel platform lbl))
+        -- (Hack) sometimes two Labels pretty-print the same, but have
+        -- different uniques; so we compare their text versions, too...
+        label_text = showSDocOneLine (ncgAsmContext config)
+                       . pprAsmLabel platform
 
 -- -----------------------------------------------------------------------------
 -- Generate jump tables
@@ -897,7 +881,6 @@ genMachCode
         -> CFG
         -> UniqDSM
                 ( [NatCmmDecl statics instr]
-                , [CLabel]
                 , DwarfFiles
                 , CFG
                 )
@@ -908,11 +891,8 @@ genMachCode config cmmTopCodeGen fileIds dbgMap cmm_top cmm_cfg
                                                 fileIds dbgMap cmm_cfg
             (new_tops, final_st) = initNat initial_st (cmmTopCodeGen cmm_top)
             final_delta          = natm_delta final_st
-            final_imports        = natm_imports final_st
-            final_cfg            = natm_cfg final_st
       ; if   final_delta == 0
         then DUniqResult
-              (new_tops, final_imports
-                , natm_fileid final_st, final_cfg) (natm_us final_st)
+              (new_tops, natm_fileid final_st, natm_cfg final_st) (natm_us final_st)
         else DUniqResult (pprPanic "genMachCode: nonzero final delta" (int final_delta)) undefined
       }

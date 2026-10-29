@@ -74,8 +74,9 @@ relativeSwitch :: NCGConfig -> CmmExpr -> SwitchTargets
                -> NatM (CmmNode O O, CmmExpr, [Maybe BlockId], CLabel)
 relativeSwitch config expr targets = do
   lbl <- getNewLabelNat
-  ref <- cmmMakeDynamicReference config DataReference lbl
-  (assign, table) <- cmmMkAssign platform ref <$> getUniqueNat
+  (assign, table) <-
+    cmmMkAssign platform (cmmMakeDynamicReference config DataReference lbl)
+      <$> getUniqueNat
   let (entry, ids) = switchEntry platform expr targets table
   pure (assign, cmmAddWord platform entry table, ids, lbl)
   where platform = ncgPlatform config

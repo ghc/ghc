@@ -91,7 +91,6 @@ module GHC.Cmm.CLabel (
         InfoProvEnt(..),
 
         mkDynamicLinkerLabel,
-        mkPicBaseLabel,
         mkDeadStripPreventer,
         mkHpcTicksLabel,
 
@@ -268,13 +267,6 @@ data CLabel
   --    see module "GHC.CmmToAsm.PIC" for details.
   | DynamicLinkerLabel DynamicLinkerLabelInfo CLabel
 
-  -- | This label is generated and used inside the NCG only.
-  --    It is used as a base for PIC calculations on some platforms.
-  --    It takes the form of a local numeric assembler label '1'; and
-  --    is pretty-printed as 1b, referring to the previous definition
-  --    of 1: in the assembler source file.
-  | PicBaseLabel
-
   -- | A label before an info table to prevent excessive dead-stripping on darwin
   | DeadStripPreventer CLabel
 
@@ -392,7 +384,6 @@ instance Ord CLabel where
   compare (DynamicLinkerLabel a1 b1) (DynamicLinkerLabel a2 b2) =
     compare a1 a2 S.<>
     compare b1 b2
-  compare PicBaseLabel PicBaseLabel = EQ
   compare (DeadStripPreventer a1) (DeadStripPreventer a2) =
     compare a1 a2
   compare (HpcTicksLabel a1) (HpcTicksLabel a2) =
@@ -423,8 +414,6 @@ instance Ord CLabel where
   compare _ CCS_Label{} = GT
   compare DynamicLinkerLabel{} _ = LT
   compare _ DynamicLinkerLabel{} = GT
-  compare PicBaseLabel{} _ = LT
-  compare _ PicBaseLabel{} = GT
   compare DeadStripPreventer{} _ = LT
   compare _ DeadStripPreventer{} = GT
   compare HpcTicksLabel{} _ = LT
@@ -595,11 +584,11 @@ data CmmLabelInfo
   | CmmPrimCall                 -- ^ a prim call to some hand written Cmm code
   deriving (Eq, Ord)
 
-data DynamicLinkerLabelInfo
-  = CodeStub                    -- MachO: Lfoo$stub, ELF: foo@plt
-  | SymbolPtr                   -- MachO: Lfoo$non_lazy_ptr, Windows: __imp_foo
-  | GotSymbolPtr                -- ELF: foo@got
-  | GotSymbolOffset             -- ELF: foo@gotoff
+data DynamicLinkerLabelInfo     -- See pprDynamicLinkerAsmLabel, for example:
+  = CodeStub                    -- foo@plt
+  | SymbolPtr                   -- .LC_foo, __imp_foo
+  | GotSymbolPtr                -- foo@got, .LC_foo@toc
+  | GotSymbolOffset             -- foo@gotoff
 
   deriving (Eq, Ord)
 
@@ -871,9 +860,6 @@ dynamicLinkerLabelInfo :: CLabel -> Maybe (DynamicLinkerLabelInfo, CLabel)
 dynamicLinkerLabelInfo (DynamicLinkerLabel info lbl) = Just (info, lbl)
 dynamicLinkerLabelInfo _        = Nothing
 
-mkPicBaseLabel :: CLabel
-mkPicBaseLabel                  = PicBaseLabel
-
 
 -- Constructing miscellaneous other labels
 mkDeadStripPreventer :: CLabel -> CLabel
@@ -1033,7 +1019,6 @@ needsCDecl (IPE_Label {})               = True
 needsCDecl (ModuleLabel _ kind)         = modLabelNeedsCDecl kind
 needsCDecl (HpcTicksLabel _)            = True
 needsCDecl (DynamicLinkerLabel {})      = panic "needsCDecl DynamicLinkerLabel"
-needsCDecl PicBaseLabel                 = panic "needsCDecl PicBaseLabel"
 needsCDecl (DeadStripPreventer {})      = panic "needsCDecl DeadStripPreventer"
 
 modLabelNeedsCDecl :: ModuleLabelKind -> Bool
@@ -1172,7 +1157,6 @@ externallyVisibleCLabel (DynamicLinkerLabel _ _)  = False
 externallyVisibleCLabel (HpcTicksLabel _)       = True
 externallyVisibleCLabel (LargeBitmapLabel _)    = False
 externallyVisibleCLabel (SRTLabel _)            = False
-externallyVisibleCLabel (PicBaseLabel {}) = panic "externallyVisibleCLabel PicBaseLabel"
 externallyVisibleCLabel (DeadStripPreventer {}) = panic "externallyVisibleCLabel DeadStripPreventer"
 
 externallyVisibleIdLabel :: IdLabelInfo -> Bool
@@ -1236,7 +1220,6 @@ labelType (CCS_Label _)                         = DataLabel
 labelType (IPE_Label {})                        = DataLabel
 labelType (ModuleLabel _ kind)                  = moduleLabelKindType kind
 labelType (DynamicLinkerLabel _ _)              = DataLabel -- Is this right?
-labelType PicBaseLabel                          = DataLabel
 labelType (DeadStripPreventer _)                = DataLabel
 labelType (HpcTicksLabel _)                     = DataLabel
 labelType (LargeBitmapLabel _)                  = DataLabel
@@ -1504,9 +1487,6 @@ pprCLabelStyle !platform !sty lbl = -- see Note [Bangs in CLabel]
    DynamicLinkerLabel info lbl
       -> pprDynamicLinkerAsmLabel platform info (pprAsmLabel platform lbl)
 
-   PicBaseLabel
-      -> text "1b"
-
    DeadStripPreventer lbl
       ->
       {-
@@ -1688,69 +1668,27 @@ asmTempLabelPrefix !platform = case platformOS platform of
 
 pprDynamicLinkerAsmLabel :: IsLine doc => Platform -> DynamicLinkerLabelInfo -> doc -> doc
 pprDynamicLinkerAsmLabel !platform dllInfo ppLbl =
-    case platformOS platform of
-      OSDarwin
-        | platformArch platform == ArchX86_64 ->
-          case dllInfo of
-            CodeStub        -> char 'L' <> ppLbl <> text "$stub"
-            SymbolPtr       -> char 'L' <> ppLbl <> text "$non_lazy_ptr"
-            GotSymbolPtr    -> ppLbl <> text "@GOTPCREL"
-            GotSymbolOffset -> ppLbl
-        | platformArch platform == ArchAArch64 -> ppLbl
-        | otherwise -> panic "pprDynamicLinkerAsmLabel"
-
-      OSAIX ->
-          case dllInfo of
-            SymbolPtr -> text "LC.." <> ppLbl -- GCC's naming convention
-            _         -> panic "pprDynamicLinkerAsmLabel"
-
-      _ | osElfTarget (platformOS platform) -> elfLabel
-
-      OSMinGW32 ->
-          case dllInfo of
-            SymbolPtr -> text "__imp_" <> ppLbl
-            _         -> panic "pprDynamicLinkerAsmLabel"
-
-      _ -> panic "pprDynamicLinkerAsmLabel"
+    case (dllInfo, platformArch platform) of
+      (SymbolPtr, _)
+        | OSMinGW32 <- os          -> text "__imp_" <> ppLbl
+      (SymbolPtr, ArchPPC)         -> symbolPtr
+      (SymbolPtr, ArchPPC_64 _)    -> symbolPtr
+      (GotSymbolPtr, ArchPPC)      -> symbolPtr <> text "-.LCTOC1"
+      (GotSymbolPtr, ArchPPC_64 _) -> symbolPtr <> text "@toc"
+      (GotSymbolPtr, ArchX86)      -> ppLbl <> text "@got"
+      (GotSymbolPtr, ArchX86_64)
+        | OSDarwin <- os           -> ppLbl <> text "@GOTPCREL"
+        | otherwise                -> ppLbl <> text "@gotpcrel"
+      (GotSymbolOffset, ArchX86)   -> ppLbl <> text "@gotoff"
+      -- See Note [.LCTOC1 in PPC PIC code]
+      (CodeStub, ArchPPC)          -> ppLbl <> text "+32768@plt"
+      (CodeStub, ArchX86_64)       -> ppLbl <> text "@plt"
+      _                            -> ppLbl
   where
-    elfLabel
-      | platformArch platform == ArchPPC
-      = case dllInfo of
-          CodeStub  -> -- See Note [.LCTOC1 in PPC PIC code]
-                       ppLbl <> text "+32768@plt"
-          SymbolPtr -> text ".LC_" <> ppLbl
-          _         -> panic "pprDynamicLinkerAsmLabel"
-
-      | platformArch platform == ArchAArch64
-      = ppLbl
-
-      | platformArch platform == ArchRISCV64
-      = ppLbl
-
-      | platformArch platform == ArchLoongArch64
-      = ppLbl
-
-      | platformArch platform == ArchX86_64
-      = case dllInfo of
-          CodeStub        -> ppLbl <> text "@plt"
-          GotSymbolPtr    -> ppLbl <> text "@gotpcrel"
-          GotSymbolOffset -> ppLbl
-          SymbolPtr       -> text ".LC_" <> ppLbl
-
-      | platformArch platform == ArchPPC_64 ELF_V1
-        || platformArch platform == ArchPPC_64 ELF_V2
-      = case dllInfo of
-          GotSymbolPtr    -> text ".LC_"  <> ppLbl <> text "@toc"
-          GotSymbolOffset -> ppLbl
-          SymbolPtr       -> text ".LC_" <> ppLbl
-          _               -> panic "pprDynamicLinkerAsmLabel"
-
-      | otherwise
-      = case dllInfo of
-          CodeStub        -> ppLbl <> text "@plt"
-          SymbolPtr       -> text ".LC_" <> ppLbl
-          GotSymbolPtr    -> ppLbl <> text "@got"
-          GotSymbolOffset -> ppLbl <> text "@gotoff"
+    os = platformOS platform
+    symbolPtr
+      | OSAIX <- os = text "LC.." <> ppLbl -- GCC's naming convention
+      | otherwise   = text ".LC_" <> ppLbl
 
 -- Figure out whether `symbol` may serve as an alias
 -- to `target` within one compilation unit.
@@ -1950,7 +1888,6 @@ mapInternalNonDetUniques f x = case x of
     (\cl' -> IPE_Label ipe{infoTablePtr = cl'}) <$> mapInternalNonDetUniques f infoTablePtr
   ml@ModuleLabel{} -> pure ml
   DynamicLinkerLabel dlli clbl -> DynamicLinkerLabel dlli <$> mapInternalNonDetUniques f clbl
-  PicBaseLabel -> pure PicBaseLabel
   DeadStripPreventer clbl -> DeadStripPreventer <$> mapInternalNonDetUniques f clbl
   HpcTicksLabel mod -> pure $ HpcTicksLabel mod
   SRTLabel unique -> SRTLabel <$> f unique

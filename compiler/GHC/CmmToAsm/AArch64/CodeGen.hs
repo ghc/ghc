@@ -23,7 +23,7 @@ import GHC.CmmToAsm.CPrim
 import GHC.Cmm.DebugBlock
 import GHC.CmmToAsm.Monad
    ( NatM, getNewRegNat
-   , getPicBaseMaybeNat, getPlatform, getConfig
+   , getPlatform, getConfig
    , getDebugBlock, getFileId, getNewLabelNat, getThisModuleNat
    )
 -- import GHC.CmmToAsm.Instr
@@ -109,14 +109,11 @@ cmmTopCodeGen _cmm@(CmmProc info lab live graph) = do
 
   let blocks = toBlockListEntryFirst graph
   (nat_blocks,statics) <- mapAndUnzipM basicBlockCodeGen blocks
-  picBaseMb <- getPicBaseMaybeNat
 
   let proc = CmmProc info lab live (ListGraph $ concat nat_blocks)
       tops = proc : concat statics
 
-  case picBaseMb of
-      Just _picBase -> panic "AArch64.cmmTopCodeGen: picBase not implemented"
-      Nothing -> return tops
+  return tops
 
 -- ... or CmmData.
 cmmTopCodeGen _cmm@(CmmData sec dat) = do
@@ -668,12 +665,6 @@ opRegWidth w   = pprPanic "opRegWidth" (text "Unsupported width" <+> ppr w)
 --   ldr x0, [x0, #:got_lo12:sym]
 --
 -- See also: https://developer.arm.com/documentation/dui0774/i/armclang-integrated-assembler-directives/assembly-expressions
---
--- CmmGlobal @PicBaseReg@'s are generated in @GHC.CmmToAsm.PIC@ in the
--- @cmmMakePicReference@.  This is in turn called from @cmmMakeDynamicReference@
--- also in @Cmm.CmmToAsm.PIC@ from where it is also exported.  There are two
--- callsites for this. One is in this module to produce the @target@ in @genCCall@
--- the other is in @GHC.CmmToAsm@ in @cmmExprNative@.
 --
 -- Conceptually we do not want any special PicBaseReg to be used on AArch64. If
 -- we want to distinguish between symbol loading, we need to address this through
@@ -2728,9 +2719,9 @@ genCCall target dest_regs arg_regs = do
     mkCCall :: FastString -> NatM InstrBlock
     mkCCall name = do
       config <- getConfig
-      target <- cmmMakeDynamicReference config CallReference $
-          mkForeignLabel name ForeignLabelInThisPackage IsFunction
-      let cconv = ForeignConvention CCallConv [NoHint] [NoHint] CmmMayReturn
+      let target = cmmMakeDynamicReference config CallReference $
+            mkForeignLabel name ForeignLabelInThisPackage IsFunction
+          cconv = ForeignConvention CCallConv [NoHint] [NoHint] CmmMayReturn
       genCCall (ForeignTarget target cconv) dest_regs arg_regs
 
     -- TODO: Optimize using paired stores and loads (STP, LDP). It is
