@@ -1755,7 +1755,7 @@ but (NAL4,5,6) remain open.
   branches, even when case-of-case is switched off, thus
      case x of { True  -> case error "a" of {}
                  False -> case error "b" of {} }
-  See (COC2) in Note [Case-of-case and full laziness]
+  See (COC-EMPTY) in Note [sm_case_case: switching off case continuations]
   in GHC.Core.Opt.Simplify.Iteration
 
 But some obscure loopholes remain, where we get a no-alternative `case` but

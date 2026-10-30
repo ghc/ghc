@@ -373,7 +373,8 @@ The first run of the simplifier, historically called "gentle" simplification,
 has phase=InitialPhase, which does a number of things:
 
 * Usually sm_case_case is switched off in this phase; see
-  Note [Case-of-case and full laziness] and `initGentleSimplMode`
+  Note [sm_case_case: switching off case continuations]
+  in GHC.Core.Opt.Simplify.Iteration, and `initGentleSimplMode`
 
 * Inlining, however, is not switched off in InitialPhase.
   See Note [Inline in InitialPhase]

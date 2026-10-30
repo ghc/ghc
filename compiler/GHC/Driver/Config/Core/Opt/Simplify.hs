@@ -83,7 +83,7 @@ initGentleSimplMode :: DynFlags -> SimplMode
 initGentleSimplMode dflags = (initSimplMode dflags InitialPhase "Gentle")
   { -- Don't do case-of-case transformations.
     -- This makes full laziness work better
-    -- See Note [Case-of-case and full laziness]
+    -- See Note [sm_case_case: switching off case continuations]
     --     in GHC.Core.Opt.Simplify.Iteration
     sm_case_case = False
   }
