@@ -177,6 +177,10 @@ scheduleFinalizers(Capability *cap, StgWeak *list)
         );
 
     scheduleThread(cap,t);
+
+    // Where the first thread may give way now, they need not wait for the RTS
+    // timer's next context switch (#28060).
+    giveWayEarly(cap);
 }
 
 /* -----------------------------------------------------------------------------

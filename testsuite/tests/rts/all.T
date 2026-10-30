@@ -785,3 +785,11 @@ test('T27272',
      , extra_run_opts('+RTS -N3 -ki512 -kc1k -kb128 -RTS')
      ],
      multimod_compile_and_run, ['T27272', '-O -threaded -fno-prof-auto'])
+
+# In the threaded RTS the finalizer may run beside the main thread. With -C10
+# the timer asks for no context switch during the test. -V0.05 lets a busy
+# machine delay the main thread for up to 0.1 s.
+test('T28060',
+     [js_skip, omit_ways(threaded_ways),
+      extra_run_opts('+RTS -A64k -C10 -V0.05 -RTS')],
+     compile_and_run, [''])

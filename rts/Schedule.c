@@ -180,6 +180,11 @@ static void truncateRunQueue(Capability *cap);
 #endif
 static StgTSO *popRunQueue (Capability *cap);
 
+// See giveWayEarly()
+static StgThreadID early_thread = 0;
+static Time early_debt = 0, early_since = TIME_MAX;
+static StgInt64 early_alive = INT64_MAX, n_finished = 0;
+
 static inline EventThreadStatus eventlogThreadStatus(StgThreadReturnCode ret_code);
 static inline EventThreadStatus eventlogThreadStatusBlocked(StgThreadWhyBlocked why_blocked);
 
@@ -480,6 +485,9 @@ run_thread:
 
     traceEventRunThread(cap, t);
 
+    const Time started =
+        t->id == RELAXED_LOAD(&early_thread) ? getProcessElapsedTime() : 0;
+
     switch (prev_what_next) {
 
     case ThreadKilled:
@@ -560,6 +568,17 @@ run_thread:
 #endif
 
     schedulePostRunThread(cap,t);
+
+    // See giveWayEarly()
+    if (t->id == RELAXED_LOAD(&early_thread)) {
+        const Time now = getProcessElapsedTime();
+        early_debt += (started - early_since) - (now - started);
+        early_debt = stg_max(stg_min(early_debt, SecondsToTime(1)), 0);
+        early_since = now;
+        if (ret == ThreadBlocked || ret == ThreadFinished) {
+            RELAXED_STORE(&early_thread, 0);
+        }
+    }
 
     ready_to_gc = false;
 
@@ -1297,6 +1316,11 @@ scheduleHandleThreadFinished (Capability *cap, Task *task, StgTSO *t)
      * We also end up here if the thread kills itself with an
      * uncaught exception, see Exception.cmm.
      */
+
+    // See giveWayEarly(). Any other bound thread will come here again.
+    if (t->bound == NULL || t->bound == task->incall) {
+        SEQ_CST_ADD(&n_finished, 1);
+    }
 
     // blocked exceptions can now complete, even if the thread was in
     // blocked mode (see #2910).
@@ -2218,6 +2242,9 @@ forkProcess(HsStablePtr *entry
             generations[g].threads = END_TSO_QUEUE;
         }
 
+        // That thread is gone without passing schedule().
+        early_thread = 0;
+
         // The timer thread is not present in the child process, so we need
         // to initialise the timer again.
         initTimer();
@@ -2628,6 +2655,47 @@ scheduleThread(Capability *cap, StgTSO *tso)
     // The thread goes at the *end* of the run-queue, to avoid possible
     // starvation of any threads already on the queue.
     appendToRunQueue(cap,tso);
+}
+
+// The first thread on the run queue goes to its end, as by the timer's next
+// context switch. scheduleFinalizers() calls this, with all capabilities
+// stopped and the finalizers' thread, the newest of all, last on the queue,
+// so that finalizers run soon after the GC that found them (#28060).
+//
+// Finalizers can bring on the next GC, compute, start threads, hold locks and
+// make further weak pointers without end, so a thread that gave way to them
+// after every GC might hardly run at all. Hence it does so only while the time
+// between its runs, GCs and blocking included, exceeds the time that it has
+// run, foreign calls included, by at most two ticks of the timer.
+//
+// That does not show what finalizers do later: each may sleep first, or start
+// a thread that does, till hundreds of them wake at once. So for each thread
+// more that is alive than when a thread last gave way early, a tick counts
+// against it, too.
+//
+// This is counted for one thread at a time: early_thread, till it finishes or
+// blocks outside a foreign call. No other gives way early till then, and the
+// next one inherits the balance. early_debt is the balance at early_since,
+// when early_thread last stopped, and any ticks since. It is cut to between 0
+// and a second there, for the program may have been idle for long.
+void giveWayEarly(Capability *cap)
+{
+    const Time now = getProcessElapsedTime();
+    const Time tick = RtsFlags.MiscFlags.tickInterval;
+    if (early_thread == 0) {
+        early_thread = peekRunQueue(cap)->id;
+        early_since = stg_min(early_since, now);
+    }
+    if (early_thread == peekRunQueue(cap)->id &&
+        early_debt + now - early_since <= 2 * tick) {
+        // As many threads have been created as the id of the newest says.
+        const StgInt64 alive = cap->run_queue_tl->id - n_finished;
+        early_debt += stg_max(alive - early_alive, 0) * tick;
+        early_alive = alive;
+        appendToRunQueue(cap, popRunQueue(cap));
+        // The timer may have asked for this switch during the GC.
+        RELAXED_STORE_ALWAYS(&cap->context_switch, 0);
+    }
 }
 
 void

@@ -30,6 +30,11 @@ void scheduleThread (Capability *cap, StgTSO *tso);
 // at the front of the queue.
 void scheduleThreadNow (Capability *cap, StgTSO *tso);
 
+// Called with all capabilities stopped and a new thread last on the run queue:
+// move the first one to the end before the timer's next context switch does,
+// or, where it has not run for long enough, do nothing.
+void giveWayEarly (Capability *cap);
+
 // Place a new thread on the run queue of a specified Capability
 // (cap is the currently owned Capability, cpu is the number of
 // the desired Capability).
