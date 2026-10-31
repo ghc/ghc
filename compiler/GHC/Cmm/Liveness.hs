@@ -19,6 +19,7 @@ import GHC.Cmm.Dataflow.Block
 import GHC.Cmm.Dataflow
 import GHC.Cmm.Dataflow.Label
 import GHC.Cmm.LRegSet
+import GHC.Types.Unique.Set ( isSubsetOfUniqueSet )
 
 import GHC.Data.Maybe
 import GHC.Utils.Outputable
@@ -107,18 +108,28 @@ type BlockEntryLivenessL  = LabelMap LRegSet
 liveLatticeL :: DataflowLattice LRegSet
 liveLatticeL = DataflowLattice emptyLRegSet add
   where
-    add (OldFact old) (NewFact new) =
-        let !join = unionLRegSet old new
-        in changedIf (sizeLRegSet join > sizeLRegSet old) join
+    -- by inclusion, not size, which a Word64Set counts leaf by leaf
+    add (OldFact old) (NewFact new)
+      | new `isSubsetOfUniqueSet` old = NotChanged old
+      | otherwise = Changed $! unionLRegSet old new
 
 
-cmmLocalLivenessL :: Platform -> CmmGraph -> BlockEntryLivenessL
-cmmLocalLivenessL platform graph =
-    check $ analyzeCmmBwd liveLatticeL (xferLiveL platform) graph mapEmpty
+-- | The local registers live on entry to each block. The first argument gives
+-- those live before a middle node from those live after it, as 'gen_killL'.
+cmmLocalLivenessL :: (CmmNode O O -> LRegSet -> LRegSet) -> Platform -> CmmGraph
+                  -> BlockEntryLivenessL
+{-# INLINE cmmLocalLivenessL #-}
+cmmLocalLivenessL step platform graph =
+    check $ analyzeCmmBwd liveLatticeL xfer graph mapEmpty
   where
     entry = g_entry graph
     check facts =
         noLiveOnEntryL entry (expectJust $ mapLookup entry facts) facts
+    xfer (BlockCC eNode middle xNode) fBase =
+      let joined = gen_killL platform xNode $!
+                       joinOutFacts liveLatticeL xNode fBase
+          !result = foldNodesBwdOO step middle joined
+      in mapSingleton (entryLabel eNode) result
 
 -- | On entry to the procedure, there had better not be any LocalReg's live-in.
 noLiveOnEntryL :: BlockId -> LRegSet -> a -> a
@@ -140,16 +151,3 @@ gen_killL platform node set =
     let !afterKill = foldRegsDefd platform deleteFromLRegSet set node
     in foldRegsUsed platform (flip insertLRegSet) afterKill node
 {-# INLINE gen_killL #-}
-
-xferLiveL
-    :: ( UserOfRegs LocalReg (CmmNode O O)
-       , DefinerOfRegs LocalReg (CmmNode O O)
-       , UserOfRegs LocalReg (CmmNode O C)
-       , DefinerOfRegs LocalReg (CmmNode O C)
-       )
-    => Platform -> TransferFun LRegSet
-xferLiveL platform (BlockCC eNode middle xNode) fBase =
-    let joined = gen_killL platform xNode $! joinOutFacts liveLatticeL xNode fBase
-        !result = foldNodesBwdOO (gen_killL platform) middle joined
-    in mapSingleton (entryLabel eNode) result
-

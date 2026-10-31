@@ -46,16 +46,15 @@ we really want to push the x1..x3 assignments into the L2 branch.
 
 Algorithm:
 
- * Start by doing liveness analysis.
+ * Start by doing liveness analysis, in which a dead assignment, i.e. an
+   assignment to a register that is not live after it, uses nothing
+   (faintStep). Discard the dead assignments (annotate).
 
  * Keep a list of assignments A; earlier ones may refer to later ones.
    Currently we only sink assignments to local registers, because we don't
    have liveness information about global registers.
 
  * Walk forwards through the graph, look at each node N:
-
-   * If it is a dead assignment, i.e. assignment to a register that is
-     not used after N, discard it.
 
    * Try to inline based on current list of assignments
      * If any assignments in A (1) occur only once in N, and (2) are
@@ -88,9 +87,8 @@ Algorithm:
        eliminate all assignments dead at this point. Thus analysis of a
        join-point will always begin with an empty list of assignments.
 
-As a result of above algorithm, sinking deletes some dead assignments
-(transitively, even).  This isn't as good as removeDeadAssignments,
-but it's much cheaper.
+As a result of above algorithm, sinking deletes dead assignments
+(transitively, even).
 -}
 
 -- -----------------------------------------------------------------------------
@@ -149,7 +147,7 @@ type Assignments = [Assignment]
 cmmSink :: Platform -> CmmGraph -> CmmGraph
 cmmSink platform graph = ofBlockList (g_entry graph) $ sink mapEmpty $ blocks
   where
-  liveness = cmmLocalLivenessL platform graph
+  liveness = cmmLocalLivenessL (faintStep platform) platform graph
   getLive l = mapFindWithDefault emptyLRegSet l liveness
 
   blocks = revPostorder graph
@@ -175,7 +173,7 @@ cmmSink platform graph = ofBlockList (g_entry graph) $ sink mapEmpty $ blocks
       ann_middles = annotate platform live_middle (blockToList middle)
 
       -- Now sink and inline in this block
-      (middle', assigs) = walk platform ann_middles (mapFindWithDefault [] lbl sunk)
+      !(middle', assigs) = walk platform ann_middles (mapFindWithDefault [] lbl sunk)
       fold_last = constantFoldNode platform last
       (final_last, assigs') = tryToInline platform live fold_last assigs
 
@@ -248,11 +246,14 @@ isTrivial _ (CmmLit _) = True
 isTrivial _ _          = False
 
 --
--- annotate each node with the set of registers live *after* the node
+-- annotate each node with the set of registers live *after* the node,
+-- leaving out the nodes to discard
 --
 annotate :: Platform -> LRegSet -> [CmmNode O O] -> [(LRegSet, CmmNode O O)]
 annotate platform live nodes = snd $ foldr ann (live,[]) nodes
-  where ann n (live,nodes) = (gen_killL platform n live, (live,n) : nodes)
+  where ann n (live,nodes)
+          | shouldDiscard n live = (live, nodes)
+          | otherwise            = (gen_killL platform n live, (live,n) : nodes)
 
 --
 -- Find the blocks that have multiple successors (join points)
@@ -313,11 +314,9 @@ walk platform nodes assigs = go nodes emptyBlock assigs
  where
    go []               block as = (block, as)
    go ((live,node):ns) block as
-    -- discard nodes representing dead assignment
-    | shouldDiscard node live             = go ns block as
     -- sometimes only after simplification we can tell we can discard the node.
     -- See Note [Discard simplified nodes]
-    | noOpAssignment node2                = go ns block as
+    | shouldDiscard node2 live            = go ns block as
     -- Pick up interesting assignments
     | Just a <- shouldSink platform node2 = go ns block (a : as1)
     -- Try inlining, drop assignments and move on
@@ -384,17 +383,15 @@ shouldSink platform (CmmAssign (CmmLocal r) e) | no_local_regs = Just (r, e, exp
 shouldSink _ _other = Nothing
 
 --
--- discard dead assignments.  This doesn't do as good a job as
--- removeDeadAssignments, because it would need multiple passes
--- to get all the dead code, but it catches the common case of
--- superfluous reloads from the stack that the stack allocator
--- leaves behind.
+-- discard dead assignments, such as superfluous reloads from the
+-- stack that the stack allocator leaves behind.
 --
 -- Also we catch "r = r" here.  You might think it would fall
 -- out of inlining, but the inliner will see that r is live
 -- after the instruction and choose not to inline r in the rhs.
 --
 shouldDiscard :: CmmNode e x -> LRegSet -> Bool
+{-# INLINE shouldDiscard #-}
 shouldDiscard node live
    = case node of
        -- r = r
@@ -403,13 +400,14 @@ shouldDiscard node live
        CmmAssign (CmmLocal r) _ -> not (r `elemLRegSet` live)
        _otherwise -> False
 
-noOpAssignment :: CmmNode e x -> Bool
-noOpAssignment node
-   = case node of
-       -- r = r
-       CmmAssign r (CmmReg r') | r == r' -> True
-       _otherwise -> False
-
+-- | The local registers live before a node, given those live after it, where
+-- a node that 'shouldDiscard' discards uses nothing: a register that only such
+-- nodes read is dead too, so a chain of assignments that only one another read
+-- goes in one pass, across blocks and loops (#8327).
+faintStep :: Platform -> CmmNode O O -> LRegSet -> LRegSet
+faintStep platform n live
+  | shouldDiscard n live = live
+  | otherwise            = gen_killL platform n live
 
 toNode :: Assignment -> CmmNode O O
 toNode (r,rhs,_) = CmmAssign (CmmLocal r) rhs
@@ -428,13 +426,26 @@ dropAssignments platform should_drop state assigs
    go _ []             dropped kept = (dropped, kept)
    go state (assig : rest) dropped kept
       | conflict  =
-          let !node = toNode assig
-          in  go state' rest (node : dropped) kept
+          let !dropped' = place assig dropped
+          in  go state' rest dropped' kept
       | otherwise = go state' rest dropped (assig:kept)
       where
         (dropit, state') = should_drop assig state
         conflict = dropit || any (conflicts platform assig) dropped
 
+   -- Put an assignment before those dropped, but the assignment of a literal
+   -- after the results of machine operations that they start with. Set first,
+   -- the constant can take the register that a result is to be in at the
+   -- block's end, such as a join variable's register in the join's entry
+   -- assignment (Note [The first jump into a block fixes its entry assignment]
+   -- in GHC.CmmToAsm.Reg.Linear.JoinToTargets), while the result's operands
+   -- still hold the register the constant is to be in, and the join's fixup
+   -- then swaps the two. Moved past copies as well, or past loads and offsets
+   -- from registers, literals can change the entry assignments of other joins
+   -- and loop heads, so that their other predecessors pay a move.
+   place lit@(_, CmmLit{}, _) (n@(CmmAssign _ CmmMachOp{}) : ns)
+     | not (conflicts platform lit n) = n : place lit ns
+   place a ns = let !n = toNode a in n : ns
 
 -- -----------------------------------------------------------------------------
 -- Try to inline assignments into a node.
@@ -466,28 +477,27 @@ tryToInline platform liveAfter node assigs =
   go _usages _live node _skipped [] = (node, [])
 
   go usages live node skipped (a@(l,rhs,_) : rest)
-   | cannot_inline            = dont_inline
-   | occurs_none              = discard  -- See Note [discard during inlining]
-   | occurs_once              = inline_and_discard
-   | isTrivial platform rhs   = inline_and_keep
-   | otherwise                = dont_inline
+   = case lookupUFM usages l of  -- how often the node uses l
+       -- first what the node does not use, most of a long list, for which
+       -- skipped need not be evaluated
+       Nothing | l_live                 -> keep usages node
+               | otherwise              -> go usages live node skipped rest
+                                           -- See Note [discard during inlining]
+       Just n  | cannot_inline          -> keep usages node
+               | n == 1, not l_live     -> go usages' live inl_node skipped rest
+               | isTrivial platform rhs -> keep usages' inl_node
+               | otherwise              -> keep usages node
    where
-        inline_and_discard = go usages' live inl_node skipped rest
-          where usages' = foldLocalRegsUsed platform addUsage usages rhs
+        -- the node's uses once rhs stands where l stood
+        usages' = foldLocalRegsUsed platform addUsage usages rhs
 
-        discard = go usages live node skipped rest
-
-        dont_inline        = keep node  -- don't inline the assignment, keep it
-        inline_and_keep    = keep inl_node -- inline the assignment, keep it
-
-        keep :: CmmNode O x -> (CmmNode O x, Assignments)
-        keep node' = (final_node, a : rest')
-          where (final_node, rest') = go usages live' node' (insertLRegSet l skipped) rest
+        -- go on with this node, its uses counted, and keep the assignment
+        keep :: UniqFM LocalReg Int -> CmmNode O x -> (CmmNode O x, Assignments)
+        keep usages1 node' = (final_node, a : rest')
+          where (final_node, rest') = go usages1 live' node' (insertLRegSet l skipped) rest
 
                 -- Avoid discarding of assignments to vars on the rhs.
                 -- See Note [Keeping assignments mentioned in skipped RHSs]
-                -- usages' = foldLocalRegsUsed platform (\m r -> addToUFM m r 2)
-                                            -- usages rhs
                 live' = inline foldLocalRegsUsed platform (\m r -> insertLRegSet r m)
                                             live rhs
 
@@ -495,12 +505,7 @@ tryToInline platform liveAfter node assigs =
                         || l `elemLRegSet` skipped
                         || not (okToInline platform rhs node)
 
-        -- How often is l used in the current node.
-        l_usages = lookupUFM usages l
-        l_live   = l `elemLRegSet` live
-
-        occurs_once = not l_live && l_usages == Just 1
-        occurs_none = not l_live && l_usages == Nothing
+        l_live = l `elemLRegSet` live
 
         inl_node = improveConditional (mapExpDeep inl_exp node)
 

@@ -39,3 +39,5 @@ test('cmm_fold_lit', [cmm_src, only_ways(['optasm']), when(wordsize(32), skip),
      compile, ['-no-hs-main -ddump-cmm -dsuppress-all'])
 x86_64_grep('DeadReturnPoint', r'(imulq \$5555,)', '-ddump-asm', cmm_src,
             way='normal')
+test('T8327', [cmm_src, only_ways(['optasm']), grep_errmsg(r'(1234567)', [1])],
+     compile, ['-no-hs-main -ddump-cmm'])
