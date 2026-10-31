@@ -356,7 +356,7 @@ $unigraphic / { isSmartQuote } { smart_quote_error }
 -- generate a matching '}' token.
 <layout_left>  ()                       { do_layout_left }
 
-<0,option_prags> \n                     { begin bol }
+<0,option_prags,string_inter> \n        { begin bol }
 
 "{-#" $whitechar* $pragmachar+ / { known_pragma linePrags }
                                 { dispatch_pragmas linePrags }
@@ -1716,19 +1716,33 @@ errBrace (AI end _) span =
               (\srcLoc -> mkPlainErrorMsgEnvelope srcLoc (PsErrLexer LexUnterminatedComment LexErrKind_EOF))
 
 open_brace, open_brace_string_inter, close_brace :: Action
-open_brace span _str _len _buf2 = do
+open_brace span _buf _len _buf2 = do
   pushContext NoLayout
   return (L span ITocurly)
-open_brace_string_inter span _str _len _buf2 = do
+open_brace_string_inter span _buf _len _buf2 = do
   pushLexState string_inter
   pushContext InterStringLayout
   pure (L span ITstringInterExpOpen)
-close_brace span _str _len _buf2 =
+close_brace span buf _len _buf2 =
   getContext >>= \case
     InterStringLayout : _ ->
       popContext >> popLexState >> pure (L span ITstringInterExpClose)
+    Layout{} : ctxs | Just InterStringLayout <- nextNonImplicitLayout ctxs -> do
+      -- An implicit layout block is still open inside a string interpolation
+      -- and we've reached its closing '}'. Close the block virtually and
+      -- re-lex at the same position
+      popContext
+      let loc = psSpanStart span
+      setInput (AI loc buf)
+      pure (L (mkPsSpan loc loc) ITvccurly)
     _ ->
       popContext >> pure (L span ITccurly)
+  where
+    nextNonImplicitLayout =
+      let isImplicit = \case
+            Layout{} -> True
+            _ -> False
+      in listToMaybe . filter (not . isImplicit)
 
 qvarid, qconid :: StringBuffer -> Int -> Token
 qvarid buf len = ITqvarid $! splitQualName buf len False
@@ -2236,7 +2250,7 @@ tok_string_inter_begin meta span _ _ _ = do
 
 tok_string_inter_qual_begin :: StringMeta -> Action
 tok_string_inter_qual_begin meta span buf len buf2 = do
-  let modName = ModuleName $ lexemeToFastString buf modNameLen
+  let modName = HsModuleName $ lexemeToText buf modNameLen
   let meta' = meta{strMetaQualified = Just modName}
   tok_string_inter_begin meta' span buf len buf2
   where

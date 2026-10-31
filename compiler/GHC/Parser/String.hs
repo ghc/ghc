@@ -13,8 +13,7 @@ module GHC.Parser.String (
   -- * Raw strings
   RawLexedString,
   lexStringRaw,
-  fromRawLexedStringSingle,
-  fromRawLexedStringMulti,
+  processRawLexedStrings,
 
   -- * Unicode smart quote helpers
   isDoubleSmartQuote,
@@ -23,15 +22,16 @@ module GHC.Parser.String (
 
 import GHC.Prelude hiding (getChar)
 
-import Language.Haskell.Syntax.Module.Name
 import Control.Arrow ((>>>))
 import Control.Monad (when)
+import Data.Bifunctor (first)
 import Data.Char (chr, ord)
 import Data.Data (Data)
 import qualified Data.Foldable1 as Foldable1
-import Data.Functor.Identity (Identity (..))
 import qualified Data.List.NonEmpty as NonEmpty
-import Data.Maybe (listToMaybe, mapMaybe)
+import Data.Maybe (fromMaybe, listToMaybe, mapMaybe)
+import Data.Semigroup ((<>))
+import GHC.Data.Maybe (rightToMaybe)
 import GHC.Data.OrdList (fromOL, nilOL, snocOL)
 import GHC.Data.StringBuffer (StringBuffer)
 import qualified GHC.Data.StringBuffer as StringBuffer
@@ -44,14 +44,16 @@ import GHC.Parser.CharClass (
   octDecDigit,
  )
 import GHC.Parser.Errors.Types (LexErr (..))
+import GHC.Types.SourceText (SourceText (..))
 import GHC.Utils.Panic (panic)
+import Language.Haskell.Syntax.Module.Name
 
 type BufPos = Int
 data StringLexError = StringLexError LexErr BufPos
   deriving (Show, Eq)
 
 lexString :: Int -> StringBuffer -> Either StringLexError String
-lexString = lexStringWith (fromRight . processCharsSingle)
+lexString = lexStringWith (rightToMaybe . processCharsSingle)
 
 -- -----------------------------------------------------------------------------
 -- Lexing interface
@@ -194,7 +196,7 @@ resolveEscapes = go nilOL
       c : cs -> go (acc `snocOL` c) cs
 
 resolveEscapesMaybe :: HasChar c => [c] -> Maybe [c]
-resolveEscapesMaybe = fromRight . resolveEscapes
+resolveEscapesMaybe = rightToMaybe . resolveEscapes
 
 -- -----------------------------------------------------------------------------
 -- Escape characters
@@ -221,6 +223,8 @@ resolveEscapeChar = \case
   Char '^' : Char c : cs -> pure (chr $ ord c - ord '@', cs)
   -- long form escapes (e.g. '\NUL')
   cs | Just (esc, cs') <- parseLongEscape cs -> pure (esc, cs')
+  -- string interpolation
+  Char '$' : cs -> pure ('$', cs)
   -- shouldn't happen
   Char c : _ -> panic $ "found unexpected escape character: " ++ show c
   [] -> panic "escape character unexpectedly ended"
@@ -369,17 +373,33 @@ newtype RawLexedString = RawLexedString {unRawLexedString :: String}
 lexStringRaw :: Int -> StringBuffer -> Either StringLexError RawLexedString
 lexStringRaw len buf = RawLexedString (bufferChars buf len) <$ validateString len buf
 
-fromRawLexedStringSingle :: RawLexedString -> String
-fromRawLexedStringSingle (RawLexedString s) =
-  case processCharsSingle s of
-    Right s' -> s'
-    Left _ -> panic "Unexpectedly got an error when re-lexing the string"
+processRawLexedStrings ::
+  StringMeta ->
+  [Either (SourceText, RawLexedString) x] ->
+  [Either (SourceText, String) x]
+processRawLexedStrings meta = process . mapRaw unRawLexedString . normalize
+  where
+    -- Post-processing steps assume raw strings and interpolated expressions
+    -- alternate. Ensure this is the case, especially for multi-line strings,
+    -- where bare quotes get its own Raw token.
+    normalize = \case
+      Left (src1, s1) : Left (src2, s2) : xs -> normalize $ Left (mergeSrcs src1 src2, s1 <> s2) : xs
+      Right x1 : Right x2 : xs -> Right x1 : Left (NoSourceText, mempty) : Right x2 : normalize xs
+      x : xs -> x : normalize xs
+      [] -> []
 
-fromRawLexedStringMulti :: [Either (src, RawLexedString) x] -> [Either (src, String) x]
-fromRawLexedStringMulti s =
-  case processCharsInterMulti $ mapRaw unRawLexedString s of
-    Just s' -> s'
-    Nothing -> panic "Unexpectedly got an error when re-lexing the string"
+    mergeSrcs = curry $ \case
+      (SourceText s1, SourceText s2) -> SourceText (s1 <> s2)
+      (SourceText s, NoSourceText) -> SourceText s
+      (NoSourceText, SourceText s) -> SourceText s
+      (NoSourceText, NoSourceText) -> NoSourceText
+
+    process
+      | strMetaMultiline meta = processMulti
+      | otherwise = processSingle
+    processMulti = orPanic . processCharsInterMulti
+    processSingle = mapRaw (orPanic . rightToMaybe . processCharsSingle)
+    orPanic = fromMaybe (panic "Unexpectedly got an error when re-lexing the string")
 
 {-
 Note [Parsing interpolated strings]
@@ -449,7 +469,7 @@ type InterMultiString src x = [Either (src, String) x]
 
 -- | Run the given function over all raw strings, ignoring expressions
 mapRaw :: (s1 -> s2) -> [Either (src, s1) x] -> [Either (src, s2) x]
-mapRaw f = runIdentity . mapRawM (Identity . f)
+mapRaw f = map (first (fmap f))
 
 -- | Run the given monadic function over all raw strings, ignoring expressions
 mapRawM :: Monad m => (s1 -> m s2) -> [Either (src, s1) x] -> m [Either (src, s2) x]
@@ -459,8 +479,8 @@ mapRawM f = mapM go
       Left (src, s) -> Left . (src,) <$> f s
       Right x -> pure $ Right x
 
--- | Process multiline characters generally, for both normal multiline strings and interpolated
--- multiline strings.
+-- | Process multiline characters generally, for both normal multiline strings
+-- and interpolated multiline strings.
 processCharsInterMulti :: InterMultiString src x -> Maybe (InterMultiString src x)
 processCharsInterMulti =
       mapRaw collapseGaps         -- Step 1
@@ -472,7 +492,7 @@ processCharsInterMulti =
   >>> rmLastNewline                -- Step 7b
   >>> mapRawM resolveEscapesMaybe -- Step 8
 
--- Normalize line endings to LF. The spec dictates that lines should be
+-- | Normalize line endings to LF. The spec dictates that lines should be
 -- split on newline characters and rejoined with ``\n``. But because we
 -- aren't actually splitting/rejoining, we'll manually normalize here
 normalizeEOL :: String -> String
@@ -626,9 +646,3 @@ It's more precisely defined with the following algorithm:
     * Lines with only whitespace characters
 3. Calculate the longest prefix of whitespace shared by all lines in the remaining list
 -}
-
--- -----------------------------------------------------------------------------
--- Other utilities
-
-fromRight :: Either e a -> Maybe a
-fromRight = either (const Nothing) Just

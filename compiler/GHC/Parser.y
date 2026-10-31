@@ -4417,19 +4417,20 @@ processStringInter ::
   -> Located Token
   -> P (LHsExpr GhcPs)
 processStringInter tokBegin parts tokEnd = do
-  parts' <- mapM mkInterStringPartPV $ processRawLexedStrings parts
+  parts' <- mapM mkInterStringPartPV $ processRawLexedStrings meta parts
   ams1 (L (comb2 tokBegin tokEnd) ()) $
-    HsInterString noExtField meta parts'
+    HsInterString ann (strMetaQualified meta) parts'
   where
     L _ (ITstringInterBegin meta) = tokBegin
-
-    processRawLexedStrings ::
-      [Either (SourceText, RawLexedString) ECP] ->
-      [Either (SourceText, String        ) ECP]
-    processRawLexedStrings =
-      if strMetaMultiline meta
-        then fromRawLexedStringMulti
-        else map (first (fmap fromRawLexedStringSingle))
+    ann =
+      AnnInterString
+        { ais_delim =
+            if strMetaMultiline meta
+              then AnnInterStringMulti
+              else AnnInterStringSingle
+        , ais_open = glR tokBegin
+        , ais_close = glR tokEnd
+        }
 
     mkInterStringPartPV = \case
       Left (src, s) -> pure $ HsInterStringRaw src (packHText s)
