@@ -92,6 +92,7 @@ import Control.Monad
 import Control.Monad.Trans.State.Strict
   ( StateT, evalStateT, get, put )
 import Control.Monad.Trans.Class (lift)
+import Data.Bifunctor (first)
 import Data.Foldable (fold)
 import Data.Int
 import Data.List (partition, (\\))
@@ -854,8 +855,14 @@ getRegister' platform is32Bit (CmmReg reg)
               reg_fmt = cmmTypeFormat ty
           in return $ Fixed reg_fmt (getRegisterReg platform reg) nilOL
 
-getRegister' platform is32Bit (CmmRegOff r n)
+-- Not for a byte, which LEA does not take (#18614), nor at 16 bits, where n can
+-- be wider than r: the sum's literal is narrowed.
+getRegister' platform is32Bit e@(CmmRegOff r n)
+  | w >= W32, is32BitInteger (toInteger n)
+  = leaCode w e
+  | otherwise
   = getRegister' platform is32Bit $ mangleIndexTree r n
+  where w = cmmRegWidth r
 
 getRegister' platform is32Bit (CmmMachOp (MO_RelaxedRead w) [e])
   = getRegister' platform is32Bit (CmmLoad e (cmmBits w) NaturallyAligned)
@@ -947,12 +954,6 @@ getRegister' _ is32Bit (CmmMachOp (MO_SS_Conv W32 W64) [CmmLoad addr _ _])
  | not is32Bit = do
   code <- intLoadCode (MOVSxL II32) addr
   return (Any II64 code)
-
-getRegister' _ is32Bit (CmmMachOp (MO_Add W64) [CmmReg (CmmGlobal (GlobalRegUse PicBaseReg _)),
-                                     CmmLit displacement])
- | not is32Bit =
-      return $ Any II64 (\dst -> unitOL $
-        LEA II64 (OpAddr (ripRel (litToImm displacement))) (OpReg dst))
 
 getRegister' _ _ (CmmMachOp mop []) =
   pprPanic "getRegister(x86): nullary MachOp" (text $ show mop)
@@ -1477,7 +1478,7 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
       MO_F_Max  w -> trivialFCode_sse2 w (MINMAX Max FloatMinMax) x y
 
       MO_Add rep -> add_code rep x y
-      MO_Sub rep -> sub_code rep x y
+      MO_Sub rep -> trivialCode Nothing rep (SUB (intFormat rep)) x y
 
       MO_S_Quot rep -> div_code rep True  True  x y
       MO_S_Rem  rep -> div_code rep True  False x y
@@ -1667,9 +1668,8 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
 
   where
     --------------------
-    triv_op width instr = trivialCode width op (Just op) x y
-                        where op   = instr (intFormat width)
-
+    triv_op width instr
+      = trivialCode (Just mop) width (instr (intFormat width)) x y
     -- Special case for IMUL for bytes, since the result of IMULB will be in
     -- %ax, the split to %dx/%edx/%rdx and %ax/%eax/%rax happens only for wider
     -- values.
@@ -1785,36 +1785,15 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
 
     --------------------
     add_code :: Width -> CmmExpr -> CmmExpr -> NatM Register
-    add_code rep x (CmmLit (CmmInt y _))
-        | is32BitInteger y
-        , rep /= W8 -- LEA doesn't support byte size (#18614)
-        = add_int rep x y
-    add_code rep x y = trivialCode rep (ADD format) (Just (ADD format)) x y
-      where format = intFormat rep
-    -- TODO: There are other interesting patterns we want to replace
-    --     with a LEA, e.g. `(x + offset) + (y << shift)`.
-
-    --------------------
-    sub_code :: Width -> CmmExpr -> CmmExpr -> NatM Register
-    sub_code rep x (CmmLit (CmmInt y _))
-        | is32BitInteger (-y)
-        , rep /= W8 -- LEA doesn't support byte size (#18614)
-        = add_int rep x (-y)
-    sub_code rep x y = trivialCode rep (SUB (intFormat rep)) Nothing x y
-
-    -- our three-operand add instruction:
-    add_int width x y = do
-        (x_reg, x_code) <- getSomeReg x
-        let
-            format = intFormat width
-            imm = ImmInt (fromInteger y)
-            code dst
-               = x_code `snocOL`
-                 LEA format
-                        (OpAddr (AddrBaseIndex (EABaseReg x_reg) EAIndexNone imm))
-                        (OpReg dst)
-        --
-        return (Any format code)
+    -- (a - b) + k as (a + k) - b: from 16 bits up, with a in a register, the LEA
+    -- of a + k spares the move of a that the SUB would need
+    add_code rep (CmmMachOp sub@MO_Sub{} [a, b]) k@CmmLit{}
+        = getRegister' platform is32Bit
+            (CmmMachOp sub [CmmMachOp (MO_Add rep) [a, k], b])
+    add_code W8  _ _         = triv_op W8 ADD   -- LEA takes no bytes (#18614)
+    add_code rep CmmLoad{} _ = triv_op rep ADD  -- which takes x from memory
+    add_code rep _ CmmLoad{} = triv_op rep ADD  -- or y
+    add_code rep x y         = leaCode rep (CmmMachOp (MO_Add rep) [x, y])
 
     ----------------------
 
@@ -3292,19 +3271,11 @@ getRegister' platform is32Bit load@(CmmLoad mem ty _)
 
 -- Handle symbol references with LEA and %rip-relative addressing.
 -- See Note [%rip-relative addressing on x86-64].
-getRegister' platform is32Bit (CmmLit lit)
+getRegister' _ is32Bit (CmmLit lit)
   | is_label lit
   , not is32Bit
-  = do let format = cmmTypeFormat (cmmLitType platform lit)
-           imm = litToImm lit
-           op = OpAddr (AddrBaseIndex EABaseRip EAIndexNone imm)
-           code dst = unitOL (LEA format op (OpReg dst))
-       return (Any format code)
-  where
-    is_label (CmmLabel {})        = True
-    is_label (CmmLabelOff {})     = True
-    is_label (CmmLabelDiffOff {}) = True
-    is_label _                    = False
+  = return $ Any II64 (\dst -> unitOL $
+      LEA II64 (OpAddr (ripRel (litToImm lit))) (OpReg dst))
 
 getRegister' platform is32Bit (CmmLit lit) = do
   avx <- x86Feature x86AvxEnabled
@@ -3446,14 +3417,15 @@ getNonClobberedReg :: HasDebugCallStack => CmmExpr -> NatM (Reg, InstrBlock)
 getNonClobberedReg expr = do
   r <- getRegister expr
   config <- getConfig
-  let platform = ncgPlatform config
   case r of
     Any rep code -> do
         tmp <- getNewRegNat rep
         return (tmp, code tmp)
     Fixed rep reg code
-        -- only certain regs can be clobbered
-        | reg `elem` instrClobberedRegs platform
+        -- Some instructions take an operand in one of the first three or leave
+        -- a result there; on i386 they are %eax, %ecx and %edx. No address can
+        -- have %rsp, which is MachSp in Cmm, for its index.
+        | reg `elem` [rax, rcx, rdx, rsp]
         -> do
                 tmp <- getNewRegNat rep
                 return (tmp, code `snocOL` mkRegRegMoveInstr config rep reg tmp)
@@ -3466,6 +3438,10 @@ getNonClobberedReg expr = do
 --
 -- An 'Amode' is a datatype representing a valid address form for the target
 -- (e.g. "Base + Index + disp" or immediate) and the code to compute it.
+--
+-- Its registers are taken by 'getNonClobberedReg', because a division, a wide
+-- multiplication or a cmpxchg writes %rax or %rdx after the code of its address
+-- operand and before the address is used.
 getAmode :: CmmExpr -> NatM Amode
 getAmode e = do
    platform <- getPlatform
@@ -3473,53 +3449,25 @@ getAmode e = do
 
    case e of
       CmmRegOff r n
-         -> getAmode $ mangleIndexTree r n
+         | is32BitInteger (toInteger n), !reg <- getRegisterReg platform r
+         -> return $ Amode (AddrBaseIndex (EABaseReg reg) EAIndexNone (ImmInt n))
+                           nilOL
 
       CmmMachOp (MO_Add W64) [CmmReg (CmmGlobal (GlobalRegUse PicBaseReg _)), CmmLit displacement]
          | not is32Bit
          -> return $ Amode (ripRel (litToImm displacement)) nilOL
 
-      -- This is all just ridiculous, since it carefully undoes
-      -- what mangleIndexTree has just done.
-      CmmMachOp (MO_Sub _rep) [x, CmmLit lit@(CmmInt i _)]
-         | is32BitLit platform lit
-         -- assert (rep == II32)???
-         -> do
-            (x_reg, x_code) <- getSomeReg x
-            let off = ImmInt (-(fromInteger i))
-            return (Amode (AddrBaseIndex (EABaseReg x_reg) EAIndexNone off) x_code)
-
       CmmMachOp (MO_Add _rep) [x, CmmLit lit]
          | is32BitLit platform lit
          -- assert (rep == II32)???
-         -> do
-            (x_reg, x_code) <- getSomeReg x
-            let off = litToImm lit
-            return (Amode (AddrBaseIndex (EABaseReg x_reg) EAIndexNone off) x_code)
+         -> x86_offset_amode x $ case litToImm lit of
+              ImmInteger i -> ImmInt (fromInteger i)  -- for Ppr to print an inc
+              imm          -> imm
 
       -- Turn (lit1 << n  + lit2) into  (lit2 + lit1 << n) so it will be
       -- recognised by the next rule.
       CmmMachOp (MO_Add rep) [a@(CmmMachOp (MO_Shl _) _), b@(CmmLit _)]
          -> getAmode (CmmMachOp (MO_Add rep) [b,a])
-
-      -- Matches: (x + offset) + (y << shift)
-      CmmMachOp (MO_Add _) [CmmRegOff x offset, CmmMachOp (MO_Shl _) [y, CmmLit (CmmInt shift _)]]
-         | shift == 0 || shift == 1 || shift == 2 || shift == 3
-         -> x86_complex_amode (CmmReg x) y shift (fromIntegral offset)
-
-      CmmMachOp (MO_Add _) [x, CmmMachOp (MO_Shl _) [y, CmmLit (CmmInt shift _)]]
-         | shift == 0 || shift == 1 || shift == 2 || shift == 3
-         -> x86_complex_amode x y shift 0
-
-      CmmMachOp (MO_Add _) [x, CmmMachOp (MO_Add _) [CmmMachOp (MO_Shl _)
-                                                    [y, CmmLit (CmmInt shift _)], CmmLit (CmmInt offset _)]]
-         | shift == 0 || shift == 1 || shift == 2 || shift == 3
-         && is32BitInteger offset
-         -> x86_complex_amode x y shift offset
-
-      CmmMachOp (MO_Add _) [x,y]
-         | not (isLit y) -- we already handle valid literals above.
-         -> x86_complex_amode x y 0 0
 
       CmmLit lit@(CmmFloat {})
         -> pprPanic "X86 CodeGen: attempt to use floating-point value as a memory address"
@@ -3537,29 +3485,7 @@ getAmode e = do
          | is32BitLit platform lit
          -> return (Amode (ImmAddr (litToImm lit) 0) nilOL)
 
-      -- Literal with offsets too big (> 32 bits) fails during the linking phase
-      -- (#15570). We already handled valid literals above so we don't have to
-      -- test anything here.
-      CmmLit (CmmLabelOff l off)
-         -> getAmode (CmmMachOp (MO_Add W64) [ CmmLit (CmmLabel l)
-                                             , CmmLit (CmmInt (fromIntegral off) W64)
-                                             ])
-      CmmLit (CmmLabelDiffOff l1 l2 off w)
-         -> getAmode (CmmMachOp (MO_Add W64) [ CmmLit (CmmLabelDiffOff l1 l2 0 w)
-                                             , CmmLit (CmmInt (fromIntegral off) W64)
-                                             ])
-
-      -- in case we can't do something better, we just compute the expression
-      -- and put the result in a register
-      _ -> do
-        (reg,code) <- getSomeReg e
-        return (Amode (AddrBaseIndex (EABaseReg reg) EAIndexNone (ImmInt 0)) code)
-  where
-    is_label (CmmLabel{}) = True
-    is_label (CmmLabelOff{}) = True
-    is_label (CmmLabelDiffOff{}) = True
-    is_label _ = False
-
+      _ -> x86_offset_amode e (ImmInt 0)
 
 -- | Like 'getAmode', but on 32-bit use simple register addressing
 -- (i.e. no index register). This stops us from running out of
@@ -3575,29 +3501,54 @@ getSimpleAmode addr = is32BitPlatform >>= \case
     let amode = AddrBaseIndex (EABaseReg addr_r) EAIndexNone (ImmInt 0)
     return $! Amode amode (addr_code addr_r)
 
-x86_complex_amode :: CmmExpr -> CmmExpr -> Integer -> Integer -> NatM Amode
-x86_complex_amode base index shift offset
-  = do (x_reg, x_code) <- getNonClobberedReg base
-        -- x must be in a temp, because it has to stay live over y_code
-        -- we could compare x_reg and y_reg and do something better here...
-       (y_reg, y_code) <- getSomeReg index
-       let
-           code = x_code `appOL` y_code
-           base = case shift of 0 -> 1; 1 -> 2; 2 -> 4; 3 -> 8;
-                                n -> panic $ "x86_complex_amode: unhandled shift! (" ++ show n ++ ")"
-       return (Amode (AddrBaseIndex (EABaseReg x_reg) (EAIndex y_reg base) (ImmInt (fromIntegral offset)))
-               code)
+is_label :: CmmLit -> Bool
+is_label (CmmLabel{}) = True
+is_label (CmmLabelOff{}) = True
+is_label _ = False
 
+-- | A sum computed by an LEA of its address.
+leaCode :: Width -> CmmExpr -> NatM Register
+leaCode w e = do
+  Amode addr code <- getAmode e
+  let format = intFormat w
+  return (Any format (\dst -> code `snocOL` LEA format (OpAddr addr) (OpReg dst)))
 
+-- | The mode of e + disp. The terms of a sum e are the base and the index,
+-- i << n for n from 1 to 3 being the index i scaled by 2^n. If e is such
+-- a shift, there is no base; any other e, PicBaseReg plus a label too, is
+-- computed into the base.
+x86_offset_amode :: CmmExpr -> Imm -> NatM Amode
+x86_offset_amode e disp = do
+    (base, b_code) <- case b of
+      Just x  -> first EABaseReg <$> getNonClobberedReg x
+      Nothing -> return (EABaseNone, nilOL)
+    -- the base must be in a temp, because it has to stay live over i_code
+    (index, i_code) <- case i of
+      Just (y, scale) -> first (`EAIndex` scale) <$> getNonClobberedReg y
+      Nothing         -> return (EAIndexNone, nilOL)
+    return (Amode (AddrBaseIndex base index disp) (b_code `appOL` i_code))
+  where
+    !(b, i) = case e of
+      CmmMachOp (MO_Add _) [CmmReg (CmmGlobal (GlobalRegUse PicBaseReg _)), _]
+                              -> (Just e, Nothing)  -- %rip takes no index
+      CmmMachOp (MO_Add _) [x, y]
+        | Just y' <- scaled y -> (Just x, Just y')
+        | Just x' <- scaled x -> (Just y, Just x')
+        -- the rest of a sum first, so that no other term waits for it
+        | CmmMachOp MO_Add{} _ <- y -> (Just y, Just (x, 1))
+        | otherwise           -> (Just x, Just (y, 1))
+      _ | Just e' <- scaled e -> (Nothing, Just e')
+        | otherwise           -> (Just e, Nothing)
 
+    scaled (CmmMachOp (MO_Shl _) [x, CmmLit (CmmInt n _)])
+      | n >= 1, n <= 3 = Just (x, bit (fromInteger n))
+    scaled _ = Nothing
 
 -- -----------------------------------------------------------------------------
--- getOperand: sometimes any operand will do.
-
--- getNonClobberedOperand: the value of the operand will remain valid across
--- the computation of an arbitrary expression, unless the expression
--- is computed directly into a register which the operand refers to
--- (see trivialCode where this function is used for an example).
+-- getNonClobberedOperand: sometimes any operand will do. Its value will remain
+-- valid across the computation of an arbitrary expression, unless that is
+-- computed directly into a register which the operand refers to
+-- (see genTrivialCode for an example).
 
 getNonClobberedOperand :: CmmExpr -> NatM (Operand, InstrBlock)
 getNonClobberedOperand (CmmLit lit)
@@ -3610,31 +3561,13 @@ getNonClobberedOperand (CmmLit lit)
     then return (OpImm (litToImm lit), nilOL)
     else getNonClobberedOperand_generic (CmmLit lit)
 
-getNonClobberedOperand (CmmLoad mem ty _) = do
+getNonClobberedOperand e@(CmmLoad mem ty _) = do
   is32Bit <- is32BitPlatform
-  -- this logic could be simplified
-  -- TODO FIXME
-  if   (if is32Bit then not (isWord64 ty) else True)
-      -- if 32bit and ty is at float/double/simd value
-      -- or if 64bit
-      --  this could use some eyeballs or i'll need to stare at it more later
-    then do
-      platform <- ncgPlatform <$> getConfig
+  if is32Bit && isWord64 ty
+    then getNonClobberedOperand_generic e
+    else do
       Amode src mem_code <- getAmode mem
-      (src',save_code) <-
-        if (amodeCouldBeClobbered platform src)
-                then do
-                   tmp <- getNewRegNat (archWordFormat is32Bit)
-                   return (AddrBaseIndex (EABaseReg tmp) EAIndexNone (ImmInt 0),
-                           unitOL (LEA (archWordFormat is32Bit)
-                                       (OpAddr src)
-                                       (OpReg tmp)))
-                else
-                   return (src, nilOL)
-      return (OpAddr src', mem_code `appOL` save_code)
-    else
-      -- if its a word or gcptr on 32bit?
-      getNonClobberedOperand_generic (CmmLoad mem ty NaturallyAligned)
+      return (OpAddr src, mem_code)
 
 getNonClobberedOperand e = getNonClobberedOperand_generic e
 
@@ -3642,43 +3575,6 @@ getNonClobberedOperand_generic :: CmmExpr -> NatM (Operand, InstrBlock)
 getNonClobberedOperand_generic e = do
   (reg, code) <- getNonClobberedReg e
   return (OpReg reg, code)
-
-amodeCouldBeClobbered :: Platform -> AddrMode -> Bool
-amodeCouldBeClobbered platform amode = any (regClobbered platform) (addrModeRegs amode)
-
-regClobbered :: Platform -> Reg -> Bool
-regClobbered platform (RegReal (RealRegSingle rr)) = freeReg platform rr
-regClobbered _ _ = False
-
--- getOperand: the operand is not required to remain valid across the
--- computation of an arbitrary expression.
-getOperand :: CmmExpr -> NatM (Operand, InstrBlock)
-
-getOperand (CmmLit lit) = case isSuitableFloatingPointLit_maybe lit of
-    Just w -> do
-        Amode addr code <- memConstant (mkAlignment $ widthInBytes w) lit
-        return (OpAddr addr, code)
-    Nothing -> do
-        platform <- getPlatform
-        if is32BitLit platform lit && (isIntFormat $ cmmTypeFormat (cmmLitType platform lit))
-            then return (OpImm (litToImm lit), nilOL)
-            else getOperand_generic (CmmLit lit)
-
-getOperand (CmmLoad mem ty _) = do
-  is32Bit <- is32BitPlatform
-  if isIntFormat (cmmTypeFormat ty) && (if is32Bit then not (isWord64 ty) else True)
-     then do
-       Amode src mem_code <- getAmode mem
-       return (OpAddr src, mem_code)
-     else
-       getOperand_generic (CmmLoad mem ty NaturallyAligned)
-
-getOperand e = getOperand_generic e
-
-getOperand_generic :: CmmExpr -> NatM (Operand, InstrBlock)
-getOperand_generic e = do
-    (reg, code) <- getSomeReg e
-    return (OpReg reg, code)
 
 isOperand :: Platform -> CmmExpr -> Bool
 isOperand _ (CmmLoad _ _ _) = True
@@ -3741,18 +3637,13 @@ isSuitableFloatingPointLit_maybe (CmmFloat f fty) =
 isSuitableFloatingPointLit_maybe _ = Nothing
 
 getRegOrMem :: CmmExpr -> NatM (Operand, InstrBlock)
-getRegOrMem e@(CmmLoad mem ty _) = do
-  is32Bit <- is32BitPlatform
-  if isIntFormat (cmmTypeFormat ty) && (if is32Bit then not (isWord64 ty) else True)
-     then do
-       Amode src mem_code <- getAmode mem
-       return (OpAddr src, mem_code)
-     else do
-       (reg, code) <- getNonClobberedReg e
-       return (OpReg reg, code)
 getRegOrMem e = do
-    (reg, code) <- getNonClobberedReg e
-    return (OpReg reg, code)
+  is32Bit <- is32BitPlatform
+  case e of
+    -- A division or a wide multiplication takes %eax and %edx, which on i386
+    -- leaves one register, where an address can need two.
+    CmmLoad{} | not is32Bit -> getNonClobberedOperand e
+    _                       -> getNonClobberedOperand_generic e
 
 is32BitLit :: Platform -> CmmLit -> Bool
 is32BitLit platform _lit
@@ -3945,7 +3836,7 @@ condIntCode' _ cond x (CmmLit (CmmInt 0 ty)) = do
 condIntCode' platform cond x y
  | isOperand platform y = do
     (x_reg, x_code) <- getNonClobberedReg x
-    (y_op,  y_code) <- getOperand y
+    (y_op,  y_code) <- getNonClobberedOperand y
     let
         code = x_code `appOL` y_code `snocOL`
                   CMP (cmmTypeFormat (cmmExprType platform x)) y_op (OpReg x_reg)
@@ -3955,7 +3846,7 @@ condIntCode' platform cond x y
  | isOperand platform x
  , Just revcond <- maybeFlipCond cond = do
     (y_reg, y_code) <- getNonClobberedReg y
-    (x_op,  x_code) <- getOperand x
+    (x_op,  x_code) <- getNonClobberedOperand x
     let
         code = y_code `appOL` x_code `snocOL`
                   CMP (cmmTypeFormat (cmmExprType platform x)) x_op (OpReg y_reg)
@@ -4015,19 +3906,13 @@ assignReg_VecCode ::           CmmReg  -> CmmExpr -> NatM InstrBlock
 -- specific case of adding/subtracting an integer to a particular address.
 -- ToDo: catch other cases where we can use an operation directly on a memory
 -- address.
-assignMem_IntCode ty addr (CmmMachOp op [CmmLoad addr2 _ _,
+assignMem_IntCode ty addr (CmmMachOp MO_Add{} [CmmLoad addr2 _ _,
                                                  CmmLit (CmmInt i _)])
-   | addr == addr2, ty /= II64 || is32BitInteger i,
-     Just instr <- check op
+   | addr == addr2, ty /= II64 || is32BitInteger i
    = do Amode amode code_addr <- getAmode addr
         let code = code_addr `snocOL`
-                   instr ty (OpImm (ImmInt (fromIntegral i))) (OpAddr amode)
+                   ADD ty (OpImm (ImmInt (fromIntegral i))) (OpAddr amode)
         return code
-   where
-        check (MO_Add _) = Just ADD
-        check (MO_Sub _) = Just SUB
-        check _ = Nothing
-        -- ToDo: more?
 
 -- general case
 assignMem_IntCode ty addr src = do
@@ -4323,10 +4208,10 @@ genSimplePrim _   (MO_AtomicRead w mo)  [dst]  [addr]         = genAtomicRead w 
 genSimplePrim _   (MO_AtomicWrite w mo) []     [addr,val]     = genAtomicWrite w mo addr val
 genSimplePrim bid (MO_Cmpxchg width)   [dst]   [addr,old,new] = genCmpXchg bid width dst addr old new
 genSimplePrim _   (MO_Xchg width)      [dst]   [addr, value]  = genXchg width dst addr value
-genSimplePrim _   (MO_AddWordC w)      [r,c]   [x,y]          = genAddSubRetCarry w ADD_CC (const Nothing) CARRY r c x y
-genSimplePrim _   (MO_SubWordC w)      [r,c]   [x,y]          = genAddSubRetCarry w SUB_CC (const Nothing) CARRY r c x y
-genSimplePrim _   (MO_AddIntC w)       [r,c]   [x,y]          = genAddSubRetCarry w ADD_CC (Just . ADD_CC) OFLO  r c x y
-genSimplePrim _   (MO_SubIntC w)       [r,c]   [x,y]          = genAddSubRetCarry w SUB_CC (const Nothing) OFLO  r c x y
+genSimplePrim _   (MO_AddWordC w)      [r,c]   [x,y]          = genAddSubRetCarry w ADD_CC (Just (MO_Add w)) CARRY r c x y
+genSimplePrim _   (MO_SubWordC w)      [r,c]   [x,y]          = genAddSubRetCarry w SUB_CC Nothing CARRY r c x y
+genSimplePrim _   (MO_AddIntC w)       [r,c]   [x,y]          = genAddSubRetCarry w ADD_CC (Just (MO_Add w)) OFLO  r c x y
+genSimplePrim _   (MO_SubIntC w)       [r,c]   [x,y]          = genAddSubRetCarry w SUB_CC Nothing OFLO  r c x y
 genSimplePrim _   (MO_Add2 w)          [h,l]   [x,y]          = genAddWithCarry w h l x y
 genSimplePrim _   (MO_U_Mul2 w)        [h,l]   [x,y]          = genUnsignedLargeMul w h l x y
 genSimplePrim _   (MO_S_Mul2 w)        [c,h,l] [x,y]          = genSignedLargeMul w c h l x y
@@ -4635,7 +4520,7 @@ genCCall32 addr _conv dest_regs args = do
                 -- II32@ - the usual calling conventions expect integers to be
                 -- 4-byte aligned.
                 massert ((typeWidth arg_ty) <= W32)
-                (operand, code) <- getOperand arg
+                (operand, code) <- getNonClobberedOperand arg
                 delta <- getDeltaNat
                 setDeltaNat (delta-size)
                 return (code `snocOL`
@@ -5222,7 +5107,7 @@ pushArgByValue config arg
    | isIntFormat fmt
    , formatInBytes fmt == 8
    = do
-     (arg_op, arg_code) <- getOperand arg
+     (arg_op, arg_code) <- getNonClobberedOperand arg
      delta <- getDeltaNat
      setDeltaNat (delta-arg_size)
      return $
@@ -5709,10 +5594,8 @@ condFltReg is32Bit cond x y = do
 
 -- Trivial (dyadic: 'trivialCode', floating-point: 'trivialFCode',
 -- unary: 'trivialUCode', unary fl-pt:'trivialUFCode') instructions.
--- Only look for constants on the right hand side, because that's
--- where the generic optimizer will have put them.
 
--- Similarly, for unary instructions, we don't have to worry about
+-- For unary instructions, we don't have to worry about
 -- matching an StInt as the argument, because genericOpt will already
 -- have handled the constant-folding.
 
@@ -5762,52 +5645,69 @@ SDM's version of The Rules:
   register happens to be the destination register.
 -}
 
-trivialCode :: Width -> (Operand -> Operand -> Instr)
-            -> Maybe (Operand -> Operand -> Instr)
+-- | The MachOp is the operation of the instruction, if that is commutative.
+trivialCode :: Maybe MachOp -> Width -> (Operand -> Operand -> Instr)
             -> CmmExpr -> CmmExpr -> NatM Register
-trivialCode width instr m a b
-    = do platform <- getPlatform
-         trivialCode' platform width instr m a b
+trivialCode mop width instr x y = do
+  platform <- getPlatform
+  let code = genTrivialCode (isJust mop) (intFormat width)
+                            (\op2 -> instr op2 . OpReg)
+      -- How well a term does as the second operand, which is mostly computed
+      -- first, given the other. A load or a literal is no register there. In
+      -- r & (r - 1), which steps a loop over the bits of r, the next r can then
+      -- take the register of r. Any other register that is read again saves
+      -- a move there, and the rest of a chain leaves no term waiting in one.
+      rank e other
+        | isOperand platform e                  = 4 :: Int
+        | CmmRegOff r _ <- e, other == CmmReg r = 3
+        | CmmReg{} <- e                         = 2
+        | CmmMachOp op _ <- e, Just op == mop   = 1
+        | otherwise                             = 0
+  if isJust mop && rank x y > rank y x then code y x else code x y
 
-trivialCode' :: Platform -> Width -> (Operand -> Operand -> Instr)
-             -> Maybe (Operand -> Operand -> Instr)
-             -> CmmExpr -> CmmExpr -> NatM Register
-trivialCode' platform width _ (Just revinstr) (CmmLit lit_a) b
-  | is32BitLit platform lit_a = do
-  b_code <- getAnyReg b
-  let
-       code dst
-         = b_code dst `snocOL`
-           revinstr (OpImm (litToImm lit_a)) (OpReg dst)
-  return (Any (intFormat width) code)
-
-trivialCode' _ width instr _ a b
-  = genTrivialCode (intFormat width) (\op2 -> instr op2 . OpReg) a b
-
--- This is re-used for floating pt instructions too.
-genTrivialCode :: Format -> (Operand -> Reg -> Instr)
+-- This is re-used for floating pt instructions too. The flag says that
+-- the instruction is commutative.
+genTrivialCode :: Bool -> Format -> (Operand -> Reg -> Instr)
                -> CmmExpr -> CmmExpr -> NatM Register
-genTrivialCode rep instr a b = do
+genTrivialCode commutes rep instr a b = do
   (b_op, b_code) <- getNonClobberedOperand b
-  a_code <- getAnyReg a
+  a_reg <- getRegister a
+  a_code <- anyReg a_reg
   tmp <- getNewRegNat rep
+  config <- getConfig
   let
+     !(r, r_code) = case a_reg of
+        Fixed _ reg fcode -> (reg, fcode)
+        Any _ acode       -> (tmp, acode tmp)
      -- We want the value of 'b' to stay alive across the computation of 'a'.
      -- But, we want to calculate 'a' straight into the destination register,
      -- because the instruction only has two operands (dst := dst `op` src).
-     -- The troublesome case is when the result of 'b' is in the same register
-     -- as the destination 'reg'.  In this case, we have to save 'b' in a
-     -- new temporary across the computation of 'a'.
+     -- The troublesome case is when 'b' reads the destination and 'a' is not
+     -- there already (the instruction reads both before it writes). Then 'b'
+     -- goes there if the instruction is commutative, and else we calculate 'a'
+     -- into a new temporary and move it there last.
      code dst
-        | dst `regClashesWithOp` b_op =
+        | b_waits || clash && not commutes =
+                a_code tmp `appOL`
+                b_code `snocOL`
+                instr b_op tmp `snocOL`
+                mkRegRegMoveInstr config rep tmp dst
+        | clash =
                 b_code `appOL`
-                unitOL (MOV rep b_op (OpReg tmp)) `appOL`
-                a_code dst `snocOL`
-                instr (OpReg tmp) dst
+                r_code `snocOL`
+                MOV rep b_op (OpReg dst) `snocOL`
+                instr (OpReg r) dst
         | otherwise =
                 b_code `appOL`
                 a_code dst `snocOL`
                 instr b_op dst
+        where clash = dst /= r && dst `regClashesWithOp` b_op
+     -- An address that needs code waits for a chain 'a': in a chain of such
+     -- loads, each would hold a register until the first term is computed.
+     b_waits
+        | OpAddr{} <- b_op, CmmMachOp op args <- a
+        = not (isNilOL b_code) && or [ op == op' | CmmMachOp op' _ <- args ]
+        | otherwise = False
   return (Any rep code)
 
 {- Note [Bit-test instructions]
@@ -5928,8 +5828,8 @@ genBitTestCode rep instr x (BitIndexReg i) = do
   x_code <- getAnyReg x
   tmp <- getNewRegNat rep
   let
-     -- As in genTrivialCode, 'i' must stay alive across the computation of
-     -- 'x' into dst, so save it in a temporary if dst holds 'i'.
+     -- 'i' must stay alive across the computation of 'x' into dst, so save it
+     -- in a temporary if dst holds 'i'.
      code dst
         | dst == i_reg =
                 i_code `appOL`
@@ -6038,7 +5938,7 @@ trivialUCode rep instr x = do
 trivialFCode_sse2 :: Width -> (Format -> Operand -> Reg -> Instr)
                   -> CmmExpr -> CmmExpr -> NatM Register
 trivialFCode_sse2 ty instr x y
-    = genTrivialCode format (instr format) x y
+    = genTrivialCode False format (instr format) x y
     where format = floatFormat ty
 
 
@@ -6048,7 +5948,7 @@ coerceInt2FP from to x =  coerce_sse2
  where
 
    coerce_sse2 = do
-     (x_op, x_code) <- getOperand x  -- ToDo: could be a safe operand
+     (x_op, x_code) <- getNonClobberedOperand x
      let
            opc  = case to of W32 -> CVTSI2SS; W64 -> CVTSI2SD
                              n -> panic $ "coerceInt2FP.sse: unhandled width ("
@@ -6062,7 +5962,7 @@ coerceFP2Int :: Width -> Width -> CmmExpr -> NatM Register
 coerceFP2Int from to x =  coerceFP2Int_sse2
  where
    coerceFP2Int_sse2 = do
-     (x_op, x_code) <- getOperand x  -- ToDo: could be a safe operand
+     (x_op, x_code) <- getNonClobberedOperand x
      let
            opc  = case from of W32 -> CVTTSS2SIQ; W64 -> CVTTSD2SIQ;
                                n -> panic $ "coerceFP2Init.sse: unhandled width ("
@@ -7042,18 +6942,17 @@ genFloatSqrt format dst src = do
 genAddSubRetCarry
   :: Width
   -> (Format -> Operand -> Operand -> Instr)
-  -> (Format -> Maybe (Operand -> Operand -> Instr))
+  -> Maybe MachOp
   -> Cond
   -> LocalReg
   -> LocalReg
   -> CmmExpr
   -> CmmExpr
   -> NatM InstrBlock
-genAddSubRetCarry width instr mrevinstr cond res_r res_c arg_x arg_y = do
+genAddSubRetCarry width instr mop cond res_r res_c arg_x arg_y = do
   platform <- ncgPlatform <$> getConfig
   let format = intFormat width
-  rCode <- anyReg =<< trivialCode width (instr format)
-                        (mrevinstr format) arg_x arg_y
+  rCode <- anyReg =<< trivialCode mop width (instr format) arg_x arg_y
   reg_tmp <- getNewRegNat II8
   let reg_c = getRegisterReg platform  (CmmLocal res_c)
       reg_r = getRegisterReg platform  (CmmLocal res_r)
@@ -7073,8 +6972,8 @@ genAddWithCarry
 genAddWithCarry width res_h res_l arg_x arg_y = do
   hCode <- getAnyReg (CmmLit (CmmInt 0 width))
   let format = intFormat width
-  lCode <- anyReg =<< trivialCode width (ADD_CC format)
-                        (Just (ADD_CC format)) arg_x arg_y
+  lCode <- anyReg =<< trivialCode (Just (MO_Add width)) width (ADD_CC format)
+                        arg_x arg_y
   let reg_l = getLocalRegReg res_l
       reg_h = getLocalRegReg res_h
       code = hCode reg_h `appOL`

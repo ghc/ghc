@@ -1,0 +1,15 @@
+// Adds one to the word at p, by the address q + k. Optimisation keeps that
+// address, since it does not inline q, which is used twice.
+#define COUNT(k) q = p - (k); bits64[q + (k)] = bits64[q + (k)] + 1;
+
+// Offsets on both sides of the bounds of a 32-bit displacement
+test(bits64 p) {
+    bits64 q;
+    bits64[p] = 0;
+    COUNT(8)
+    COUNT(2147483647)
+    COUNT(2147483648)
+    COUNT(-2147483648)
+    COUNT(-2147483649)
+    return (bits64[p]);
+}

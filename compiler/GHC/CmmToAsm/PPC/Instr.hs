@@ -533,7 +533,7 @@ jumpDestsOfInstr insn
         _                -> []
 
 
--- | Change the destination of this jump instruction.
+-- | Change the destination of this (potential) jump instruction.
 -- Used in the linear allocator when adding fixup blocks for join
 -- points.
 patchJumpInstr :: Instr -> (BlockId -> BlockId) -> Instr

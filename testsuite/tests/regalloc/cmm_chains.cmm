@@ -1,0 +1,24 @@
+#include "Cmm.h"
+
+// Chains of 14 terms, computed or loaded at a loaded offset, nested to the left
+// and to the right: one register holds the terms so far, and nothing is
+// spilled. The test greps for the spill area. The sums of computed terms are
+// LEAs, the other chains go through trivialCode in GHC.CmmToAsm.X86.CodeGen.
+
+#define LOADED(i)   bits64[p + ((i) << 3)]
+#define COMPUTED(i) (LOADED(i) >> 3)
+#define INDEXED(i)  bits64[p + LOADED(i)]
+
+#define LEFT(OP, T) \
+    ((((((((((((T(0) OP T(1)) OP T(2)) OP T(3)) OP T(4)) OP T(5)) OP T(6)) \
+     OP T(7)) OP T(8)) OP T(9)) OP T(10)) OP T(11)) OP T(12)) OP T(13)
+#define RIGHT(OP, T) \
+    T(0) OP (T(1) OP (T(2) OP (T(3) OP (T(4) OP (T(5) OP (T(6) OP (T(7) \
+     OP (T(8) OP (T(9) OP (T(10) OP (T(11) OP (T(12) OP T(13)))))))))))))
+
+add1 (bits64 p) { return (LEFT(+, COMPUTED)); }
+add2 (bits64 p) { return (RIGHT(+, COMPUTED)); }
+xor1 (bits64 p) { return (LEFT(^, COMPUTED)); }
+xor2 (bits64 p) { return (RIGHT(^, COMPUTED)); }
+xor3 (bits64 p) { return (LEFT(^, INDEXED)); }
+xor4 (bits64 p) { return (RIGHT(^, INDEXED)); }

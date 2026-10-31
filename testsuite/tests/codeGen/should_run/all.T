@@ -305,3 +305,6 @@ test('T27533', [req_cmm, extra_ways(['optasm'])], multi_compile_and_run,
 test('T27537', normal, compile_and_run, ['-O'])
 
 test('T27538', normal, compile_and_run, ['-O'])
+
+test('FarIndex', [extra_ways(['optasm'])], compile_and_run, [''])
+test('SwitchSubword', [extra_ways(['optasm'])], compile_and_run, [''])

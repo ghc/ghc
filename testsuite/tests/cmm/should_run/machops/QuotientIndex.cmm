@@ -1,0 +1,45 @@
+#include "Cmm.h"
+
+// A quotient or a remainder as the index of an address, in operations that
+// write %rax or %rdx on x86 before they use the address (getAmode in
+// GHC.CmmToAsm.X86.CodeGen). A division leaves the index there. The lines that
+// access nothing compute sums as addresses. The result counts the right values.
+
+section "data" {
+    tbl: bits64 1; bits64 2; bits64 3; bits64 4;
+}
+
+#define EL(j) bits64[p + ((j) << 3)]
+#define Q %quot(i, k)
+#define R %rem(i, k)
+#define TRY(e, r) if ((e) == r) { n = n + 1; }
+
+test (bits64 p) {
+    W_ i, j, k, n, x, c, h, l, o;
+    n = 0;
+    j = 0;
+  fill:
+    if (j < 16) { EL(j) = j + 2; j = j + 1; goto fill; }
+    i = EL(15) * 2; k = EL(8); x = EL(10) * 5;  // 34, 10 and 60
+
+    TRY(%quot(x, EL(Q)), 12)
+    TRY(%quot(x, EL(Q + 1)), 10)
+    TRY(%quot(x, EL(R)), 10)
+    TRY(%rem(x + 1, EL(Q + 1)), 1)
+    TRY(%quot(x, bits64[tbl + (Q << 3)]), 15)
+    TRY(%quot(x, bits64[(Q << 2) + (tbl + 4)]), 20)
+    TRY(%quot(x, bits64[(R << 1) + p]), 20)
+    TRY((Q << 1) + 5, 11)
+    TRY((R << 2) + Q, 19)
+    TRY((Q + MachSp) - MachSp, 3)  // no index can be %rsp
+    TRY((Q + (MachSp << 1)) - (MachSp << 1), 3)
+    (h, l) = prim %mul2u_64(x, EL(Q));
+    TRY(h + l, 300)
+    (c, h, l) = prim %mul2_64(x, EL(R + 1));
+    TRY(h + l, 420)
+    (o) = prim %cmpxchg64(p + ((Q + 1) << 3), 6, 99);
+    TRY(o + EL(4), 105)
+    (o) = prim %fetch_or64(p + (Q << 3), 256);
+    TRY(o + EL(3), 266)
+    return (n);
+}

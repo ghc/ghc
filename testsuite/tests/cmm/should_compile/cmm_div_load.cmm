@@ -1,0 +1,9 @@
+// A divisor loaded from an address of two registers. A division takes %eax
+// and %edx, and i386 has one register left for its operand.
+
+quotient (bits32 p)
+{
+    bits32 a, b, c;
+    a = bits32[p]; b = bits32[p + 4]; c = bits32[p + 8];
+    return (a / bits32[b + (c << 2)] + a + b * c);
+}

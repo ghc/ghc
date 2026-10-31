@@ -657,9 +657,6 @@ getRegister' config plat expr =
     -- TODO: for now we'll only implement the 64bit versions. And rely on the
     --      fallthrough to alert us if things go wrong!
     -- OPTIMIZATION WARNING: Dyadic CmmMachOp destructuring
-    -- 0. TODO This should not exist! Rewrite: Reg +- 0 -> Reg
-    CmmMachOp (MO_Add _) [expr'@(CmmReg (CmmGlobal _r)), CmmLit (CmmInt 0 _)] -> getRegister' config plat expr'
-    CmmMachOp (MO_Sub _) [expr'@(CmmReg (CmmGlobal _r)), CmmLit (CmmInt 0 _)] -> getRegister' config plat expr'
 
     CmmMachOp (MO_Add w) [x, CmmLit (CmmInt n _)] | fitsInNbits 12 (fromIntegral n) -> do
       if w `elem` [W8, W16]
@@ -673,19 +670,6 @@ getRegister' config plat expr =
         else do
           (reg_x, _format_x, code_x) <- getSomeReg x
           return $ Any (intFormat w) (\dst -> code_x `snocOL` annExpr expr (ADD (OpReg W64 dst) (OpReg w reg_x) (OpImm (ImmInteger n))))
-
-    CmmMachOp (MO_Sub w) [x, CmmLit (CmmInt n _)] | fitsInNbits 12 (fromIntegral n) -> do
-      if w `elem` [W8, W16]
-        then do
-          (reg_x, _format_x, code_x) <- getSomeReg x
-          return $ Any (intFormat w) (\dst ->
-                                        code_x `snocOL`
-                                        annExpr expr (EXT (OpReg W64 reg_x) (OpReg w reg_x)) `snocOL`
-                                        SUB (OpReg W64 dst) (OpReg W64 reg_x) (OpImm (ImmInteger n))
-                                     )
-        else do
-          (reg_x, _format_x, code_x) <- getSomeReg x
-          return $ Any (intFormat w) (\dst -> code_x `snocOL` annExpr expr (SUB (OpReg W64 dst) (OpReg w reg_x) (OpImm (ImmInteger n))))
 
     CmmMachOp (MO_U_Quot w) [x, y]
       | w `elem` [W8, W16] -> do
@@ -1444,11 +1428,6 @@ getAmode _platform _ (CmmMachOp (MO_Add _w) [expr, CmmLit (CmmInt off _w')])
   | fitsInNbits 12 (fromIntegral off)
   = do (reg, _format, code) <- getSomeReg expr
        return $ Amode (AddrRegImm reg (ImmInteger off)) code
-
-getAmode _platform _ (CmmMachOp (MO_Sub _w) [expr, CmmLit (CmmInt off _w')])
-  | fitsInNbits 12 (fromIntegral (-off))
-  = do (reg, _format, code) <- getSomeReg expr
-       return $ Amode (AddrRegImm reg (ImmInteger (-off))) code
 
 -- Generic case
 getAmode _platform _ expr

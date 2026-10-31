@@ -50,8 +50,8 @@ cmmMachOpFold
     -> CmmExpr
 cmmMachOpFold platform op args = fromMaybe (CmmMachOp op args) (cmmMachOpFoldM platform op args)
 
--- Returns Nothing if no changes, useful for Hoopl, also reduces
--- allocation!
+-- Returns Nothing if no rule applies, useful for Hoopl, also reduces
+-- allocation!  A sum of a term and an integer comes back as it is, in a Just.
 cmmMachOpFoldM
     :: Platform
     -> MachOp
@@ -228,96 +228,60 @@ cmmMachOpFoldM platform op [x@(CmmLit _), y]
    | not (isLit y) && isCommutableMachOp op
    = Just $! (cmmMachOpFold platform op [y, x])
 
--- Turn (a+b)+c into a+(b+c) where possible.  Because literals are
--- moved to the right, it is more likely that we will find
--- opportunities for constant folding when the expression is
--- right-associated.
---
--- ToDo: this appears to introduce a quadratic behaviour due to the
--- nested cmmMachOpFold.  Can we fix this?
---
--- Why do we check isLit arg1?  If arg1 is a lit, it means that arg2
--- is also a lit (otherwise arg1 would be on the right).  If we
--- put arg1 on the left of the rearranged expression, we'll get into a
--- loop:  (x1+x2)+x3 => x1+(x2+x3)  => (x2+x3)+x1 => x2+(x3+x1) ...
---
--- Also don't do it if arg1 is PicBaseReg, so that we don't separate the
--- PicBaseReg from the corresponding label (or label difference).
---
-cmmMachOpFoldM platform mop1 [CmmMachOp mop2 [arg1,arg2], arg3]
-   | mop2 `associates_with` mop1
-     && not (isLit arg1) && not (isPicReg arg1)
-   = Just $! (cmmMachOpFold platform mop2 [arg1, cmmMachOpFold platform mop1 [arg2,arg3]])
-   where
-     MO_Add{} `associates_with` MO_Sub{} = True
-     mop1 `associates_with` mop2 =
-        mop1 == mop2 && isAssociativeMachOp mop1
+-- See Note [Literals last].
+cmmMachOpFoldM platform op [x, y]
+  | isAssociativeMachOp op
+  , Just e <- case (splitLit op x, splitLit op y) of
+      (Just (a, k), _)
+        -- (a + k) + l  ==>  a + (k + l)
+        | isLit y, k'@CmmLit{} <- fold k y -> Just (fold a k')
+        -- (a + k) + y  ==>  (a + y) + k
+        | not (isLit y) -> Just (fold (fold a y) k)
+      -- x + (b + k)  ==>  (x + b) + k
+      (_, Just (b, k)) -> Just (fold (fold x b) k)
+      _ -> Nothing
+  = Just $! e
+  where fold e1 e2 = cmmMachOpFold platform op [e1, e2]
 
--- special case: (a - b) + c  ==>  a + (c - b)
-cmmMachOpFoldM platform mop1@(MO_Add{}) [CmmMachOp mop2@(MO_Sub{}) [arg1,arg2], arg3]
-   | not (isLit arg1) && not (isPicReg arg1)
-   = Just $! (cmmMachOpFold platform mop1 [arg1, cmmMachOpFold platform mop2 [arg3,arg2]])
+-- x - l  ==>  x + (-l)
+cmmMachOpFoldM platform (MO_Sub w) [x, CmmLit (CmmInt i _)]
+  = Just $! cmmMachOpFold platform (MO_Add w) [x, CmmLit (CmmInt (negate i) w)]
 
--- special case: (PicBaseReg + lit) + N  ==>  PicBaseReg + (lit+N)
---
--- this is better because lit+N is a single link-time constant (e.g. a
--- CmmLabelOff), so the right-hand expression needs only one
--- instruction, whereas the left needs two.  This happens when pointer
--- tagging gives us label+offset, and PIC turns the label into
--- PicBaseReg + label.
---
-cmmMachOpFoldM _ MO_Add{} [ CmmMachOp op@MO_Add{} [pic, CmmLit lit]
-                          , CmmLit (CmmInt n rep) ]
-  | isPicReg pic
-  = Just $! CmmMachOp op [pic, CmmLit $ cmmOffsetLit lit off ]
-  where off = fromIntegral (narrowS rep n)
+-- An integer goes into the offset of a register or a label. We don't do this if
+-- rep is greater than the host word size because we use an Int to store the
+-- offset. See #24893 and #24700. This should be fixed to ensure that
+-- optimizations don't depend on the compiler host platform.
+cmmMachOpFoldM platform (MO_Add rep) [x, CmmLit (CmmInt i _)]
+  | validOffsetRep rep
+  = Just $! cmmOffset platform x (fromInteger (narrowS rep i))
+cmmMachOpFoldM platform op@MO_Add{} [i@(CmmLit CmmInt{}), lbl@CmmLit{}]
+  = cmmMachOpFoldM platform op [lbl, i]
 
--- Make a RegOff if we can. We don't perform this optimization if rep is greater
--- than the host word size because we use an Int to store the offset. See
--- #24893 and #24700. This should be fixed to ensure that optimizations don't
--- depend on the compiler host platform.
-cmmMachOpFoldM _ (MO_Add _) [CmmReg reg, CmmLit (CmmInt n rep)]
-  | validOffsetRep rep
-  = Just $! cmmRegOff reg (fromIntegral (narrowS rep n))
-cmmMachOpFoldM _ (MO_Add _) [CmmRegOff reg off, CmmLit (CmmInt n rep)]
-  | validOffsetRep rep
-  = Just $! cmmRegOff reg (off + fromIntegral (narrowS rep n))
-cmmMachOpFoldM _ (MO_Sub _) [CmmReg reg, CmmLit (CmmInt n rep)]
-  | validOffsetRep rep
-  = Just $! cmmRegOff reg (- fromIntegral (narrowS rep n))
-cmmMachOpFoldM _ (MO_Sub _) [CmmRegOff reg off, CmmLit (CmmInt n rep)]
-  | validOffsetRep rep
-  = Just $! cmmRegOff reg (off - fromIntegral (narrowS rep n))
-
--- Fold label(+/-)offset into a CmmLit where possible
-
-cmmMachOpFoldM _ (MO_Add _) [CmmLit lit, CmmLit (CmmInt i rep)]
-  | validOffsetRep rep
-  = Just $! CmmLit (cmmOffsetLit lit (fromIntegral (narrowU rep i)))
-cmmMachOpFoldM _ (MO_Add _) [CmmLit (CmmInt i rep), CmmLit lit]
-  | validOffsetRep rep
-  = Just $! CmmLit (cmmOffsetLit lit (fromIntegral (narrowU rep i)))
-cmmMachOpFoldM _ (MO_Sub _) [CmmLit lit, CmmLit (CmmInt i rep)]
-  | validOffsetRep rep
-  = Just $! CmmLit (cmmOffsetLit lit (fromIntegral (negate (narrowU rep i))))
-
-
--- Comparison of literal with widened operand: perform the comparison
--- at the smaller width, as long as the literal is within range.
+-- Comparison of a widened operand with a literal or an operand widened alike:
+-- perform the comparison at the smaller width, as long as the literal is within
+-- range.  A widening keeps the unsigned order, and a sign extension the signed
+-- one too.
 
 -- We can't do the reverse trick, when the operand is narrowed:
 -- narrowing throws away bits from the operand, there's no way to do
 -- the same comparison at the larger size.
 
-cmmMachOpFoldM platform cmp [CmmMachOp conv [x], CmmLit (CmmInt i _)]
+cmmMachOpFoldM platform cmp [CmmMachOp conv [x], y]
   |     -- if the operand is widened:
     Just (rep, signed, narrow_fn) <- maybe_conversion conv,
         -- and this is a comparison operation:
     Just narrow_cmp <- maybe_comparison cmp rep signed,
-        -- and the literal fits in the smaller size:
-    i == narrow_fn rep i
+        -- and the other operand is widened alike, or fits in the smaller size:
+    Just y' <- case y of
+      CmmMachOp conv' [z] | conv' == conv        -> Just z
+      CmmLit (CmmInt i _) | i == narrow_fn rep i -> Just (CmmLit (CmmInt i rep))
+      _                                          -> Nothing,
+        -- and the target compares sub-word registers. RISC-V and LoongArch
+        -- compare whole ones, which costs an extension of each operand. RISC-V
+        -- leaves it out in places (#28133)
+    platformArch platform `notElem` [ArchRISCV64, ArchLoongArch64]
         -- then we can do the comparison at the smaller size
-  = Just $! (cmmMachOpFold platform narrow_cmp [x, CmmLit (CmmInt i rep)])
+  = Just $! (cmmMachOpFold platform narrow_cmp [x, y'])
  where
     maybe_conversion (MO_UU_Conv from to)
         | to > from
@@ -338,6 +302,7 @@ cmmMachOpFoldM platform cmp [CmmMachOp conv [x], CmmLit (CmmInt i _)]
     maybe_comparison (MO_U_Lt _) rep _     = Just (MO_U_Lt rep)
     maybe_comparison (MO_U_Le _) rep _     = Just (MO_U_Le rep)
     maybe_comparison (MO_Eq   _) rep _     = Just (MO_Eq   rep)
+    maybe_comparison (MO_Ne   _) rep _     = Just (MO_Ne   rep)
     maybe_comparison (MO_S_Gt _) rep True  = Just (MO_S_Gt rep)
     maybe_comparison (MO_S_Ge _) rep True  = Just (MO_S_Ge rep)
     maybe_comparison (MO_S_Lt _) rep True  = Just (MO_S_Lt rep)
@@ -355,7 +320,6 @@ cmmMachOpFoldM platform mop [x, y@(CmmLit (CmmInt 0 _))]
   = case mop of
         -- Arithmetic
         MO_Add   _ -> Just x   -- x + 0 = x
-        MO_Sub   _ -> Just x   -- x - 0 = x
         MO_Mul   _ -> Just y   -- x * 0 = 0
 
         -- Logical operations
@@ -548,6 +512,41 @@ cmmMachOpFoldM plat op [v1, v2]
 
 cmmMachOpFoldM _ _ _ = Nothing
 
+{- Note [Literals last]
+~~~~~~~~~~~~~~~~~~~~~~~
+The literals of a sum are gathered into one, which is added last: all of
+(a + 1) + b, a + (b + 1) and (a + 2) + (b - 1) become (a + b) + 1, and an
+array's element after i, p + ((i + 1) << 3), becomes (p + (i << 3)) + 8. So are
+those of a product, where a power of two has not become a shift, and of a chain
+of one bitwise operation. x86's getAmode makes one address of each such sum.
+
+The operands of a subtraction stay where they are, but for a literal, which is
+added instead. As a + (1 - b), (a + 1) - b would have a literal on the left
+of a subtraction, where x86 cannot encode it as an immediate.
+
+Each rule is an identity of the integers modulo 2^w, the arithmetic of width w.
+It looks no deeper than the top of its operands, or below their shifts, since
+they are in this form already.
+Two literals that make no literal together both stay: two labels, or a label
+and an integer too large for its offset (cmmOffset).
+-}
+
+-- | (a, k) for a + k with a literal k, + being the given operation.
+splitLit :: MachOp -> CmmExpr -> Maybe (CmmExpr, CmmExpr)
+-- PicBaseReg stays with its label: %rip, as x86-64 has it, takes no other term
+splitLit _ (CmmMachOp _ [CmmReg (CmmGlobal (GlobalRegUse PicBaseReg _)), _])
+  = Nothing
+splitLit op (CmmMachOp op' [a, k@CmmLit{}])
+  | op' == op = Just (a, k)
+splitLit MO_Add{} (CmmRegOff r i)
+  = Just (CmmReg r, CmmLit (CmmInt (toInteger i) (cmmRegWidth r)))
+-- (a + k) << n  ==>  (a << n) + (k << n)
+splitLit op@MO_Add{} (CmmMachOp shl@(MO_Shl w) [x, n@(CmmLit (CmmInt i _))])
+  | Just (a, CmmLit (CmmInt k _)) <- splitLit op x
+  = Just ( CmmMachOp shl [a, n]
+         , CmmLit (CmmInt (narrowS w (k `shift` fromInteger i)) w) )
+splitLit _ _ = Nothing
+
 -- | Check that a literal width is compatible with the host word size used to
 -- store offsets. This should be fixed properly (using larger types to store
 -- literal offsets). See #24893
@@ -617,10 +616,3 @@ we really want to convert to
 
 That's what the constant-folding operations on comparison operators do above.
 -}
-
--- -----------------------------------------------------------------------------
--- Utils
-
-isPicReg :: CmmExpr -> Bool
-isPicReg (CmmReg (CmmGlobal (GlobalRegUse PicBaseReg _))) = True
-isPicReg _ = False

@@ -1,0 +1,92 @@
+#include "Cmm.h"
+
+// Note [Literals last] in GHC.Cmm.Opt: each formula is computed with the
+// literals K and L, which constant folding gathers, and with the same numbers
+// loaded from nums, which it cannot. The result counts the equal pairs.
+// K ^ K is a literal 0 of the width of K.
+
+section "data" {
+    nums: bits64 0; bits64 1; bits64 127; bits64 128; bits64 255;
+          bits64 0x7fffffff; bits64 30000; bits64 0x7fffffffffffffff;
+          bits64 0x8000000000000000; bits64 0xffffffffffffffff;
+          bits64 16; bits64 2147483640; bits64 4294967296; bits64 2147483648;
+}
+#define NUM(i) bits64[nums + ((i) << 3)]
+
+#define H(e) h = (h * 31) ^ (e);
+
+#define CHAINS(OP, K, L) \
+    H(%zx64((x OP K) OP y)) H(%zx64(x OP (y OP K))) \
+    H(%zx64((x OP K) OP (y OP L))) H(%zx64((x OP K) OP L))
+
+#define SUMS(K, L) \
+    H(%zx64((x - y) + K)) H(%zx64((x + K) - y)) H(%zx64(x - (y - K))) \
+    H(%zx64(x + (y + K))) H(%zx64((x + K) + (y + L))) \
+    H(%zx64(x + ((y + K) << 3))) H(%zx64(((x + K) << 5) + L)) \
+    H(%zx64((K - x) + (y + L))) H(%zx64(x - (K - y))) H(%zx64((K - x) + L)) \
+    H(%zx64((x + K) - K)) H(%zx64(x - K)) H(%zx64((x + K) + L)) \
+    H(%zx64((((x + K) - y) + L) - z)) H(%zx64(((x * y) + K) - y)) \
+    H(%zx64((x << 3) + K)) b = (x ^ y) + K; H(%zx64(b + L)) \
+    H(%zx64(K + x)) H(%zx64((x + K) - (x + K))) H(%zx64((x + y) + (z + K))) \
+    H(%zx64((x - L) + ((y + z) - K))) H(%zx64(((x + K) + L) + K)) \
+    H(%sx64((x + K) + L) + 1) H(((x + K) - y) == L) \
+    H(%zx64(x) != %zx64(K)) H(%zx64(x) < %zx64(K)) \
+    H(%lt(%zx64(x), %zx64(K))) H(%lt(%sx64(x), %sx64(K))) \
+    H(%lt(x & K, K ^ K)) H(%lt((x & K) & y, K ^ K)) \
+    CHAINS(*, K, L) CHAINS(&, K, L) CHAINS(|, K, L) CHAINS(^, K, L)
+
+// x + K is an address in the buffer, z + K a multiple of 8, y an index
+#define ADDRS(K, L) \
+    H(bits64[(x + (y << 3)) + K]) H(bits64[(x + K) + (y << 3)]) \
+    H(bits64[x + ((y << 3) + K)]) H(bits64[(y << 3) + (x + K)]) \
+    H(bits64[((x + L) + (y << 3)) + K]) H(bits64[(x + (y << 4)) + K]) \
+    H(bits64[(x - (y << 3)) + K]) H(bits64[(x + (y << 3)) + ((y << 3) + K)]) \
+    H(bits64[(x + y) + K]) H(bits64[(x + y) - (0 - K)]) \
+    H(bits64[(z + K) + nums]) H(bits64[(z + nums) + K]) \
+    H(bits64[nums + (z + K)]) H(bits64[(nums + L) + (z + K)]) \
+    H(bits64[(z + (nums + L)) + K]) H((z + nums) - nums) \
+    H((z + nums) - L) \
+    H((a + K) - nums)  // cmmSink inlines a into a register offset
+
+#define PROC(name, w, FORMULAS, i, j, K, L) \
+name (W_ xw, W_ yw, W_ zw) { \
+    bits64 h, a; bits##w x, y, z, k, l, b; \
+    x = %lobits##w(xw); y = %lobits##w(yw); z = %lobits##w(zw); \
+    k = %lobits##w(NUM(i)); l = %lobits##w(NUM(j)); h = 0; a = nums; \
+    FORMULAS(K, L) \
+    return (h); \
+}
+#define PAIR(name, w, FORMULAS, i, j, K, L) \
+PROC(name##_lit, w, FORMULAS, i, j, (K::bits##w), (L::bits##w)) \
+PROC(name##_var, w, FORMULAS, i, j, k, l)
+
+PAIR(s8, 8, SUMS, 4, 4, 255, 255)
+PAIR(s16, 16, SUMS, 6, 6, 30000, 30000)
+PAIR(s32, 32, SUMS, 5, 1, 0x7fffffff, 1)
+PAIR(s64, 64, SUMS, 7, 7, 0x7fffffffffffffff, 0x7fffffffffffffff)
+PAIR(t64, 64, SUMS, 8, 1, 0x8000000000000000, 1)
+PAIR(a16, 64, ADDRS, 10, 10, 16, 16)
+PAIR(a31, 64, ADDRS, 11, 10, 2147483640, 16)
+PAIR(a32, 64, ADDRS, 12, 10, 4294967296, 16)
+PAIR(b31, 64, ADDRS, 13, 10, 2147483648, 16)  // no displacement, but -2^31 is
+
+// of two locals with one name Cmm takes the first everywhere
+#define CHECK(name, x, y, z) \
+    (W_ name##_a) = call name##_lit(x, y, z); \
+    (W_ name##_b) = call name##_var(x, y, z); \
+    if (name##_a == name##_b) { n = n + 1; }
+#define CHECK_SUMS(name) CHECK(name, NUM(i % 10), NUM((i / 10) % 10), NUM(i / 100))
+#define CHECK_ADDRS(name, k) \
+    CHECK(name, buffer + 128 - NUM(k), i & 7, ((i & 7) << 3) - NUM(k))
+
+test (bits64 buffer) {
+    W_ i, n;
+    i = 0; n = 0;
+  loop:
+    if (i == 1000) { return (n); }
+    CHECK_SUMS(s8) CHECK_SUMS(s16) CHECK_SUMS(s32) CHECK_SUMS(s64) CHECK_SUMS(t64)
+    CHECK_ADDRS(a16, 10) CHECK_ADDRS(a31, 11) CHECK_ADDRS(a32, 12)
+    CHECK_ADDRS(b31, 13)
+    i = i + 1;
+    goto loop;
+}

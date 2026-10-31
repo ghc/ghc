@@ -21,3 +21,11 @@ test('T24474-cmm-opt-order', cmm_src, compile, ['-optc-DFOO '
                                                 '-optCmmP-UFOO '
                                                 '-optCmmP-UBAR '
                                                 '-optc-DBAR'])
+test('cmm_div_load', [cmm_src, unless(arch('i386'), skip)], compile,
+     ['-no-hs-main -O'])
+# On riscv64 and loongarch64 no comparison is narrowed, see cmmMachOpFoldM in
+# GHC.Cmm.Opt
+test('cmm_fold_lit', [cmm_src, only_ways(['optasm']), when(wordsize(32), skip),
+                      when(arch('riscv64') or arch('loongarch64'), skip),
+                      grep_errmsg(r'(\(1 - |\(-1\) - |\+ [01];|MO_[US][US]_Conv_W8_W64|shortened)', [1])],
+     compile, ['-no-hs-main -ddump-cmm -dsuppress-all'])

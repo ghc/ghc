@@ -1,0 +1,32 @@
+#include "Cmm.h"
+
+// Each procedure's comment says what would show in its Cmm or, for the last,
+// in the assembler's output if constant folding or x86's code generator were
+// at fault; the test greps for it.
+
+// a literal on the left of a subtraction, x * y + (1 - w) or x + ((-1) - w),
+// which costs x86 one instruction more
+sub1 (W_ x, W_ y, W_ w) { return ((x * y + 1) - w); }
+sub2 (W_ x, W_ w) { return ((x - w) + (-1)); }
+
+// the 0 of ((x ^ y) - 1) + 1, a being inlined into a + 1
+sunk (W_ x, W_ y) { W_ a; a = (x ^ y) - 1; return (a + 1); }
+
+// a byte widened to be compared with a literal or with a byte widened alike
+compares (W_ p, W_ q)
+{
+    if (%zx64(bits8[p]) != 10) { return (1); }
+    if (%zx64(bits8[p]) == %zx64(bits8[q])) { return (2); }
+    if (%lt(%zx64(bits8[p]), %zx64(bits8[q]))) { return (3); }
+    if (%lt(%sx64(bits8[p]), %sx64(bits8[q]))) { return (4); }
+    return (0);
+}
+
+// the warning that the immediate 90000 of an addw is shortened
+wide16 (W_ p)
+{
+    bits16 x;
+    x = bits16[p];
+    bits16[p + 2] = x;
+    return (%zx64(x + (30000::bits16) + (30000::bits16) + (30000::bits16)));
+}

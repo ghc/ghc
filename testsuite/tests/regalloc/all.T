@@ -6,3 +6,4 @@ test('regalloc_unit_tests',
        [ignore_stderr, only_ways(['normal'])], extra_run_opts('"' + config.libdir + '"') ],
      compile_and_run,
      ['-package ghc'])
+x86_64_grep('cmm_chains', r'(\(%rsp\))', '-ddump-asm', cmm_src)

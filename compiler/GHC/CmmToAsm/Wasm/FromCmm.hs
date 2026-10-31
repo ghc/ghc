@@ -971,16 +971,10 @@ lower_CmmReg lbl (CmmGlobal (GlobalRegUse greg reg_use_ty)) = do
 -- | Lower a 'CmmRegOff'.
 lower_CmmRegOff :: CLabel -> CmmReg -> Int -> WasmCodeGenM w (SomeWasmExpr w)
 lower_CmmRegOff lbl reg 0 = lower_CmmReg lbl reg
-lower_CmmRegOff lbl reg o = do
-  SomeWasmExpr ty (WasmExpr reg_instr) <- lower_CmmReg lbl reg
-  pure $
-    SomeWasmExpr ty $
-      WasmExpr $
-        reg_instr
-          `WasmConcat` WasmConst
-            ty
-            (toInteger o)
-          `WasmConcat` WasmAdd ty
+lower_CmmRegOff lbl reg o =
+  lower_CmmMachOp lbl (MO_Add w) [CmmReg reg, CmmLit (CmmInt (toInteger o) w)]
+  where
+    w = cmmRegWidth reg
 
 -- | Lower a 'CmmLoad', passing in the expected wasm representation
 -- type, and also the Cmm type (which contains width info needed for
@@ -1055,10 +1049,14 @@ lower_CmmExpr_Ptr lbl ptr = do
   let (ptr', o) = case ptr of
         CmmLit (CmmLabelOff lbl o)
           | o >= 0 -> (CmmLit $ CmmLabel lbl, o)
+        -- The machine adds o without wrapping, so the base must not be below
+        -- zero, as it can be where a byte is read at index i + 1000000 for
+        -- a negative i (Note [Literals last] in GHC.Cmm.Opt). With o below 1024
+        -- it is not: wasm-ld puts no data below that address.
         CmmRegOff reg o
-          | o >= 0 -> (CmmReg reg, o)
+          | o >= 0, o < 1024 -> (CmmReg reg, o)
         CmmMachOp (MO_Add _) [base, CmmLit (CmmInt o _)]
-          | o >= 0 -> (base, fromInteger o)
+          | o >= 0, o < 1024 -> (base, fromInteger o)
         _ -> (ptr, 0)
   instrs <- lower_CmmExpr_Typed lbl ty_word ptr'
   pure (instrs, o)

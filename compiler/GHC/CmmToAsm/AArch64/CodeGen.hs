@@ -235,10 +235,11 @@ genSwitch config expr targets = do
           `appOL` t_code
           `appOL` toOL
             [ COMMENT (ftext "Jump table for switch"),
-              -- index to offset into the table (relative to tableReg)
-              annExpr expr (LSL (OpReg (formatToWidth fmt1) reg) (OpReg (formatToWidth fmt1) reg) (OpImm (ImmInt 3))),
+              -- index to offset into the table (relative to tableReg), not in
+              -- reg: that can be the register of a local, which is read later
+              annExpr expr (LSL (OpReg W64 targetReg) (OpReg (formatToWidth fmt1) reg) (OpImm (ImmInt 3))),
               -- calculate table entry address
-              ADD II64 (OpReg W64 targetReg) (OpReg (formatToWidth fmt1) reg) (OpReg (formatToWidth fmt2) tableReg),
+              ADD II64 (OpReg W64 targetReg) (OpReg W64 targetReg) (OpReg (formatToWidth fmt2) tableReg),
               -- load table entry (relative offset from tableReg (first entry) to target label)
               LDR II64 (OpReg W64 targetReg) (OpAddr (AddrRegImm targetReg (ImmInt 0))),
               -- calculate absolute address of the target label
@@ -740,14 +741,9 @@ opRegWidth w   = pprPanic "opRegWidth" (text "Unsupported width" <+> ppr w)
 
 getRegister' :: NCGConfig -> Platform -> CmmExpr -> NatM Register
 -- OPTIMIZATION WARNING: CmmExpr rewrites
--- 1. Rewrite: Reg + (-n) => Reg - n
---    TODO: this expression shouldn't even be generated to begin with.
+-- 1. Rewrite: x + (-n) => x - n
 getRegister' config plat (CmmMachOp (MO_Add w0) [x, CmmLit (CmmInt i w1)]) | i < 0
   = getRegister' config plat (CmmMachOp (MO_Sub w0) [x, CmmLit (CmmInt (-i) w1)])
-
-getRegister' config plat (CmmMachOp (MO_Sub w0) [x, CmmLit (CmmInt i w1)]) | i < 0
-  = getRegister' config plat (CmmMachOp (MO_Add w0) [x, CmmLit (CmmInt (-i) w1)])
-
 
 -- Generic case.
 getRegister' config plat expr
@@ -904,7 +900,7 @@ getRegister' config plat expr
               format = cmmTypeFormat rep
           return (Any format (\dst -> imm_code `snocOL` (annExpr expr $ LDR format (OpReg (formatToWidth format) dst) op)))
 
-        CmmLabelOff _lbl off | isNbitEncodeable 12 (fromIntegral off) -> do
+        CmmLabelOff _lbl off | off >= 0, off < 4096 -> do
           (op, imm_code) <- litToImm' lit
           let rep = cmmLitType plat lit
               format = cmmTypeFormat rep
@@ -980,6 +976,9 @@ getRegister' config plat expr
         -- TODO this is very hacky
         -- Note, UBFM and SBFM expect source and target register to be of the same size, so we'll use @max from to@
         -- UBFM will set the high bits to 0. SBFM will copy the sign (sign extend).
+        -- Zero-extended already: see Note [Subword operations on AArch64]
+        MO_UU_Conv from to | from < W32, to > from
+          -> pure $ swizzleRegisterRep register (intFormat to)
         MO_UU_Conv from to -> return $ Any (intFormat to) (\dst -> code `snocOL` UBFM (OpReg (max from to) dst) (OpReg (max from to) reg) (OpImm (ImmInt 0)) (toImm (min from to)))
         MO_SS_Conv from to -> ss_conv from to reg code
         MO_FF_Conv from to -> return $ Any (floatFormat to) (\dst -> code `snocOL` FCVT (OpReg to dst) (OpReg from reg))
@@ -1106,9 +1105,6 @@ getRegister' config plat expr
     -- TODO: for now we'll only implement the 64bit versions. And rely on the
     --      fallthrough to alert us if things go wrong!
     -- OPTIMIZATION WARNING: Dyadic CmmMachOp destructuring
-    -- 0. TODO This should not exist! Rewrite: Reg +- 0 -> Reg
-    CmmMachOp (MO_Add _) [expr'@(CmmReg (CmmGlobal _r)), CmmLit (CmmInt 0 _)] -> getRegister' config plat expr'
-    CmmMachOp (MO_Sub _) [expr'@(CmmReg (CmmGlobal _r)), CmmLit (CmmInt 0 _)] -> getRegister' config plat expr'
     -- Immediates are handled via `getArithImm` in the generic code path.
 
     CmmMachOp (MO_U_Quot w) [x, y] | w == W8 || w == W16-> do
@@ -1994,11 +1990,6 @@ getAmode _platform w (CmmMachOp (MO_Add _w) [expr, CmmLit (CmmInt off _w')])
   = do (reg, _format, code) <- getSomeReg expr
        return $ Amode (AddrRegImm reg (ImmInteger off)) code
 
-getAmode _platform w (CmmMachOp (MO_Sub _w) [expr, CmmLit (CmmInt off _w')])
-  | isOffsetImm (fromIntegral $ -off) w
-  = do (reg, _format, code) <- getSomeReg expr
-       return $ Amode (AddrRegImm reg (ImmInteger $ -off)) code
-
 -- Generic case
 getAmode _platform _ expr
   = do (reg, _format, code) <- getSomeReg expr
@@ -2122,8 +2113,8 @@ genCondJump bid expr = do
           MO_F_Lt w -> fbcond w OLT
           MO_F_Le w -> fbcond w OLE
 
-          MO_Eq w   -> sbcond w EQ
-          MO_Ne w   -> sbcond w NE
+          MO_Eq w   -> ubcond w EQ
+          MO_Ne w   -> ubcond w NE
 
           MO_S_Gt w -> sbcond w SGT
           MO_S_Ge w -> sbcond w SGE

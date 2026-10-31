@@ -2137,6 +2137,16 @@ async def compile_grep_core(name: TestName,
     # no problems found, this test passed
     return passed()
 
+def x86_64_grep(name, pattern, flags='-ddump-asm', *setups, way='optasm', group=1):
+    """
+    Test the x86-64 assembly, or what the flags dump: the pattern's group
+    in each line that the pattern matches.
+    """
+    test(name,
+         [only_ways([way]), unless(arch('x86_64') and have_ncg(), skip), *setups,
+          grep_errmsg(pattern, [group])],
+         compile, [flags])
+
 # -----------------------------------------------------------------------------
 # Compile-and-run tests
 

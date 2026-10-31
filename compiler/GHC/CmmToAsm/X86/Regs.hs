@@ -20,7 +20,6 @@ module GHC.CmmToAsm.X86.Regs (
         allArgRegs,
         allIntArgRegs,
         callClobberedRegs,
-        instrClobberedRegs,
         allMachRegNos,
         classOfRealReg,
 
@@ -386,15 +385,6 @@ allFPArgRegs platform
  | platformOS platform == OSMinGW32
     = panic "X86.Regs.allFPArgRegs: not defined for this platform"
  | otherwise = map regSingle [firstxmm .. firstxmm + 7 ]
-
-
--- Machine registers which might be clobbered by instructions that
--- generate results into fixed registers, or need arguments in a fixed
--- register.
-instrClobberedRegs :: Platform -> [Reg]
-instrClobberedRegs platform
- | target32Bit platform = [ eax, ecx, edx ]
- | otherwise            = [ rax, rcx, rdx ]
 
 --
 

@@ -1,8 +1,8 @@
 setTestOpts(extra_files(['TestMachOp.hs']))
 
-def cmm_test(name, ws):
+def cmm_test(name, ws, *setups):
     test(name,
-         [unless(wordsize(ws), skip), req_cmm],
+         [unless(wordsize(ws), skip), req_cmm, *setups],
          multi_compile_and_run,
          ['TestMachOp', [(name+'.cmm', '')], ''])
 
@@ -10,3 +10,9 @@ cmm_test('T20626a', ws=64)
 cmm_test('T20626b', ws=64)
 cmm_test('T20638',  ws=64)
 cmm_test('T20634',  ws=64)
+cmm_test('cmm_regoff', 64, extra_ways(['optasm']))
+cmm_test('cmm_addnf', 64, extra_ways(['optasm']),
+         # where a 16-bit sum of two registers stops the compiler (!15949)
+         when(arch('loongarch64'), skip))
+cmm_test('QuotientIndex', 64, extra_ways(['optasm']),
+         unless(arch('x86_64'), skip))  # which writes %rax and %rdx

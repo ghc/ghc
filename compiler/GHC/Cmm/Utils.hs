@@ -231,19 +231,28 @@ cmmOffsetExpr platform e (CmmLit (CmmInt n _)) = cmmOffset platform e (fromInteg
 cmmOffsetExpr platform e byte_off = CmmMachOp (MO_Add (cmmExprWidth platform e)) [e, byte_off]
 
 cmmOffset :: Platform -> CmmExpr -> Int -> CmmExpr
+{-# INLINE cmmOffset #-}  -- or T3294 at -O0 costs 0.09% more allocation
 cmmOffset _platform e 0        = e
 cmmOffset platform  e byte_off = case e of
    CmmReg reg            -> cmmRegOff reg byte_off
    CmmRegOff reg m       -> cmmRegOff reg (m+byte_off)
-   CmmLit lit            -> CmmLit (cmmOffsetLit lit byte_off)
+   CmmLit lit | lit' <- cmmOffsetLit lit byte_off, relocatable lit' -> CmmLit lit'
    CmmStackSlot area off -> CmmStackSlot area (off - byte_off)
   -- note stack area offsets increase towards lower addresses
-   CmmMachOp (MO_Add rep) [expr, CmmLit (CmmInt byte_off1 _rep)]
-      -> let !lit_off = (byte_off1 + toInteger byte_off)
-         in CmmMachOp (MO_Add rep) [expr, CmmLit (CmmInt lit_off rep)]
-   _ -> let !width = cmmExprWidth platform e
+   CmmMachOp (MO_Add rep) [expr, CmmLit lit]
+      | CmmInt 0 _ <- lit' -> expr  -- a derived succ's (tag - 1) + 1
+      | relocatable lit' -> CmmMachOp (MO_Add rep) [expr, CmmLit lit']
+      where lit' = cmmOffsetLit lit byte_off
+   _ -> let !width = case e of
+              CmmMachOp (MO_Add rep) _ -> rep  -- not by a walk down the sum
+              _                        -> cmmExprWidth platform e
         in
         CmmMachOp (MO_Add width) [e, CmmLit (CmmInt (toInteger byte_off) width)]
+  where
+    -- On x86-64 a label with its offset becomes a 32-bit relocation, which the
+    -- linker rejects where they do not fit in it together.
+    relocatable (CmmLabelOff _ off) = off < bit 30 && off > negate (bit 30)
+    relocatable _ = True
 
 -- Smart constructor for CmmRegOff.  Same caveats as cmmOffset above.
 cmmRegOff :: CmmReg -> Int -> CmmExpr

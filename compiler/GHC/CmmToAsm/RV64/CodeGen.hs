@@ -554,14 +554,10 @@ opRegWidth w = pprPanic "opRegWidth" (text "Unsupported width" <+> ppr w)
 
 getRegister' :: NCGConfig -> Platform -> CmmExpr -> NatM Register
 -- OPTIMIZATION WARNING: CmmExpr rewrites
--- 1. Rewrite: Reg + (-n) => Reg - n
---    TODO: this expression shouldn't even be generated to begin with.
+-- 1. Rewrite: x + (-n) => x - n
 getRegister' config plat (CmmMachOp (MO_Add w0) [x, CmmLit (CmmInt i w1)])
   | i < 0 =
       getRegister' config plat (CmmMachOp (MO_Sub w0) [x, CmmLit (CmmInt (-i) w1)])
-getRegister' config plat (CmmMachOp (MO_Sub w0) [x, CmmLit (CmmInt i w1)])
-  | i < 0 =
-      getRegister' config plat (CmmMachOp (MO_Add w0) [x, CmmLit (CmmInt (-i) w1)])
 -- Generic case.
 getRegister' config plat expr =
   case expr of
@@ -687,6 +683,10 @@ getRegister' config plat expr =
     -- non-trivial addressing modes to be used.
     CmmMachOp (MO_RelaxedRead w) [e] ->
       getRegister (CmmLoad e (cmmBits w) NaturallyAligned)
+    -- a load clears the bits above its width
+    CmmMachOp (MO_UU_Conv from to) [e@CmmLoad {}]
+      | from <= to ->
+          swizzleRegisterRep (intFormat to) <$> getRegister e
     -- for MachOps, see GHC.Cmm.MachOp
     -- For CmmMachOp, see GHC.Cmm.Expr
     CmmMachOp op [e] -> do
@@ -750,15 +750,6 @@ getRegister' config plat expr =
                     `snocOL` annExpr expr (FCVT FloatToInt (OpReg to dst) (OpReg from reg) Rtz)
                     `appOL` truncateReg from to dst -- (float convert (-> zero) signed)
               )
-        MO_UU_Conv from to
-          | from <= to ->
-              pure
-                $ Any
-                  (intFormat to)
-                  ( \dst ->
-                      code
-                        `snocOL` annExpr e (MOV (OpReg to dst) (OpReg from reg))
-                  )
         MO_UU_Conv from to ->
           pure
             $ Any
@@ -766,7 +757,9 @@ getRegister' config plat expr =
               ( \dst ->
                   code
                     `snocOL` annExpr e (MOV (OpReg from dst) (OpReg from reg))
-                    `appOL` truncateReg from to dst
+                    -- when widening, too: a sum of a register and a literal
+                    -- leaves the bits above its width (#28133)
+                    `appOL` truncateReg from (min from to) dst
               )
         MO_SS_Conv from to -> ss_conv from to reg code
         MO_FF_Conv from to -> return $ Any (floatFormat to) (\dst -> code `snocOL` annExpr e (FCVT FloatToFloat (OpReg to dst) (OpReg from reg) Rne))
@@ -845,9 +838,6 @@ getRegister' config plat expr =
     -- TODO: for now we'll only implement the 64bit versions. And rely on the
     --      fallthrough to alert us if things go wrong!
     -- OPTIMIZATION WARNING: Dyadic CmmMachOp destructuring
-    -- 0. TODO This should not exist! Rewrite: Reg +- 0 -> Reg
-    CmmMachOp (MO_Add _) [expr'@(CmmReg (CmmGlobal _r)), CmmLit (CmmInt 0 _)] -> getRegister' config plat expr'
-    CmmMachOp (MO_Sub _) [expr'@(CmmReg (CmmGlobal _r)), CmmLit (CmmInt 0 _)] -> getRegister' config plat expr'
     -- 1. Compute Reg +/- n directly.
     --    For Add/Sub we can directly encode 12bits, or 12bits lsl #12.
     CmmMachOp (MO_Add w) [CmmReg reg, CmmLit (CmmInt n _)]
@@ -1326,11 +1316,6 @@ getAmode _platform _ (CmmMachOp (MO_Add _w) [expr, CmmLit (CmmInt off _w')])
       do
         (reg, _format, code) <- getSomeReg expr
         return $ Amode (AddrRegImm reg (ImmInteger off)) code
-getAmode _platform _ (CmmMachOp (MO_Sub _w) [expr, CmmLit (CmmInt off _w')])
-  | fitsIn12bitImm (-off) =
-      do
-        (reg, _format, code) <- getSomeReg expr
-        return $ Amode (AddrRegImm reg (ImmInteger (-off))) code
 
 -- Generic case
 getAmode _platform _ expr =

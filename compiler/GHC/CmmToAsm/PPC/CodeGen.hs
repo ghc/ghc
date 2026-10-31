@@ -61,6 +61,7 @@ import GHC.Utils.Outputable
 import GHC.Utils.Panic
 
 import Control.Monad    ( mapAndUnzipM, when )
+import Data.Bifunctor (first)
 import Data.Word
 
 import GHC.Types.Basic
@@ -245,8 +246,6 @@ jumpTableEntry :: NCGConfig -> Maybe BlockId -> CmmStatic
 jumpTableEntry config Nothing   = CmmStaticLit (CmmInt 0 (ncgWordWidth config))
 jumpTableEntry _ (Just blockid) = CmmStaticLit (CmmLabel blockLabel)
     where blockLabel = blockLbl blockid
-
-
 
 -- -----------------------------------------------------------------------------
 -- General things for putting together code sequences
@@ -590,15 +589,12 @@ getRegister' _ platform (CmmMachOp mop [x, y]) -- dyadic PrimOps
 
       MO_Add rep -> trivialCode rep True ADD x y
       MO_Sub rep ->
-        case y of
-          CmmLit (CmmInt imm immrep) | Just _ <- makeImmediate rep True (-imm)
-            -> trivialCode rep True ADD x (CmmLit $ CmmInt (-imm) immrep)
-          _ -> case x of
-                 CmmLit (CmmInt imm _)
-                   | Just _ <- makeImmediate rep True imm
-                   -- subfi ('subtract from' with immediate) doesn't exist
-                   -> trivialCode rep True SUBFC y x
-                 _ -> trivialCodeNoImm' (intFormat rep) SUBF y x
+        case x of
+          CmmLit (CmmInt imm _)
+            | Just _ <- makeImmediate rep True imm
+            -- subfi ('subtract from' with immediate) doesn't exist
+            -> trivialCode rep True SUBFC y x
+          _ -> trivialCodeNoImm' (intFormat rep) SUBF y x
 
       MO_Mul rep -> shiftMulCode rep True MULL x y
       MO_S_MulMayOflo rep -> do
@@ -816,44 +812,17 @@ getAmode :: InstrForm -> CmmExpr -> NatM Amode
 getAmode inf tree@(CmmRegOff _ _)
   = getAmode inf (mangleIndexTree tree)
 
-getAmode _ (CmmMachOp (MO_Sub W32) [x, CmmLit (CmmInt i _)])
-  | Just off <- makeImmediate W32 True (-i)
-  = do
-        (reg, code) <- getSomeReg x
-        return (Amode (AddrRegImm reg off) code)
-
-
 getAmode _ (CmmMachOp (MO_Add W32) [x, CmmLit (CmmInt i _)])
   | Just off <- makeImmediate W32 True i
   = do
         (reg, code) <- getSomeReg x
         return (Amode (AddrRegImm reg off) code)
 
-getAmode D (CmmMachOp (MO_Sub W64) [x, CmmLit (CmmInt i _)])
-  | Just off <- makeImmediate W64 True (-i)
-  = do
-        (reg, code) <- getSomeReg x
-        return (Amode (AddrRegImm reg off) code)
-
-
 getAmode D (CmmMachOp (MO_Add W64) [x, CmmLit (CmmInt i _)])
   | Just off <- makeImmediate W64 True i
   = do
         (reg, code) <- getSomeReg x
         return (Amode (AddrRegImm reg off) code)
-
-getAmode DS (CmmMachOp (MO_Sub W64) [x, CmmLit (CmmInt i _)])
-  | Just off <- makeImmediate W64 True (-i)
-  = do
-        (reg, code) <- getSomeReg x
-        (reg', off', code')  <-
-                     if i `mod` 4 == 0
-                      then return (reg, off, code)
-                      else do
-                           tmp <- getNewRegNat II64
-                           return (tmp, ImmInt 0,
-                                  code `snocOL` ADD tmp reg (RIImm off))
-        return (Amode (AddrRegImm reg' off') code')
 
 getAmode DS (CmmMachOp (MO_Add W64) [x, CmmLit (CmmInt i _)])
   | Just off <- makeImmediate W64 True i
@@ -1024,38 +993,30 @@ condIntCode' True cond W64 x y
       return (CondCode False cond code)
 
 -- optimize pointer tag checks. Operation andi. sets condition register
--- so cmpi ..., 0 is redundant.
+-- so cmpi ..., 0 is redundant. It compares the whole register, in which
+-- a negative byte or halfword is a positive number.
 condIntCode' _ cond _ (CmmMachOp (MO_And _) [x, CmmLit (CmmInt imm rep)])
                  (CmmLit (CmmInt 0 _))
-  | not $ condUnsigned cond,
+  | cond `elem` [EQQ, NE] || rep >= W32 && not (condUnsigned cond),
     Just src2 <- makeImmediate rep False imm
   = do
       (src1, code) <- getSomeReg x
       let code' = code `snocOL` AND r0 src1 (RIImm src2)
       return (CondCode False cond code')
 
-condIntCode' _ cond width x (CmmLit (CmmInt y rep))
-  | Just src2 <- makeImmediate rep (not $ condUnsigned cond) y
-  = do
-      let op_len = max W32 width
-      let extend = if condUnsigned cond then extendUExpr width op_len
-                   else extendSExpr width op_len
-      (src1, code) <- getSomeReg (extend x)
-      let format = intFormat op_len
-          code' = code `snocOL`
-            (if condUnsigned cond then CMPL else CMP) format src1 (RIImm src2)
-      return (CondCode False cond code')
-
 condIntCode' _ cond width x y = do
   let op_len = max W32 width
-  let extend = if condUnsigned cond then extendUExpr width op_len
-               else extendSExpr width op_len
+      -- also for the equality of bytes or halfwords, which a load zero-extends
+      unsigned = condUnsigned cond || width < W32 && cond `elem` [EQQ, NE]
+      (extend, cmp) | unsigned  = (extendUExpr width op_len, CMPL)
+                    | otherwise = (extendSExpr width op_len, CMP)
   (src1, code1) <- getSomeReg (extend x)
-  (src2, code2) <- getSomeReg (extend y)
-  let format = intFormat op_len
-      code' = code1 `appOL` code2 `snocOL`
-        (if condUnsigned cond then CMPL else CMP) format src1 (RIReg src2)
-  return (CondCode False cond code')
+  (src2, code2) <- case y of
+    CmmLit (CmmInt i rep) | Just imm <- makeImmediate rep (not unsigned) i
+      -> return (RIImm imm, nilOL)
+    _ -> first RIReg <$> getSomeReg (extend y)
+  let code = code1 `appOL` code2 `snocOL` cmp (intFormat op_len) src1 src2
+  return (CondCode False cond code)
 
 condFltCode :: Cond -> CmmExpr -> CmmExpr -> NatM CondCode
 condFltCode cond x y = do
