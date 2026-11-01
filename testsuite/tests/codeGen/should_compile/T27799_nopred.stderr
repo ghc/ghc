@@ -1,0 +1,9 @@
+.LcYh:
+	movsd (%rax,%rdi,8),%xmm0
+	movsd %xmm0,(%r8,%rsi,8)
+	addq %rcx,%rdi
+	incq %rsi
+.LcXz:
+	cmpq %rdx,%rsi
+	jl .LcYh
+	jmp .LtVi

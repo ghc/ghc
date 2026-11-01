@@ -1,7 +1,7 @@
 module GHC.Cmm.MachOp
     ( MachOp(..)
     , pprMachOp, isCommutableMachOp, isAssociativeMachOp
-    , isComparisonMachOp, maybeIntComparison, machOpResultType
+    , isComparisonMachOp, machOpResultType
     , machOpArgReps, maybeInvertComparison, isFloatComparison
 
     -- MachOp builders
@@ -389,25 +389,6 @@ isComparisonMachOp mop =
     MO_F_Gt {} -> True
     MO_F_Lt {} -> True
     _other     -> False
-
-{- |
-Returns @Just w@ if the operation is an integer comparison with width
-@w@, or @Nothing@ otherwise.
--}
-maybeIntComparison :: MachOp -> Maybe Width
-maybeIntComparison mop =
-  case mop of
-    MO_Eq   w  -> Just w
-    MO_Ne   w  -> Just w
-    MO_S_Ge w  -> Just w
-    MO_S_Le w  -> Just w
-    MO_S_Gt w  -> Just w
-    MO_S_Lt w  -> Just w
-    MO_U_Ge w  -> Just w
-    MO_U_Le w  -> Just w
-    MO_U_Gt w  -> Just w
-    MO_U_Lt w  -> Just w
-    _ -> Nothing
 
 isFloatComparison :: MachOp -> Bool
 isFloatComparison mop =

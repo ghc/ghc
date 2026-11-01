@@ -35,7 +35,6 @@ ncgPPC config = NcgImpl
    , ncgAllocMoreStack         = PPC.allocMoreStack platform
    , ncgMakeFarBranches        = PPC.makeFarBranches
    , extractUnwindPoints       = const []
-   , invertCondBranches        = \_ _ -> id
    }
     where
       platform = ncgPlatform config

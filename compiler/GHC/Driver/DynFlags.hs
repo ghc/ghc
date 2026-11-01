@@ -90,7 +90,6 @@ import GHC.Platform.CpuFeatures
 import GHC.Platform.Ways
 import GHC.Platform.Profile
 
-import GHC.CmmToAsm.CFG.Weight
 import GHC.Core.Unfold
 import GHC.Data.Bool
 import GHC.Data.EnumSet (EnumSet)
@@ -474,9 +473,6 @@ data DynFlags = DynFlags {
   uniqueIncrement       :: Int,
     -- 'Int' because it can be used to test uniques in decreasing order.
 
-  -- | Temporary: CFG Edge weights for fast iterations
-  cfgWeights            :: Weights,
-
   -- | Configuration specifying which constructor names we should create
   -- distinct info tables for
   distinctConstructorTables :: StgDebugDctConfig
@@ -740,7 +736,6 @@ defaultDynFlags mySettings =
 
         reverseErrors = False,
         maxErrors     = Nothing,
-        cfgWeights    = defaultWeights,
 
         distinctConstructorTables = None
       }

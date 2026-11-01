@@ -12,10 +12,9 @@
 -- appended in linear time.
 module GHC.Data.OrdList (
         OrdList, pattern NilOL, pattern ConsOL, pattern SnocOL,
-        nilOL, isNilOL, unitOL, appOL, consOL, snocOL, concatOL, lastOL,
-        headOL,
+        nilOL, isNilOL, unitOL, appOL, consOL, snocOL, concatOL,
         mapOL, mapOL', fromOL, toOL, foldrOL, foldlOL,
-        partitionOL, reverseOL, fromOLReverse, strictlyEqOL, strictlyOrdOL
+        partitionOL, reverseOL, strictlyEqOL, strictlyOrdOL
 ) where
 
 import GHC.Prelude
@@ -23,7 +22,6 @@ import Data.Foldable
 
 import GHC.Utils.Misc (strictMap)
 import GHC.Utils.Outputable
-import GHC.Utils.Panic
 
 import Data.List.NonEmpty (NonEmpty(..))
 import qualified Data.List.NonEmpty as NE
@@ -71,8 +69,6 @@ snocOL   :: OrdList a   -> a         -> OrdList a
 consOL   :: a           -> OrdList a -> OrdList a
 appOL    :: OrdList a   -> OrdList a -> OrdList a
 concatOL :: [OrdList a] -> OrdList a
-headOL   :: OrdList a   -> a
-lastOL   :: OrdList a   -> a
 lengthOL :: OrdList a   -> Int
 
 nilOL        = None
@@ -131,20 +127,6 @@ viewSnoc (Two as1 as2) = case viewSnoc as2 of
   VJust as2' a' -> VJust (Two as1 as2') a'
   VNothing      -> viewSnoc as1
 
-headOL None        = panic "headOL"
-headOL (One a)     = a
-headOL (Many as)   = NE.head as
-headOL (Cons a _)  = a
-headOL (Snoc as _) = headOL as
-headOL (Two as _)  = headOL as
-
-lastOL None        = panic "lastOL"
-lastOL (One a)     = a
-lastOL (Many as)   = NE.last as
-lastOL (Cons _ as) = lastOL as
-lastOL (Snoc _ a)  = a
-lastOL (Two _ as)  = lastOL as
-
 lengthOL None        = 0
 lengthOL (One _)     = 1
 lengthOL (Many as)   = length as
@@ -169,17 +151,6 @@ fromOL a = go a []
         go (Snoc a b) acc = go a (b:acc)
         go (Two a b)  acc = go a (go b acc)
         go (Many xs)  acc = NE.toList xs ++ acc
-
-fromOLReverse :: OrdList a -> [a]
-fromOLReverse a = go a []
-        -- acc is already in reverse order
-  where go :: OrdList a -> [a] -> [a]
-        go None       acc = acc
-        go (One a)    acc = a : acc
-        go (Cons a b) acc = go b (a : acc)
-        go (Snoc a b) acc = b : go a acc
-        go (Two a b)  acc = go b (go a acc)
-        go (Many xs)  acc = reverse (NE.toList xs) ++ acc
 
 mapOL :: (a -> b) -> OrdList a -> OrdList b
 mapOL = fmap

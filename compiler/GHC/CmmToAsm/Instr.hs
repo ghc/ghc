@@ -151,6 +151,14 @@ class Instruction instr where
 
 
 
+        -- | The instructions of a block that ends in @jcc t1; jmp t2@, with
+        --      @jncc t2; jmp t1@ in their place, and t1 and t2. Nothing where
+        --      the block ends otherwise or the backend cannot tell.
+        swapJumps
+                :: [instr]
+                -> Maybe (BlockId, BlockId, [instr])
+        swapJumps _ = Nothing
+
         -- | Copy the value in a register to another one.
         --      Must work for all register classes.
         mkRegRegMoveInstr

@@ -111,7 +111,6 @@ import GHC.Utils.BufHandle
 import GHC.Utils.Outputable as Outputable
 import GHC.Utils.Panic
 import GHC.Utils.Error
-import GHC.Utils.Constants (debugIsOn)
 
 import GHC.Data.FastString
 import GHC.Types.Unique.Set
@@ -345,7 +344,7 @@ cmmNativeGens logger config ncgImpl h dbgMap = go
 
     go (cmm : cmms) !ngs count us = do
         let fileIds = ngs_dwarfFiles ngs
-        (us', fileIds', native, colorStats, linearStats, unwinds, mcfg)
+        (us', fileIds', native, colorStats, linearStats, unwinds)
           <- {-# SCC "cmmNativeGen" #-}
              cmmNativeGen logger ncgImpl us fileIds dbgMap
                           cmm count
@@ -378,13 +377,8 @@ cmmNativeGens logger config ncgImpl h dbgMap = go
            map (pprNatCmmDeclS ncgImpl) native)
 
         let !labels' = if ncgDwarfEnabled config
-                       then cmmDebugLabels is_valid_label isMetaInstr native else []
-            is_valid_label
-              -- filter dead labels: asm-shortcutting may remove some blocks
-              -- (#22792)
-              | Just cfg <- mcfg = hasNode cfg
-              | otherwise        = const True
-
+                       then cmmDebugLabels (const True) isMetaInstr native
+                       else []
             ngs' = ngsStats
                       { ngs_imports     = foldl' (flip (:)) (ngs_imports ngs)
                                             (concatMap symbolPtrsOf native)
@@ -424,14 +418,12 @@ cmmNativeGen
                 , [Color.RegAllocStats statics instr]       -- stats for the coloring register allocator
                 , [Linear.RegAllocStats]                    -- stats for the linear register allocators
                 , LabelMap [UnwindPoint]                    -- unwinding information for blocks
-                , Maybe CFG                                 -- final CFG
                 )
 
 cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
  = do
         let config   = ncgConfig ncgImpl
         let platform = ncgPlatform config
-        let weights  = ncgCfgWeights config
 
         let proc_name = case cmm of
                 (CmmProc _ entry_label _ _) -> pprAsmLabel platform entry_label
@@ -451,28 +443,35 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                 Opt_D_dump_opt_cmm "Optimised Cmm" FormatCMM
                 (pprCmmGroup platform [opt_cmm])
 
-        let cmmCfg = {-# SCC "getCFG" #-}
-                     getCfgProc platform weights opt_cmm
+        -- how often blocks and edges run, for layout, where static prediction is
+        -- on (-fcmm-static-pred, at -O and -O2)
+        let !estimate = case opt_cmm of
+              CmmProc _ _ _ graph | ncgCmmStaticPred config
+                -> Just (staticPredCfg graph)
+              _ -> Nothing
+
+        forM_ estimate $
+          putDumpFileMaybe logger
+                Opt_D_dump_cfg_weights "CFG Weights" FormatText
+                . (proc_name <> char ':' $$) . pprEdgeWeights
 
         -- generate native code from cmm
-        let ((native, fileIds', nativeCfgWeights), usGen) =
+        let ((native, fileIds'), usGen) =
                 {-# SCC "genMachCode" #-}
                 runUniqueDSM us $ genMachCode config
                                         (cmmTopCodeGen ncgImpl)
-                                        fileIds dbgMap opt_cmm cmmCfg
+                                        fileIds dbgMap opt_cmm
 
         putDumpFileMaybe logger
                 Opt_D_dump_asm_native "Native code" FormatASM
                 (vcat $ map (pprNatCmmDeclS ncgImpl) native)
 
-        maybeDumpCfg logger (Just nativeCfgWeights) "CFG Weights - Native" proc_name
+        let split = maybe [] (`splitBlocks` native) estimate
+            !nodes = mapFromList [ (piece, node) | (node, _, piece) <- split ]
+            nodeOf b = mapFindWithDefault b b nodes
+            weights = maybe (const (1, 1)) (`jumpWeights` split) estimate
 
         -- tag instructions with register liveness information
-        -- We don't keep the cfg in sync on
-        -- some backends, so don't use it there.
-        let livenessCfg = if ncgEnableDeadCodeElimination config
-                                then Just nativeCfgWeights
-                                else Nothing
         -- strictMap, not map: with map the compiler ran 0.022% more
         -- instructions and allocated 0.055% more compiling T9961 at -O0, on
         -- GHC 10.1.20261111
@@ -486,7 +485,7 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                 (vcat $ map (pprLiveCmmDecl platform) withLiveness)
 
         -- allocate registers
-        (alloced, usAlloc, colorStats, linearStats, stack_updt_blks) <-
+        (alloced, usAlloc, colorStats, linearStats) <-
          if ( ncgRegsGraph config || ncgRegsIterative config )
           then do
                 -- the regs usable for allocation
@@ -507,15 +506,11 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                                 (maxSpillSlots ncgImpl)
                                 withLiveness
 
-                let ((alloced', stack_updt_blks), usAlloc')
+                let (alloced', usAlloc')
                         = runUniqueDSM usAlloc $
                             case maybe_more_stack of
-                            Nothing     -> return (alloced, [])
-                            Just amount -> do
-                                (alloced',stack_updt_blks) <- unzip <$>
-                                            (mapM ((ncgAllocMoreStack ncgImpl) amount) alloced)
-                                return (alloced', concat stack_updt_blks )
-
+                            Nothing     -> return alloced
+                            Just amount -> mapM (fmap fst . ncgAllocMoreStack ncgImpl amount) alloced
 
                 -- dump out what happened during register allocation
                 putDumpFileMaybe logger
@@ -533,7 +528,7 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                                 $ zip [0..] regAllocStats)
 
                 return  ( alloced', usAlloc'
-                        , regAllocStats, [], stack_updt_blks )
+                        , regAllocStats, [] )
 
           else do
                 -- do linear register allocation
@@ -541,16 +536,15 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                        (alloced, maybe_more_stack, ra_stats) <-
                                Linear.regAlloc config proc
                        case maybe_more_stack of
-                         Nothing -> return ( alloced, ra_stats, [] )
+                         Nothing -> return ( alloced, ra_stats )
                          Just amount -> do
-                           (alloced',stack_updt_blks) <-
-                               ncgAllocMoreStack ncgImpl amount alloced
-                           return (alloced', ra_stats, stack_updt_blks )
+                           (alloced', _) <- ncgAllocMoreStack ncgImpl amount alloced
+                           return (alloced', ra_stats )
 
-                let ((alloced, regAllocStats, stack_updt_blks), usAlloc)
+                let ((alloced, regAllocStats), usAlloc)
                         = {-# SCC "RegAlloc-linear" #-}
                           runUniqueDSM usGen
-                          $ liftM unzip3
+                          $ liftM unzip
                           $ mapM reg_alloc withLiveness
 
                 putDumpFileMaybe logger
@@ -559,121 +553,61 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                         (vcat $ map (pprNatCmmDeclS ncgImpl) alloced)
 
                 return  ( alloced, usAlloc
-                        , [], catMaybes regAllocStats, concat stack_updt_blks )
+                        , [], catMaybes regAllocStats )
 
-        -- Fixupblocks the register allocator inserted (from, regMoves, to)
-        let cfgRegAllocUpdates :: [(BlockId,BlockId,BlockId)]
-            cfgRegAllocUpdates = (concatMap Linear.ra_fixupList linearStats)
-
-        let cfgWithFixupBlks =
-                (\cfg -> addNodesBetween weights cfg cfgRegAllocUpdates) <$> livenessCfg
-
-        -- Insert stack update blocks
-        let postRegCFG =
-                pure (foldl' (\m (from,to) -> addImmediateSuccessor weights from to m ))
-                     <*> cfgWithFixupBlks
-                     <*> pure stack_updt_blks
+        -- a fixup block jumps as often as the edge that it is on is taken: one
+        -- between pieces of a block as often as the piece's last jump, or seldom
+        -- where the piece retries
+        let fixups = mapFromList
+              [ (fixup, (0, w))
+              | Just est <- [estimate]
+              , (from, fixup, to) <- concatMap Linear.ra_fixupList linearStats
+              , let !w = case edgeFreq est (nodeOf from) to of
+                      Just often -> often
+                      Nothing | from == to -> 0
+                              | otherwise  -> snd (weights from) ]
+            taken b = mapFindWithDefault (weights b) b fixups
 
         ---- generate jump tables
         let tabled      =
                 {-# SCC "generateJumpTables" #-}
                 generateJumpTables ncgImpl alloced
 
-        when (not $ null nativeCfgWeights) $ putDumpFileMaybe logger
-                Opt_D_dump_cfg_weights "CFG Update information"
-                FormatText
-                ( text "stack:" <+> ppr stack_updt_blks $$
-                  text "linearAlloc:" <+> ppr cfgRegAllocUpdates )
-
         ---- shortcut branches
-        let (shorted, postShortCFG)     =
+        let shorted     =
                 {-# SCC "shortcutBranches" #-}
-                shortcutBranches config ncgImpl tabled postRegCFG
-
-        let optimizedCFG :: Maybe CFG
-            optimizedCFG =
-                optimizeCFG (ncgCmmStaticPred config) weights cmm <$!> postShortCFG
-
-        maybeDumpCfg logger optimizedCFG "CFG Weights - Final" proc_name
-
-        --TODO: Partially check validity of the cfg.
-        let getBlks (CmmProc _info _lbl _live (ListGraph blocks)) = blocks
-            getBlks _ = []
-
-        when ( ncgEnableDeadCodeElimination config &&
-                (ncgAsmLinting config || debugIsOn )) $ do
-                let blocks = concatMap getBlks shorted
-                let labels = setFromList $ fmap blockId blocks :: LabelSet
-                let cfg = fromJust optimizedCFG
-                return $! seq (sanityCheckCfg cfg labels $
-                                text "cfg not in lockstep") ()
+                shortcutBranches config ncgImpl tabled
 
         ---- sequence blocks
         -- sequenced :: [NatCmmDecl statics instr]
         let (sequenced, us_seq) =
                         {-# SCC "sequenceBlocks" #-}
                         runUniqueDSM usAlloc $ mapM (BlockLayout.sequenceTop
-                                ncgImpl optimizedCFG)
+                                ncgImpl taken)
                             shorted
 
-        massert (checkLayout shorted sequenced)
-
-        let branchOpt :: [NatCmmDecl statics instr]
-            branchOpt =
-                {-# SCC "invertCondBranches" #-}
-                map invert sequenced
-              where
-                invertConds :: LabelMap RawCmmStatics -> [NatBasicBlock instr]
-                            -> [NatBasicBlock instr]
-                invertConds = invertCondBranches ncgImpl optimizedCFG
-                invert top@CmmData {} = top
-                invert (CmmProc info lbl live (ListGraph blocks)) =
-                    CmmProc info lbl live (ListGraph $ invertConds info blocks)
+        let labels tops = setFromList
+              [ blockId b | CmmProc _ _ _ (ListGraph bs) <- tops, b <- bs ]
+            dropped = labels shorted `setDifference` labels sequenced :: LabelSet
+        massertPpr (setNull dropped) $
+          text "Block sequencing dropped blocks:" <> ppr dropped
 
         -- generate unwinding information from cmm
         let unwinds :: BlockMap [UnwindPoint]
             unwinds =
                 {-# SCC "unwindingInfo" #-}
-                foldl' addUnwind mapEmpty branchOpt
+                foldl' addUnwind mapEmpty sequenced
               where
                 addUnwind acc proc =
                     acc `mapUnion` computeUnwinding config ncgImpl proc
 
         return  ( us_seq
                 , fileIds'
-                , branchOpt
+                , sequenced
                 , colorStats
                 , linearStats
                 , unwinds
-                , optimizedCFG
                 )
-
-maybeDumpCfg :: Logger -> Maybe CFG -> String -> SDoc -> IO ()
-maybeDumpCfg _logger Nothing _ _ = return ()
-maybeDumpCfg logger (Just cfg) msg proc_name
-        | null cfg = return ()
-        | otherwise
-        = putDumpFileMaybe logger
-                Opt_D_dump_cfg_weights msg
-                FormatText
-                (proc_name <> char ':' $$ pprEdgeWeights cfg)
-
--- | Make sure all blocks we want the layout algorithm to place have been placed.
-checkLayout :: [NatCmmDecl statics instr] -> [NatCmmDecl statics instr]
-            -> Bool
-checkLayout procsUnsequenced procsSequenced =
-        assertPpr (setNull diff) (text "Block sequencing dropped blocks:" <> ppr diff)
-        True
-  where
-        blocks1 = foldl' (setUnion) setEmpty $
-                        map getBlockIds procsUnsequenced :: LabelSet
-        blocks2 = foldl' (setUnion) setEmpty $
-                        map getBlockIds procsSequenced
-        diff = setDifference blocks1 blocks2
-
-        getBlockIds (CmmData _ _) = setEmpty
-        getBlockIds (CmmProc _ _ _ (ListGraph blocks)) =
-                setFromList $ map blockId blocks
 
 -- | Compute unwinding tables for the blocks of a procedure
 computeUnwinding :: Instruction instr
@@ -685,7 +619,7 @@ computeUnwinding :: Instruction instr
                     -- ^ unwinding tables for all points of all blocks of the
                     -- procedure
 computeUnwinding config _ _
-  | not (ncgComputeUnwinding config) = mapEmpty
+  | not (ncgDwarfEnabled config) = mapEmpty
 computeUnwinding _ _ (CmmData _ _)   = mapEmpty
 computeUnwinding _ ncgImpl (CmmProc _ _ _ (ListGraph blks)) =
     -- In general we would need to push unwinding information down the
@@ -778,21 +712,18 @@ shortcutBranches
         => NCGConfig
         -> NcgImpl statics instr jumpDest
         -> [NatCmmDecl statics instr]
-        -> Maybe CFG
-        -> ([NatCmmDecl statics instr],Maybe CFG)
+        -> [NatCmmDecl statics instr]
 
-shortcutBranches config ncgImpl tops weights
+shortcutBranches config ncgImpl tops
   | ncgEnableShortcutting config
     -- See Note [No asm-shortcutting on Darwin]
   , not $ osMachOTarget $ platformOS $ ncgPlatform config
-  = ( map (apply_mapping ncgImpl mapping) tops'
-    , shortcutWeightMap mappingBid <$!> weights )
+  = map (apply_mapping ncgImpl mapping) tops'
   | otherwise
-  = (tops, weights)
+  = tops
   where
     (tops', mappings) = mapAndUnzip (build_mapping ncgImpl) tops
     mapping = mapUnions mappings :: LabelMap jumpDest
-    mappingBid = fmap (getJumpDestBlockId ncgImpl) mapping
 
 build_mapping :: forall instr t d statics jumpDest.
                  NcgImpl statics instr jumpDest
@@ -803,7 +734,7 @@ build_mapping _ top@(CmmData _ _) = (top, mapEmpty)
 build_mapping _ (CmmProc info lbl live (ListGraph []))
   = (CmmProc info lbl live (ListGraph []), mapEmpty)
 build_mapping ncgImpl (CmmProc info lbl live (ListGraph (head:blocks)))
-  = (CmmProc info lbl live (ListGraph (head:others)), mapping)
+  = (CmmProc info lbl live (ListGraph (head : reverse others)), mapping)
         -- drop the shorted blocks, but don't ever drop the first one,
         -- because it is pointed to by a global label.
   where
@@ -874,21 +805,19 @@ genMachCode
         -> DwarfFiles
         -> LabelMap DebugBlock
         -> RawCmmDecl
-        -> CFG
         -> UniqDSM
                 ( [NatCmmDecl statics instr]
                 , DwarfFiles
-                , CFG
                 )
 
-genMachCode config cmmTopCodeGen fileIds dbgMap cmm_top cmm_cfg
+genMachCode config cmmTopCodeGen fileIds dbgMap cmm_top
   = UDSM $ \initial_us -> do
       { let initial_st           = mkNatM_State initial_us 0 config
-                                                fileIds dbgMap cmm_cfg
+                                                fileIds dbgMap
             (new_tops, final_st) = initNat initial_st (cmmTopCodeGen cmm_top)
             final_delta          = natm_delta final_st
       ; if   final_delta == 0
         then DUniqResult
-              (new_tops, natm_fileid final_st, natm_cfg final_st) (natm_us final_st)
+              (new_tops, natm_fileid final_st) (natm_us final_st)
         else DUniqResult (pprPanic "genMachCode: nonzero final delta" (int final_delta)) undefined
       }

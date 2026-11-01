@@ -592,7 +592,7 @@ retry:
 
         (r) = ccall messageBlackHole(MyCapability() "ptr", msg "ptr");
 
-        if (r == 0) {
+        if (r == 0) (likely: False) {
             goto retry;
         } else {
             StgTSO_block_info(CurrentTSO) = msg;

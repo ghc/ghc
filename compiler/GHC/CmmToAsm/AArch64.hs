@@ -36,7 +36,6 @@ ncgAArch64 config
        ,ncgAllocMoreStack         = AArch64.allocMoreStack platform
        ,ncgMakeFarBranches        = AArch64.makeFarBranches
        ,extractUnwindPoints       = const []
-       ,invertCondBranches        = \_ _ blocks -> blocks
   }
     where
       platform = ncgPlatform config

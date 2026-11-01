@@ -681,7 +681,7 @@ add :ghc-flag:`-dppr-debug`. These blocks are then listed under a
     :shortdesc: Dump the assumed weights of the CFG.
     :type: dynamic
 
-    Dumps the CFG with weights used by the new block layout code.
+    Dumps the CFG with weights used by the block layout code.
     Each CFG is dumped in dot format graph making it easy
     to visualize them.
 

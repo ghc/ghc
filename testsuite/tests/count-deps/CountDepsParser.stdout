@@ -16,7 +16,6 @@ GHC.Cmm.CLabel
 GHC.Cmm.Dataflow.Label
 GHC.Cmm.MachOp
 GHC.Cmm.Type
-GHC.CmmToAsm.CFG.Weight
 GHC.Core
 GHC.Core.Class
 GHC.Core.Coercion

@@ -11,7 +11,6 @@ import GHC.Platform
 import GHC.Unit.Types (Module)
 import GHC.CmmToAsm.Config
 import GHC.Utils.Outputable
-import GHC.CmmToAsm.BlockLayout
 
 -- | Initialize the native code generator configuration from the DynFlags
 initNCGConfig :: DynFlags -> Module -> NCGConfig
@@ -28,9 +27,6 @@ initNCGConfig dflags this_mod = NCGConfig
    , ncgRegsIterative         = gopt Opt_RegsIterative dflags
    , ncgRegsGraph             = gopt Opt_RegsGraph dflags
    , ncgAsmLinting            = gopt Opt_DoAsmLinting dflags
-   , ncgCfgWeights            = cfgWeights dflags
-   , ncgCfgBlockLayout        = gopt Opt_CfgBlocklayout dflags
-   , ncgCfgWeightlessLayout   = gopt Opt_WeightlessBlocklayout dflags
 
      -- The cmmSink pass does constant-folding, so we don't need to do it again
      -- in the native code generator.
@@ -51,9 +47,4 @@ initNCGConfig dflags this_mod = NCGConfig
    , ncgCmmStaticPred       = gopt Opt_CmmStaticPred dflags
    , ncgEnableShortcutting  = gopt Opt_AsmShortcutting dflags
    , ncgEnableInterModuleFarJumps = gopt Opt_InterModuleFarJumps dflags
-   , ncgComputeUnwinding    = debugLevel dflags > 0
-   , ncgEnableDeadCodeElimination = not (gopt Opt_InfoTableMap dflags)
-                                     -- Disable when -finfo-table-map is on (#20428)
-                                     && backendMaintainsCfg (targetPlatform dflags)
-                                     -- Enable if the platform maintains the CFG
    }

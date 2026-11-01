@@ -11,6 +11,10 @@ test('T16930', normal, makefile_test, ['T16930'])
 test('T17442', normal, compile, [''])
 test('T20725', normal, compile, ['-package ghc'])
 test('T23610', normal, makefile_test, ['T23610'])
+# The weight of the self edge
+for t in ['T28083', 'T28093']:
+    x86_64_grep(t, r'(c\w+) -> \1\[.*weight="([^"]*)"', '-ddump-cfg-weights',
+                cmm_src, group=2)
 test('T24224', [cmm_src, grep_errmsg(r'(F64.*);', [1]), only_ways(['normal'])], compile, ['-no-hs-main -ddump-cmm -dsuppress-all -dsuppress-uniques'])
 test('T24474', cmm_src, compile, ['-optc-g3'])
 # Grep for a `... = + .. 42 ..;` occurence from within the dead code block in the cmm dump output.
@@ -21,8 +25,12 @@ test('T24474-cmm-opt-order', cmm_src, compile, ['-optc-DFOO '
                                                 '-optCmmP-UFOO '
                                                 '-optCmmP-UBAR '
                                                 '-optc-DBAR'])
+x86_64_grep('StaticPredShortcut', r'leaq (1111|2222)\(',
+            '-fasm-shortcutting -ddump-asm', cmm_src)
 test('cmm_div_load', [cmm_src, unless(arch('i386'), skip)], compile,
      ['-no-hs-main -O'])
+x86_64_grep('StaticPredSwitch', r'(addq \$1111,|andl \$7,)',
+            '-ddump-asm', cmm_src)
 # On riscv64 and loongarch64 no comparison is narrowed, see cmmMachOpFoldM in
 # GHC.Cmm.Opt
 test('cmm_fold_lit', [cmm_src, only_ways(['optasm']), when(wordsize(32), skip),

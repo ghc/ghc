@@ -1,0 +1,12 @@
+#include "Cmm.h"
+
+// S is a loop of one block (#28093). The entry block does work, so that it is
+// not merged into S. Expected: the weight of T28083.
+stg_self {
+  R1 = R1 + 1;
+  goto S;
+S:
+  R1 = R1 - 1;
+  if (R1 > 0) { goto S; }
+  jump stg_self [R1];
+}

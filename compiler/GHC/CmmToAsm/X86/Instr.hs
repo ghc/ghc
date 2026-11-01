@@ -37,6 +37,7 @@ module GHC.CmmToAsm.X86.Instr
    , patchRegsOfInstr
    , patchJumpInstr
    , isMetaInstr
+   , swapJumps
    , isJumpishInstr
    , MinOrMax(..), MinMaxType(..)
    )
@@ -61,6 +62,7 @@ import GHC.Cmm.BlockId
 import GHC.Cmm.Dataflow.Label
 import GHC.Cmm
 import GHC.Utils.Constants ( debugIsOn )
+import GHC.Utils.Misc ( dropTail, last2 )
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Platform
@@ -1228,6 +1230,15 @@ isMetaInstr instr
         UNWIND{}        -> True
         DELTA{}         -> True
         _               -> False
+
+-- The inverted condition holds exactly where the old one does not, whatever set
+-- the flags.
+swapJumps :: [Instr] -> Maybe (BlockId, BlockId, [Instr])
+swapJumps ins
+  | Just (JXX cond t1, JXX ALWAYS t2) <- last2 ins
+  , Just cond' <- maybeInvertCond cond
+  = Just (t1, t2, dropTail 2 ins ++ [JXX cond' t2, JXX ALWAYS t1])
+  | otherwise = Nothing
 
 -- | Make a reg-reg move instruction.
 mkRegRegMoveInstr

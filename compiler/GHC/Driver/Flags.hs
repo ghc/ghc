@@ -693,8 +693,8 @@ data GeneralFlag
    | Opt_DmdTxDictSel              -- ^ deprecated, no effect and behaviour is now default.
                                    -- Allowed switching of a special demand transformer for dictionary selectors
    | Opt_Loopification             -- See Note [Self-recursive tail calls]
-   | Opt_CfgBlocklayout            -- ^ Use the cfg based block layout algorithm.
-   | Opt_WeightlessBlocklayout     -- ^ Layout based on last instruction per block.
+   | Opt_CfgBlocklayout            -- ^ Has no effect.
+   | Opt_WeightlessBlocklayout     -- ^ Deprecated, has no effect.
    | Opt_CprAnal
    | Opt_WorkerWrapper
    | Opt_WorkerWrapperUnlift  -- ^ Do W/W split for unlifting even if we won't unbox anything.
@@ -967,7 +967,6 @@ optimisationFlags = EnumSet.fromList
    , Opt_DmdTxDictSel
    , Opt_Loopification
    , Opt_CfgBlocklayout
-   , Opt_WeightlessBlocklayout
    , Opt_CprAnal
    , Opt_WorkerWrapper
    , Opt_WorkerWrapperUnlift

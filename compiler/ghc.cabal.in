@@ -269,7 +269,6 @@ Library
         GHC.CmmToAsm.BlockLayout
         GHC.CmmToAsm.CFG
         GHC.CmmToAsm.CFG.Dominators
-        GHC.CmmToAsm.CFG.Weight
         GHC.CmmToAsm.Config
         GHC.CmmToAsm.CPrim
         GHC.CmmToAsm.Dwarf
@@ -475,7 +474,6 @@ Library
         GHC.Data.StringTrie
         GHC.Data.TrieMap
         GHC.Data.Unboxed
-        GHC.Data.UnionFind
         GHC.Data.Word64Set
         GHC.Data.Word64Set.Internal
         GHC.Data.Word64Map

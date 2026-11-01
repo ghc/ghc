@@ -66,7 +66,7 @@ test('T15155l',
 
 test('T16449_1', normal, compile, [''])
 
-# Verify that we keep the CFG in sync on x86
+# Two atomic operations in one block, each of which splits it (#17334)
 test('T17334', [ unless(have_ncg() and (arch('x86_64') or arch('i386')), skip)
                , only_ways(['normal'])
                ], compile, ['-O'])
@@ -103,6 +103,9 @@ test('T14373d',
       ],
      multimod_compile_filter, ['T14373d', '-fasm -O2 -c -ddump-cmm-from-stg',
      switch_skeleton_and_entries_only])
+
+# For tests of the optimised x86-64 code
+optasm_x86_64 = [only_ways(['optasm']), unless(arch('x86_64'), skip)]
 
 x86_64_grep('ClosureTblAmode', r'(,8\)|leaq -7\(|\$-7,)')
 
@@ -155,3 +158,20 @@ test('T20298c', normal, compile, ['-O2 -dno-builtin-rules -ddump-simpl -dno-type
 
 test('T27368', normal, compile, ['-O'])
 test('T27979', [req_cmm, check_errmsg('stg_ap_0_fast')], compile, ['-O -ddump-cmm -dno-typeable-binds -dsuppress-uniques'])
+# The jump after the load and the store of the innermost loop: back into it (jl)
+# and not out of it (jge), after which another jump would go back (#27799)
+def latch(s):
+  return ' '.join(re.findall(
+    r'(?s)movsd \(\S+,8\),%xmm0\s+movsd %xmm0.*?\n\s+(j\w+)', s))
+
+test('T27799', [optasm_x86_64, normalise_errmsg_fun(latch)],
+     compile, ['-O2 -fobject-determinism -ddump-asm'])
+# The same without static prediction, where the latch's two edges weigh alike
+test('T27799_nopred',
+     [optasm_x86_64, extra_files(['T27799.hs']), normalise_errmsg_fun(latch)],
+     multimod_compile,
+     ['T27799', '-O2 -fobject-determinism -fno-cmm-static-pred -ddump-asm'])
+# The same for a loop of one block, without optimisation
+x86_64_grep('T27799_oneblock', r'\b(jn?e)\b', '-ddump-asm', cmm_src, way='normal')
+
+test('T27915', normal, compile, ['-O'])

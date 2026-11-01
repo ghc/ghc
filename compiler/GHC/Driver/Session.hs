@@ -264,7 +264,6 @@ import GHC.Utils.Fingerprint
 import GHC.Utils.Outputable
 import GHC.Utils.Error (emptyDiagOpts, logInfo, Validity'(..))
 import GHC.Settings
-import GHC.CmmToAsm.CFG.Weight
 import GHC.Core.Opt.CallerCC
 import GHC.Parser (parseIdentifier)
 import GHC.Parser.Lexer (mkParserOpts, initParserState, P(..), ParseResult(..))
@@ -1829,10 +1828,8 @@ dynamic_flags_deps = [
       (noArg (\d -> d { liftLamsKnown = False }))
   , make_ord_flag defFlag "fproc-alignment"
       (intSuffix (\n d -> d { cmmProcAlignment = Just n }))
-  , make_ord_flag defFlag "fblock-layout-weights"
-        (HasArg (\s ->
-            upd (\d -> d { cfgWeights =
-                parseWeights s (cfgWeights d)})))
+  , make_dep_flag defFlag "fblock-layout-weights" (HasArg (\_ -> return ()))
+      "it has no effect any more"
   , make_ord_flag defFlag "fhistory-size"
       (intSuffix (\n d -> d { historySize = n }))
 
@@ -2573,7 +2570,8 @@ fFlagsDeps = [
   flagHiddenSpec "llvm-fill-undef-with-garbage" Opt_LlvmFillUndefWithGarbage,
   flagSpec "loopification"                    Opt_Loopification,
   flagSpec "block-layout-cfg"                 Opt_CfgBlocklayout,
-  flagSpec "block-layout-weightless"          Opt_WeightlessBlocklayout,
+  depFlagSpec "block-layout-weightless"       Opt_WeightlessBlocklayout
+      "it has no effect",
   flagSpec "omit-interface-pragmas"           Opt_OmitInterfacePragmas,
   flagSpec "omit-yields"                      Opt_OmitYields,
   flagSpec "optimal-applicative-do"           Opt_OptimalApplicativeDo,

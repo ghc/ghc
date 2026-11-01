@@ -1,0 +1,20 @@
+#include "Cmm.h"
+
+// A loop of one block, whose exit another path reaches too, so that the block
+// layout does not place the exit after it: compiled without static prediction,
+// the loop should end in a conditional jump to its start ("jne loop; jmp
+// done"), not in one out of it and a jump back ("je done; jmp loop"), both run
+// at every iteration (#27799).
+
+oneBlock (W_ x, W_ n, W_ k)
+{
+    if (k > 5) { goto other; }
+loop:
+    x = x * 3 + 1;
+    if (x == n) { goto done; }
+    goto loop;
+other:
+    x = k * 7;
+done:
+    return (x ^ k);
+}

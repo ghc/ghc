@@ -298,57 +298,35 @@ as such you shouldn't need to set any of them explicitly. A flag
     does nothing on macOS.
 
 .. ghc-flag:: -fblock-layout-cfg
-    :shortdesc: Use the new cfg based block layout algorithm. Implied by :ghc-flag:`-O`.
+    :shortdesc: Has no effect. Implied by :ghc-flag:`-O`.
     :type: dynamic
     :reverse: -fno-block-layout-cfg
     :category:
 
     :default: off but enabled by :ghc-flag:`-O`.
 
-    The new algorithm considers all outgoing edges of a basic blocks for
-    code layout instead of only the last jump instruction.
-    It also builds a control flow graph for functions, tries to find
-    hot code paths and place them sequentially leading to better cache utilization
-    and performance.
-
-    This is expected to improve performance on average, but actual performance
-    difference can vary.
-
-    If you find cases of significant performance regressions, which can
-    be traced back to obviously bad code layout please open a ticket.
+    This flag used to choose between two algorithms for code layout. There is
+    one now, which uses the estimate of :ghc-flag:`-fcmm-static-pred` where that
+    is on.
 
 .. ghc-flag:: -fblock-layout-weights
-    :shortdesc: Sets edge weights used by the new code layout algorithm.
+    :shortdesc: *(deprecated)* Has no effect.
     :type: dynamic
     :category:
 
-    This flag is hacker territory. The main purpose of this flag is to make
-    it easy to debug and tune the new code layout algorithm. There is no
-    guarantee that values giving better results now won't be worse with
-    the next release.
-
-    If you feel your code warrants modifying these settings please consult
-    the source code for default values and documentation. But I strongly
-    advise against this.
+    This flag used to set the weights of the control flow graph's edges for
+    the code layout algorithm and the spill costs of :ghc-flag:`-fregs-graph`.
 
 .. ghc-flag:: -fblock-layout-weightless
-    :shortdesc: Ignore cfg weights for code layout.
+    :shortdesc: *(deprecated)* Does nothing
     :type: dynamic
     :reverse: -fno-block-layout-weightless
     :category:
 
     :default: off
 
-    When not using the cfg based blocklayout layout is determined either
-    by the last jump in a basic block or the heaviest outgoing edge of the
-    block in the cfg.
-
-    With this flag enabled we use the last jump instruction in blocks.
-    Without this flags the old algorithm also uses the heaviest outgoing
-    edge.
-
-    When this flag is enabled and :ghc-flag:`-fblock-layout-cfg` is disabled
-    block layout behaves the same as in 8.6 and earlier.
+    This flag used to make code layout look at the last jump of each block
+    alone.
 
 .. ghc-flag:: -fcpr-anal
     :shortdesc: Turn on Constructed Product Result analysis. Implied by :ghc-flag:`-O`.

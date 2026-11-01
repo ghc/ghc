@@ -16,9 +16,6 @@ module GHC.CmmToAsm.Monad (
 
         NatM, -- instance Monad
         initNat,
-        addNodeBetweenNat,
-        addImmediateSuccessorNat,
-        updateCfgNat,
         getUniqueNat,
         setDeltaNat,
         getConfig,
@@ -30,7 +27,6 @@ module GHC.CmmToAsm.Monad (
         getNewRegNat,
         getPicBaseMaybeNat,
         getPicBaseNat,
-        getCfgWeights,
         getFileId,
         getDebugBlock,
 
@@ -67,8 +63,6 @@ import GHC.Utils.Outputable (SDoc, HDoc, ppr)
 import GHC.Utils.Panic      (pprPanic)
 import GHC.Utils.Monad.StrictState (State (..), State, runState, state)
 import GHC.Utils.Misc
-import GHC.CmmToAsm.CFG
-import GHC.CmmToAsm.CFG.Weight
 
 -- | A Native Code Generator implementation is parametrised over
 -- * The type of static data (typically related to 'CmmStatics')
@@ -107,19 +101,14 @@ data NcgImpl statics instr jumpDest = NcgImpl {
     allocatableRegs           :: [RealReg],
     ncgAllocMoreStack         :: Int -> NatCmmDecl statics instr
                               -> UniqDSM (NatCmmDecl statics instr, [(BlockId,BlockId)]),
-    -- ^ The list of block ids records the redirected jumps to allow us to update
-    -- the CFG.
+    -- ^ The list of block ids records the redirected jumps. Nothing uses it.
     ncgMakeFarBranches        :: Platform -> LabelMap RawCmmStatics -> [NatBasicBlock instr]
                               -> UniqDSM [NatBasicBlock instr],
-    extractUnwindPoints       :: [instr] -> [UnwindPoint],
+    extractUnwindPoints       :: [instr] -> [UnwindPoint]
     -- ^ given the instruction sequence of a block, produce a list of
     -- the block's 'UnwindPoint's
     -- See Note [What is this unwinding business?] in "GHC.Cmm.DebugBlock"
     -- and Note [Unwinding information in the NCG] in this module.
-    invertCondBranches        :: Maybe CFG -> LabelMap RawCmmStatics -> [NatBasicBlock instr]
-                              -> [NatBasicBlock instr]
-    -- ^ Turn the sequence of @jcc l1; jmp l2@ into @jncc l2; \<block_l1>@
-    -- when possible.
     }
 
 {- Note [supporting shortcutting]
@@ -180,11 +169,7 @@ data NatM_State
                 natm_pic         :: Maybe Reg,
                 natm_config      :: NCGConfig,
                 natm_fileid      :: DwarfFiles,
-                natm_debug_map   :: LabelMap DebugBlock,
-                natm_cfg         :: CFG
-        -- ^ Having a CFG with additional information is essential for some
-        -- operations. However we can't reconstruct all information once we
-        -- generated instructions. So instead we update the CFG as we go.
+                natm_debug_map   :: LabelMap DebugBlock
         }
 
 type DwarfFiles = UniqFM FastString (FastString, Int)
@@ -202,9 +187,9 @@ unNat :: NatM a -> NatM_State -> (a, NatM_State)
 unNat (NatM a) = a
 
 mkNatM_State :: DUniqSupply -> Int -> NCGConfig ->
-                DwarfFiles -> LabelMap DebugBlock -> CFG -> NatM_State
+                DwarfFiles -> LabelMap DebugBlock -> NatM_State
 mkNatM_State us delta config
-        = \dwf dbg cfg ->
+        = \dwf dbg ->
                 NatM_State
                         { natm_us = us
                         , natm_delta = delta
@@ -212,7 +197,6 @@ mkNatM_State us delta config
                         , natm_config = config
                         , natm_fileid = dwf
                         , natm_debug_map = dbg
-                        , natm_cfg = cfg
                         }
 
 initNat :: NatM_State -> NatM a -> (a, NatM_State)
@@ -229,10 +213,6 @@ getUniqueNat = getUniqueM
 getDeltaNat :: NatM Int
 getDeltaNat = NatM $ \ st -> (natm_delta st, st)
 
--- | Get CFG edge weights
-getCfgWeights :: NatM Weights
-getCfgWeights = NatM $ \ st -> (ncgCfgWeights (natm_config st), st)
-
 setDeltaNat :: Int -> NatM ()
 setDeltaNat delta = NatM $ \ st -> ((), st {natm_delta = delta})
 
@@ -241,38 +221,6 @@ getThisModuleNat = NatM $ \ st -> (ncgThisModule $ natm_config st, st)
 
 instance HasModule NatM where
   getModule = getThisModuleNat
-
-updateCfgNat :: (CFG -> CFG) -> NatM ()
-updateCfgNat f
-        = NatM $ \ st -> let !cfg' = f (natm_cfg st)
-                         in ((), st { natm_cfg = cfg'})
-
--- | Record that we added a block between `from` and `old`.
-addNodeBetweenNat :: BlockId -> BlockId -> BlockId -> NatM ()
-addNodeBetweenNat from between to
- = do   weights <- getCfgWeights
-        let jmpWeight = fromIntegral (uncondWeight weights)
-        updateCfgNat (updateCfg jmpWeight from between to)
-  where
-    -- When transforming A -> B to A -> A' -> B
-    -- A -> A' keeps the old edge info while
-    -- A' -> B gets the info for an unconditional
-    -- jump.
-    updateCfg weight from between old m
-        | Just info <- getEdgeInfo from old m
-        = addEdge from between info .
-          addWeightEdge between old weight .
-          delEdge from old $ m
-        | otherwise
-        = pprPanic "Failed to update cfg: Untracked edge" (ppr (from,to))
-
-
--- | Place `succ` after `block` and change any edges
---   block -> X to `succ` -> X
-addImmediateSuccessorNat :: BlockId -> BlockId -> NatM ()
-addImmediateSuccessorNat block succ = do
-   weights <- getCfgWeights
-   updateCfgNat (addImmediateSuccessor weights block succ)
 
 
 getBlockIdNat :: NatM BlockId

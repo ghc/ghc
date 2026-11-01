@@ -1,0 +1,11 @@
+#include "Cmm.h"
+
+// S is the entry block and a loop of one block (#28083). Expected: weight 7 for
+// the self edge, where the exit edge has 1 (staticPredCfg in
+// GHC.CmmToAsm.CFG).
+stg_entry_loop {
+S:
+  R1 = R1 - 1;
+  if (R1 > 0) { goto S; }
+  jump stg_entry_loop [R1];
+}

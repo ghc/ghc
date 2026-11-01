@@ -31,8 +31,7 @@ ncgRV64 config =
       allocatableRegs = targetAllocatableRegs platform,
       ncgAllocMoreStack = RV64.allocMoreStack platform,
       ncgMakeFarBranches = RV64.makeFarBranches,
-      extractUnwindPoints = const [],
-      invertCondBranches = \_ _ -> id
+      extractUnwindPoints = const []
     }
   where
     platform = ncgPlatform config

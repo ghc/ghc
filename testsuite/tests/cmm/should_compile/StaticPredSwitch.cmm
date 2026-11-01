@@ -1,0 +1,22 @@
+#include "Cmm.h"
+
+// A loop that five of the six alternatives of its jump table leave. The block
+// that jumps back, and not the loop's entry, is to fall through into the head,
+// so that no iteration takes a jump beside the table's: its addition of 1111
+// then comes before the head's mask by 7 (pred_LEH in GHC.CmmToAsm.CFG).
+pred_switch (W_ x, W_ n, W_ b) {
+  n = n + b;
+ head:
+  switch [0 .. 5] (W_[x] & 7) {
+    case 0: { return (n + b); }
+    case 1: { return (n * b); }
+    case 2: { goto next; }
+    case 3: { return (n - b); }
+    case 4: { return (n ^ b); }
+    case 5: { return (b); }
+  }
+ next:
+  x = W_[x + 8];
+  n = n + 1111;
+  goto head;
+}

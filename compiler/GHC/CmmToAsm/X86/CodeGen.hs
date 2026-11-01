@@ -19,7 +19,6 @@ module GHC.CmmToAsm.X86.CodeGen (
         cmmTopCodeGen,
         generateJumpTableForInstr,
         extractUnwindPoints,
-        invertCondBranches,
         InstrBlock
 )
 
@@ -32,6 +31,7 @@ import GHC.CmmToAsm.X86.Instr
 import GHC.CmmToAsm.X86.Cond
 import GHC.CmmToAsm.X86.Regs
 import GHC.CmmToAsm.X86.Ppr
+
 import GHC.CmmToAsm.CPrim
 import GHC.CmmToAsm.Types
 import GHC.Cmm.DebugBlock
@@ -45,10 +45,8 @@ import GHC.CmmToAsm.Monad
    , getDeltaNat, getBlockIdNat, getPicBaseNat
    , Reg64(..), RegCode64(..), getNewReg64, localReg64
    , getPicBaseMaybeNat, getDebugBlock, getFileId
-   , addImmediateSuccessorNat, updateCfgNat, getConfig, getPlatform
-   , getCfgWeights
+   , getConfig, getPlatform
    )
-import GHC.CmmToAsm.CFG
 import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Config
 import GHC.Platform.Reg
@@ -66,7 +64,6 @@ import GHC.Cmm.Switch
 import GHC.Cmm
 import GHC.Cmm.Dataflow.Block
 import GHC.Cmm.Dataflow.Graph
-import GHC.Cmm.Dataflow.Label
 import GHC.Cmm.CLabel
 import GHC.Types.Tickish ( GenTickish(..) )
 import GHC.Types.SrcLoc  ( srcSpanFile, srcSpanStartLine, srcSpanStartCol )
@@ -182,8 +179,8 @@ basicBlockCodeGen block = do
             let line = srcSpanStartLine span; col = srcSpanStartCol span
             return $ unitOL $ LOCATION fileId line col (unpackFS name)
     _ -> return nilOL
-  (mid_instrs,mid_bid) <- stmtsToInstrs id stmts
-  (!tail_instrs,_) <- stmtToInstrs mid_bid tail
+  mid_instrs <- concatOL <$> mapM (stmtToInstrs id) stmts
+  !tail_instrs <- stmtToInstrs id tail
   let instrs = loc_instrs `appOL` mid_instrs `appOL` tail_instrs
   platform <- getPlatform
   return $! verifyBasicBlock platform (fromOL instrs)
@@ -217,89 +214,10 @@ addSpUnwindings instr@(DELTA d) = do
         else return (unitOL instr)
 addSpUnwindings instr = return $ unitOL instr
 
-{- Note [Keeping track of the current block]
-   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-When generating instructions for Cmm we sometimes require
-the current block for things like retry loops.
-
-We also sometimes change the current block, if a MachOP
-results in branching control flow.
-
-Issues arise if we have two statements in the same block,
-which both depend on the current block id *and* change the
-basic block after them. This happens for atomic primops
-in the X86 backend where we want to update the CFG data structure
-when introducing new basic blocks.
-
-For example in #17334 we got this Cmm code:
-
-        c3Bf: // global
-            (_s3t1::I64) = call MO_AtomicRMW W64 AMO_And(_s3sQ::P64 + 88, 18);
-            (_s3t4::I64) = call MO_AtomicRMW W64 AMO_Or(_s3sQ::P64 + 88, 0);
-            _s3sT::I64 = _s3sV::I64;
-            goto c3B1;
-
-This resulted in two new basic blocks being inserted:
-
-        c3Bf:
-                movl $18,%vI_n3Bo
-                movq 88(%vI_s3sQ),%rax
-                jmp _n3Bp
-        n3Bp:
-                ...
-                cmpxchgq %vI_n3Bq,88(%vI_s3sQ)
-                jne _n3Bp
-                ...
-                jmp _n3Bs
-        n3Bs:
-                ...
-                cmpxchgq %vI_n3Bt,88(%vI_s3sQ)
-                jne _n3Bs
-                ...
-                jmp _c3B1
-        ...
-
-Based on the Cmm we called stmtToInstrs we translated both atomic operations under
-the assumption they would be placed into their Cmm basic block `c3Bf`.
-However for the retry loop we introduce new labels, so this is not the case
-for the second statement.
-This resulted in a desync between the explicit control flow graph
-we construct as a separate data type and the actual control flow graph in the code.
-
-Instead we now return the new basic block if a statement causes a change
-in the current block and use the block for all following statements.
-
-For this reason genForeignCall is also split into two parts.  One for calls which
-*won't* change the basic blocks in which successive instructions will be
-placed (since they only evaluate CmmExpr, which can only contain MachOps, which
-cannot introduce basic blocks in their lowerings).  A different one for calls
-which *are* known to change the basic block.
-
--}
-
--- See Note [Keeping track of the current block] for why
--- we pass the BlockId.
-stmtsToInstrs :: BlockId -- ^ Basic block these statement will start to be placed in.
-              -> [CmmNode O O] -- ^ Cmm Statement
-              -> NatM (InstrBlock, BlockId) -- ^ Resulting instruction
-stmtsToInstrs bid stmts =
-    go bid stmts nilOL
-  where
-    go bid  []        instrs = return (instrs,bid)
-    go bid (s:stmts)  instrs = do
-      (instrs',bid') <- stmtToInstrs bid s
-      -- If the statement introduced a new block, we use that one
-      let !newBid = fromMaybe bid bid'
-      go newBid stmts (instrs `appOL` instrs')
-
--- | `bid` refers to the current block and is used to update the CFG
---   if new blocks are inserted in the control flow.
--- See Note [Keeping track of the current block] for more details.
-stmtToInstrs :: BlockId -- ^ Basic block this statement will start to be placed in.
+-- | A statement can end the block and begin others (NEWBLOCK).
+stmtToInstrs :: BlockId -- ^ The block of the Cmm that the statement is in.
              -> CmmNode e x
-             -> NatM (InstrBlock, Maybe BlockId)
-             -- ^ Instructions, and bid of new block if successive
-             -- statements are placed in a different basic block.
+             -> NatM InstrBlock
 stmtToInstrs bid stmt = do
   is32Bit <- is32BitPlatform
   platform <- getPlatform
@@ -307,7 +225,7 @@ stmtToInstrs bid stmt = do
     CmmUnsafeForeignCall target result_regs args
        -> genForeignCall target result_regs args bid
 
-    _ -> (,Nothing) <$> case stmt of
+    _ -> case stmt of
       CmmComment s   -> return (unitOL (COMMENT s))
       CmmTick {}     -> return nilOL
 
@@ -339,7 +257,7 @@ stmtToInstrs bid stmt = do
 
       --We try to arrange blocks such that the likely branch is the fallthrough
       --in GHC.Cmm.ContFlowOpt. So we can assume the condition is likely false here.
-      CmmCondBranch arg true false _ -> genCondBranch bid true false arg
+      CmmCondBranch arg true false _ -> genCondBranch true false arg
       CmmSwitch arg ids -> genSwitch arg ids bid
       CmmCall { cml_target = arg
               , cml_args_regs = gregs } -> genJump arg (jumpRegs platform gregs)
@@ -3970,126 +3888,18 @@ codes are set according to the supplied comparison operation.
 -}
 
 genCondBranch
-    :: BlockId      -- the source of the jump
-    -> BlockId      -- the true branch target
+    :: BlockId      -- the true branch target
     -> BlockId      -- the false branch target
     -> CmmExpr      -- the condition on which to branch
     -> NatM InstrBlock -- Instructions
 
-genCondBranch bid id false bool = do
+genCondBranch id false bool = do
   CondCode cond cond_code <- getCondCode bool
-  case bool of  -- invertCondBranches leaves these comparisons as they are
-    CmmMachOp op _ | isFloatComparison op ->
-      updateCfgNat (\cfg -> adjustEdgeWeight cfg (+3) bid false)
-    _ -> return ()
   let jumps = case bool of  -- See Note [SSE Parity Checks]
         CmmMachOp MO_F_Eq{} _ -> [JXX PARITY false, JXX cond id]
         CmmMachOp MO_F_Ne{} _ -> [JXX cond id, JXX PARITY id]
         _                     -> [JXX cond id]
   return (cond_code `appOL` toOL jumps `appOL` genBranch false)
-
-{-  Note [Introducing cfg edges inside basic blocks]
-    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
-    During instruction selection a statement `s`
-    in a block B with control of the sort: B -> C
-    will sometimes result in control
-    flow of the sort:
-
-            ┌ < ┐
-            v   ^
-      B ->  B1  ┴ -> C
-
-    as is the case for some atomic operations.
-
-    Now to keep the CFG in sync when introducing B1 we clearly
-    want to insert it between B and C. However there is
-    a catch when we have to deal with self loops.
-
-    We might start with code and a CFG of these forms:
-
-    loop:
-        stmt1               ┌ < ┐
-        ....                v   ^
-        stmtX              loop ┘
-        stmtY
-        ....
-        goto loop:
-
-    Now we introduce B1:
-                            ┌ ─ ─ ─ ─ ─┐
-        loop:               │   ┌ <  ┐ │
-        instrs              v   │    │ ^
-        ....               loop ┴ B1 ┴ ┘
-        instrsFromX
-        stmtY
-        goto loop:
-
-    This is simple, all outgoing edges from loop now simply
-    start from B1 instead and the code generator knows which
-    new edges it introduced for the self loop of B1.
-
-    Disaster strikes if the statement Y follows the same pattern.
-    If we apply the same rule that all outgoing edges change then
-    we end up with:
-
-        loop ─> B1 ─> B2 ┬─┐
-          │      │    └─<┤ │
-          │      └───<───┘ │
-          └───────<────────┘
-
-    This is problematic. The edge B1->B1 is modified as expected.
-    However the modification is wrong!
-
-    The assembly in this case looked like this:
-
-    _loop:
-        <instrs>
-    _B1:
-        ...
-        cmpxchgq ...
-        jne _B1
-        <instrs>
-        <end _B1>
-    _B2:
-        ...
-        cmpxchgq ...
-        jne _B2
-        <instrs>
-        jmp loop
-
-    There is no edge _B2 -> _B1 here. It's still a self loop onto _B1.
-
-    The problem here is that really B1 should be two basic blocks.
-    Otherwise we have control flow in the *middle* of a basic block.
-    A contradiction!
-
-    So to account for this we add yet another basic block marker:
-
-    _B:
-        <instrs>
-    _B1:
-        ...
-        cmpxchgq ...
-        jne _B1
-        jmp _B1'
-    _B1':
-        <instrs>
-        <end _B1>
-    _B2:
-        ...
-
-    Now when inserting B2 we will only look at the outgoing edges of B1' and
-    everything will work out nicely.
-
-    You might also wonder why we don't insert jumps at the end of _B1'. There is
-    no way another block ends up jumping to the labels _B1 or _B2 since they are
-    essentially invisible to other blocks. View them as control flow labels local
-    to the basic block if you'd like.
-
-    Not doing this ultimately caused (part 2 of) #17334.
--}
-
 
 -- -----------------------------------------------------------------------------
 --  Generating C calls
@@ -4100,41 +3910,21 @@ genCondBranch bid id false bool = do
 --
 -- (If applicable) Do not fill the delay slots here; you will confuse the
 -- register allocator.
---
--- See Note [Keeping track of the current block] for information why we need
--- to take/return a block id.
 
 genForeignCall
     :: ForeignTarget -- ^ function to call
     -> [CmmFormal]   -- ^ where to put the result
     -> [CmmActual]   -- ^ arguments (of mixed type)
-    -> BlockId       -- ^ The block we are in
-    -> NatM (InstrBlock, Maybe BlockId)
+    -> BlockId       -- ^ the block of the Cmm that the call is in
+    -> NatM InstrBlock
 
 genForeignCall target dst args bid = do
   case target of
-    PrimTarget prim         -> genPrim bid prim dst args
-    ForeignTarget addr conv -> (,Nothing) <$> genCCall bid addr conv dst args
-
-genPrim
-    :: BlockId       -- ^ The block we are in
-    -> CallishMachOp -- ^ MachOp
-    -> [CmmFormal]   -- ^ where to put the result
-    -> [CmmActual]   -- ^ arguments (of mixed type)
-    -> NatM (InstrBlock, Maybe BlockId)
-
--- First we deal with cases which might introduce new blocks in the stream.
-genPrim bid (MO_AtomicRMW width amop) [dst] [addr, n]
-  = genAtomicRMW bid width amop dst addr n
-genPrim bid (MO_Ctz width) [dst] [src]
-  = genCtz bid width dst src
-
--- Then we deal with cases which not introducing new blocks in the stream.
-genPrim bid prim dst args
-  = (,Nothing) <$> genSimplePrim bid prim dst args
+    PrimTarget prim         -> genSimplePrim bid prim dst args
+    ForeignTarget addr conv -> genCCall bid addr conv dst args
 
 genSimplePrim
-    :: BlockId       -- ^ the block we are in
+    :: BlockId       -- ^ the block of the Cmm that the call is in
     -> CallishMachOp -- ^ MachOp
     -> [CmmFormal]   -- ^ where to put the result
     -> [CmmActual]   -- ^ arguments (of mixed type)
@@ -4154,7 +3944,9 @@ genSimplePrim bid (MO_PopCnt width)    [dst]   [src]          = genPopCnt bid wi
 genSimplePrim bid (MO_Pdep width)      [dst]   [src,mask]     = genPdep bid width dst src mask
 genSimplePrim bid (MO_Pext width)      [dst]   [src,mask]     = genPext bid width dst src mask
 genSimplePrim bid (MO_Clz width)       [dst]   [src]          = genClz bid width dst src
-genSimplePrim bid (MO_UF_Conv width)   [dst]   [src]          = genWordToFloat bid width dst src
+genSimplePrim _   (MO_AtomicRMW width amop) [dst] [addr, n]   = genAtomicRMW width amop dst addr n
+genSimplePrim _   (MO_Ctz width)       [dst]   [src]          = genCtz width dst src
+genSimplePrim _   (MO_UF_Conv width)   [dst]   [src]          = genWordToFloat width dst src
 genSimplePrim _   (MO_AtomicRead w mo)  [dst]  [addr]         = genAtomicRead w mo dst addr
 genSimplePrim _   (MO_AtomicWrite w mo) []     [addr,val]     = genAtomicWrite w mo addr val
 genSimplePrim bid (MO_Cmpxchg width)   [dst]   [addr,old,new] = genCmpXchg bid width dst addr old new
@@ -4303,9 +4095,7 @@ evalArgs bid actuals
     evalArg actual = do
         platform <- getPlatform
         lreg <- newLocalReg $ cmmExprType platform actual
-        (instrs, bid1) <- stmtToInstrs bid $ CmmAssign (CmmLocal lreg) actual
-        -- The above assignment shouldn't change the current block
-        massert (isNothing bid1)
+        instrs <- stmtToInstrs bid $ CmmAssign (CmmLocal lreg) actual
         return (instrs, CmmReg $ CmmLocal lreg)
 
     newLocalReg :: CmmType -> NatM LocalReg
@@ -5289,7 +5079,7 @@ to base_lbl plus an entry. Using absolute entries with PIC would require
 target_lbl symbols to be resolved at link time, hence to be global labels
 (currently they are local labels).
 
-We use the block_id of the code containing the jump as `base_lbl`. It ensures
+We use as `base_lbl` the label of the Cmm block that ends in the jump. It ensures
 that target_lbl and base_lbl are close enough to each others, avoiding
 overflows.
 
@@ -5870,71 +5660,14 @@ invalidConversion :: Width -> Width -> NatM a
 invalidConversion from to =
   sorry $ "Invalid conversion operation from " ++ show from ++ " to " ++ show to
 
--- | This works on the invariant that all jumps in the given blocks are required.
---   Starting from there we try to make a few more jumps redundant by reordering
---   them.
---   We depend on the information in the CFG to do so so without a given CFG
---   we do nothing.
-invertCondBranches :: Maybe CFG  -- ^ CFG if present
-                   -> LabelMap a -- ^ Blocks with info tables
-                   -> [NatBasicBlock Instr] -- ^ List of basic blocks
-                   -> [NatBasicBlock Instr]
-invertCondBranches Nothing _       bs = bs
-invertCondBranches (Just cfg) keep bs =
-    invert bs
-  where
-    invert :: [NatBasicBlock Instr] -> [NatBasicBlock Instr]
-    invert (BasicBlock lbl1 ins:b2@(BasicBlock lbl2 _):bs)
-      | --pprTrace "Block" (ppr lbl1) True,
-        Just (jmp1,jmp2) <- last2 ins
-      , JXX cond1 target1 <- jmp1
-      , target1 == lbl2
-      --, pprTrace "CutChance" (ppr b1) True
-      , JXX ALWAYS target2 <- jmp2
-      -- We have enough information to check if we can perform the inversion
-      -- TODO: We could also check for the last asm instruction which sets
-      -- status flags instead. Which I suspect is worse in terms of compiler
-      -- performance, but might be applicable to more cases
-      , Just edgeInfo1 <- getEdgeInfo lbl1 target1 cfg
-      , Just edgeInfo2 <- getEdgeInfo lbl1 target2 cfg
-      -- Both jumps come from the same cmm statement
-      , transitionSource edgeInfo1 == transitionSource edgeInfo2
-      , CmmSource {trans_cmmNode = cmmCondBranch} <- transitionSource edgeInfo1
-
-      --Int comparisons are invertable
-      , CmmCondBranch (CmmMachOp op _args) _ _ _ <- cmmCondBranch
-      , Just _ <- maybeIntComparison op
-      , Just invCond <- maybeInvertCond cond1
-
-      --Swap the last two jumps, invert the conditional jumps condition.
-      = let jumps =
-              case () of
-                -- We are free the eliminate the jmp. So we do so.
-                _ | not (mapMember target1 keep)
-                    -> [JXX invCond target2]
-                -- If the conditional target is unlikely we put the other
-                -- target at the front.
-                  | edgeWeight edgeInfo2 > edgeWeight edgeInfo1
-                    -> [JXX invCond target2, JXX ALWAYS target1]
-                -- Keep things as-is otherwise
-                  | otherwise
-                    -> [jmp1, jmp2]
-        in --pprTrace "Cutable" (ppr [jmp1,jmp2] <+> text "=>" <+> ppr jumps) $
-           (BasicBlock lbl1
-            (dropTail 2 ins ++ jumps))
-            : invert (b2:bs)
-    invert (b:bs) = b : invert bs
-    invert [] = []
-
 genAtomicRMW
-  :: BlockId
-  -> Width
+  :: Width
   -> AtomicMachOp
   -> LocalReg
   -> CmmExpr
   -> CmmExpr
-  -> NatM (InstrBlock, Maybe BlockId)
-genAtomicRMW bid width amop dst addr n = do
+  -> NatM InstrBlock
+genAtomicRMW width amop dst addr n = do
     Amode amode addr_code <-
         if amop `elem` [AMO_Add, AMO_Sub]
         then getAmode addr
@@ -5944,28 +5677,26 @@ genAtomicRMW bid width amop dst addr n = do
     platform <- ncgPlatform <$> getConfig
 
     let dst_r    = getRegisterReg platform  (CmmLocal dst)
-    (code, lbl) <- op_code dst_r arg amode
-    return (addr_code `appOL` arg_code arg `appOL` code, Just lbl)
+    code <- op_code dst_r arg amode
+    return (addr_code `appOL` arg_code arg `appOL` code)
   where
     -- Code for the operation
     op_code :: Reg       -- Destination reg
             -> Reg       -- Register containing argument
             -> AddrMode  -- Address of location to mutate
-            -> NatM (OrdList Instr,BlockId) -- TODO: Return Maybe BlockId
+            -> NatM (OrdList Instr)
     op_code dst_r arg amode = do
         case amop of
           -- In the common case where dst_r is a virtual register the
           -- final move should go away, because it's the last use of arg
           -- and the first use of dst_r.
-          AMO_Add  -> return $ (toOL [ LOCK (XADD format (OpReg arg) (OpAddr amode))
-                                     , MOV format (OpReg arg) (OpReg dst_r)
-                                     ], bid)
-          AMO_Sub  -> return $ (toOL [ NEGI format (OpReg arg)
-                                     , LOCK (XADD format (OpReg arg) (OpAddr amode))
-                                     , MOV format (OpReg arg) (OpReg dst_r)
-                                     ], bid)
-          -- In these cases we need a new block id, and have to return it so
-          -- that later instruction selection can reference it.
+          AMO_Add  -> return $ toOL [ LOCK (XADD format (OpReg arg) (OpAddr amode))
+                                    , MOV format (OpReg arg) (OpReg dst_r)
+                                    ]
+          AMO_Sub  -> return $ toOL [ NEGI format (OpReg arg)
+                                    , LOCK (XADD format (OpReg arg) (OpAddr amode))
+                                    , MOV format (OpReg arg) (OpReg dst_r)
+                                    ]
           AMO_And  -> cmpxchg_code (\ src dst -> unitOL $ AND format src dst)
           AMO_Nand -> cmpxchg_code (\ src dst -> toOL [ AND format src dst
                                                       , NOT format dst
@@ -5976,20 +5707,13 @@ genAtomicRMW bid width amop dst addr n = do
         -- Simulate operation that lacks a dedicated instruction using
         -- cmpxchg.
         cmpxchg_code :: (Operand -> Operand -> OrdList Instr)
-                     -> NatM (OrdList Instr, BlockId)
+                     -> NatM (OrdList Instr)
         cmpxchg_code instrs = do
             lbl1 <- getBlockIdNat
             lbl2 <- getBlockIdNat
             tmp <- getNewRegNat format
 
-            --Record inserted blocks
-            --  We turn A -> B into A -> A' -> A'' -> B
-            --  with a self loop on A'.
-            addImmediateSuccessorNat bid lbl1
-            addImmediateSuccessorNat lbl1 lbl2
-            updateCfgNat (addWeightEdge lbl1 lbl1 0)
-
-            return $ (toOL
+            return $ toOL
                 [ MOV format (OpAddr amode) (OpReg eax)
                 , JXX ALWAYS lbl1
                 , NEWBLOCK lbl1
@@ -6000,45 +5724,34 @@ genAtomicRMW bid width amop dst addr n = do
                 `appOL` instrs (OpReg arg) (OpReg tmp) `appOL` toOL
                 [ LOCK (CMPXCHG format (OpReg tmp) (OpAddr amode))
                 , JXX NE lbl1
-                -- See Note [Introducing cfg edges inside basic blocks]
-                -- why this basic block is required.
+                -- A block's jumps end it: what follows in this one of the Cmm
+                -- is no part of the loop (#17334).
                 , JXX ALWAYS lbl2
                 , NEWBLOCK lbl2
-                ],
-                lbl2)
+                ]
     format = intFormat width
 
 -- | Count trailing zeroes
-genCtz :: BlockId -> Width -> LocalReg -> CmmExpr -> NatM (InstrBlock, Maybe BlockId)
-genCtz bid width dst src = do
+genCtz :: Width -> LocalReg -> CmmExpr -> NatM InstrBlock
+genCtz width dst src = do
   is32Bit <- is32BitPlatform
   if is32Bit && width == W64
-    then genCtz64_32 bid dst src
-    else (,Nothing) <$> genCtzGeneric width dst src
+    then genCtz64_32 dst src
+    else genCtzGeneric width dst src
 
 -- | Count trailing zeroes
 --
 -- 64-bit width on 32-bit architecture
 genCtz64_32
-  :: BlockId
-  -> LocalReg
+  :: LocalReg
   -> CmmExpr
-  -> NatM (InstrBlock, Maybe BlockId)
-genCtz64_32 bid dst src = do
+  -> NatM InstrBlock
+genCtz64_32 dst src = do
   RegCode64 vcode rhi rlo <- iselExpr64 src
   let dst_r = getLocalRegReg dst
   lbl1 <- getBlockIdNat
   lbl2 <- getBlockIdNat
   tmp_r <- getNewRegNat II64
-
-  -- New CFG Edges:
-  --  bid -> lbl2
-  --  bid -> lbl1 -> lbl2
-  --  We also changes edges originating at bid to start at lbl2 instead.
-  weights <- getCfgWeights
-  updateCfgNat (addWeightEdge bid lbl1 110 .
-                addWeightEdge lbl1 lbl2 110 .
-                addImmediateSuccessor weights bid lbl2)
 
   -- The following instruction sequence corresponds to the pseudo-code
   --
@@ -6063,7 +5776,7 @@ genCtz64_32 bid dst src = do
 
             , NEWBLOCK   lbl2
             ])
-  return (instrs, Just lbl2)
+  return instrs
 
 -- | Count trailing zeroes
 --
@@ -6583,8 +6296,8 @@ The constant 65536.0 (= 0x47800000 in float32 bit-pattern) is loaded
 via a MOV + MOVD, avoiding a memory load.
 -}
 
-genWordToFloat :: BlockId -> Width -> CmmFormal -> CmmActual -> NatM InstrBlock
-genWordToFloat bid width dst src = do
+genWordToFloat :: Width -> CmmFormal -> CmmActual -> NatM InstrBlock
+genWordToFloat width dst src = do
   is32Bit <- is32BitPlatform
   platform <- getPlatform
 
@@ -6651,25 +6364,13 @@ genWordToFloat bid width dst src = do
       lblSmall  <- getBlockIdNat
       lblAfter  <- getBlockIdNat
 
-      -- We're building a diamond CFG:
-      --   bid -> lblSmall -> lblAfter -> origSucc
-      --       \-> lblLarge ->/
-      -- addImmediateSuccessorNat moves bid's original successor to lblAfter,
-      -- then we fix up the other edges.
-      addImmediateSuccessorNat bid lblAfter
-      -- Small values (MSB clear, i.e. < 2^63) are assumed more common in
-      -- practice, hence the higher weight on the lblSmall edge.
-      updateCfgNat ( addWeightEdge bid     lblSmall  100
-                   . addWeightEdge bid     lblLarge   50
-                   . addWeightEdge lblSmall lblAfter   1
-                   . addWeightEdge lblLarge lblAfter   1
-                   . delEdge bid lblAfter )
-
       return $ appOL (code_src)
         $ toOL
         [ TEST srcFormat (OpReg src_r) (OpReg src_r)
         , JXX NEG lblLarge
-        -- Adding this label to allow optimizations to either invert condition or just eliminate
+        -- Small values (MSB clear, i.e. < 2^63) are assumed more common in
+        -- practice, and jumpWeights in GHC.CmmToAsm.BlockLayout takes the last
+        -- jump for the likelier.
         , JXX ALWAYS lblSmall
         , NEWBLOCK lblSmall
         , conv srcFormat (OpReg src_r) dst_r  -- direct conversion for src < 2^63

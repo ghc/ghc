@@ -308,3 +308,5 @@ test('T27538', normal, compile_and_run, ['-O'])
 
 test('FarIndex', [extra_ways(['optasm'])], compile_and_run, [''])
 test('SwitchSubword', [extra_ways(['optasm'])], compile_and_run, [''])
+test('JumpTableTailCalls', normal, compile_and_run, ['-O2'])
+

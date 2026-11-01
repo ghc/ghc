@@ -40,7 +40,6 @@ ncgX86_64 config = NcgImpl
    , ncgAllocMoreStack         = X86.allocMoreStack platform
    , ncgMakeFarBranches        = \_p _i bs -> pure bs
    , extractUnwindPoints       = X86.extractUnwindPoints
-   , invertCondBranches        = X86.invertCondBranches
    }
     where
       platform = ncgPlatform config
@@ -57,6 +56,7 @@ instance Instruction X86.Instr where
    mkLoadInstr             = X86.mkLoadInstr
    takeDeltaInstr          = X86.takeDeltaInstr
    isMetaInstr             = X86.isMetaInstr
+   swapJumps               = X86.swapJumps
    mkRegRegMoveInstr       = X86.mkRegRegMoveInstr
    takeRegRegMoveInstr     = X86.takeRegRegMoveInstr
    mkJumpInstr             = X86.mkJumpInstr
