@@ -107,6 +107,10 @@ shutdown_handler(int sig STG_UNUSED)
 static void
 backtrace_handler(int sig STG_UNUSED)
 {
+// TODO: We cannot currently use libdw functions in a signal handler, since
+// they use malloc/free, which cannot be used from a signal handler.
+// See issue #28071 about re-enabling this feature.
+#if 0
 #if USE_LIBDW
     LibdwSession *session = libdwInit();
     Backtrace *bt = libdwGetBacktrace(session);
@@ -117,6 +121,9 @@ backtrace_handler(int sig STG_UNUSED)
 #else
     fprintf(stderr, "This build does not support backtraces.\n");
 #endif
+#endif
+    const char msg[] = "\nCaught SIGQUIT; backtraces are currently disabled\n";
+    int r STG_UNUSED = write(2, msg, sizeof(msg) - 1);
 }
 
 /* -----------------------------------------------------------------------------
@@ -269,7 +276,7 @@ initDefaultHandlers(void)
         sysErrorBelch("warning: failed to install SIGPIPE handler");
     }
 
-    // Print a backtrace on SIGQUIT
+    // Print a backtrace on SIGQUIT; currently disabled, see #28071
     action.sa_handler = backtrace_handler;
     sigemptyset(&action.sa_mask);
     action.sa_flags = 0;
