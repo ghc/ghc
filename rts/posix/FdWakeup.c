@@ -111,8 +111,10 @@ void sendFdWakeup(int wakeup_fd_w)
     if (RTS_UNLIKELY(res < 0)) {
         /* Unlikely the pipe buffer will fill, but it would not be an error. */
         if (errno == EAGAIN) return;
-        sysErrorBelch("sendFdWakeup write");
-        stg_exit(EXIT_FAILURE);
+        /* We may be in a signal handler: no sysErrorBelch or stg_exit. */
+        const char msg[] = "sendFdWakeup: write failed\n";
+        int r STG_UNUSED = write(2, msg, sizeof(msg) - 1);
+        _exit(EXIT_FAILURE);
     }
 }
 
