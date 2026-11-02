@@ -365,6 +365,11 @@ test('T10017', [ when(opsys('mingw32'), skip)
                , req_ghc_smp
                , only_ways(threaded_ways), extra_run_opts('+RTS -N2 -RTS') ], compile_and_run, [''])
 
+test('UserSignalException',
+     [when(opsys('mingw32'), skip), when(arch('wasm32'), skip), js_skip,
+      omit_ghci, all_available_io_managers],
+     compile_and_run, [''])
+
 test('T11108', normal, compile_and_run, [''])
 
 test('GcStaticPointers', [ when(doing_ghci()
