@@ -691,11 +691,13 @@ void interruptIOManagerPoll(CapIOManager *iomgr USED_IF_PREEMPTION)
 #if defined(RTS_USER_SIGNALS)
 static void signal_handler(int sig, siginfo_t *info, void *p STG_UNUSED)
 {
+    int saved_errno = errno; /* We modify errno, so must save & restore */
     Capability *cap = getCapability(0);
     if (writeSignalInfoToPipe(sig, info, cap->iomgr->shared->signal_fd_w)) {
         RELAXED_ADD_ALWAYS(&cap->iomgr->shared->signals_pending, 1);
         interruptCapability(cap);
     }
+    errno = saved_errno;
 }
 
 
