@@ -211,6 +211,11 @@ documentation in this module for details regarding usage.
 Requesting a stack trace with ``SIGQUIT``
 -----------------------------------------
 
+.. note::
+    This is currently disabled, because ``libdw`` is not safe to use in a
+    signal handler. On ``SIGQUIT`` the runtime system only prints a message.
+    See :ghc-ticket:`28071`.
+
 On POSIX-compatible platforms GHC's runtime system (when built with ``libdw``
 support) will produce a stack trace on ``stderr`` when a ``SIGQUIT`` signal is
 received (on many systems this signal can be sent using :kbd:`Ctrl-\\`). For

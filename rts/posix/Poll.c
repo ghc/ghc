@@ -697,6 +697,7 @@ void interruptIOManagerPoll(CapIOManager *iomgr USED_IF_PREEMPTION)
 #if defined(RTS_USER_SIGNALS)
 static void signal_handler(int sig, siginfo_t *info, void *p STG_UNUSED)
 {
+    int saved_errno = errno; /* We modify errno, so must save & restore */
     /* See Note [signal handler data access] */
     int signal_fd_w = RELAXED_LOAD_ALWAYS(&iomgr_shared_signals.signal_fd_w);
     if (signal_fd_w >= 0 && writeSignalInfoToPipe(sig, info, signal_fd_w)) {
@@ -704,6 +705,7 @@ static void signal_handler(int sig, siginfo_t *info, void *p STG_UNUSED)
         Capability *cap = getCapability(0);
         interruptCapability(cap);
     }
+    errno = saved_errno;
 }
 
 

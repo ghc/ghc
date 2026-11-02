@@ -54,6 +54,7 @@ void interruptIOManagerFromSignalMIO(void)
 
 static void signal_handler(int sig, siginfo_t *info, void *p STG_UNUSED)
 {
+    int saved_errno = errno;
     /* We expect the fd to be reset to -1 during shutdown, which may be
      * concurrent with execution of this handler.
      * See Note [signal handler data access]
@@ -72,6 +73,7 @@ static void signal_handler(int sig, siginfo_t *info, void *p STG_UNUSED)
     // If the IO manager hasn't told us what the FD of the write end
     // of its pipe is, there's not much we can do here, so just ignore
     // the signal..
+    errno = saved_errno;
 }
 
 int installUserSignalHandlerMIO(int sig, int spi, sigset_t *mask,
