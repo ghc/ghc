@@ -24,6 +24,8 @@ void stopIOManagerMIO(void);
 void restartIOManagerMIO(Capability **cap);
 void notifyIOManagerCapabilitiesChangedMIO(Capability **cap);
 
+void interruptIOManagerFromSignalMIO(void);
+
 /* Signals */
 int installUserSignalHandlerMIO(int sig, int spi, sigset_t *mask,
                                 bool nocldstop);

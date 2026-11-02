@@ -33,10 +33,23 @@
 #include <stdlib.h>
 #include <unistd.h>
 
+#define IO_MANAGER_WAKEUP 0xff
 #define IO_MANAGER_DIE    0xfe
 
 void setTimerManagerControlFd(int fd) {
     RELAXED_STORE(&iomgr_shared_signals.timer_manager_control_wr_fd, fd);
+}
+
+void interruptIOManagerFromSignalMIO(void)
+{
+    int timer_control_fd =
+            RELAXED_LOAD(&iomgr_shared_signals.timer_manager_control_wr_fd);
+    if (0 <= timer_control_fd)
+    {
+        StgWord8 byte = IO_MANAGER_WAKEUP;
+        int ret STG_UNUSED; // nothing we can do if it fails
+        ret = write(timer_control_fd, &byte, 1);
+    }
 }
 
 static void signal_handler(int sig, siginfo_t *info, void *p STG_UNUSED)

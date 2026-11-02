@@ -27,7 +27,7 @@ typedef enum {
     NoStatus,    /* not finished yet */
     Success,     /* completed successfully */
     Killed,      /* uncaught exception */
-    Interrupted, /* stopped in response to a call to interruptStgRts */
+    Interrupted, /* stopped in response to ctl-c */
     HeapExhausted, /* out of memory */
     SchedulerStatus_End, /* last value in enum */
 } SchedulerStatus;
