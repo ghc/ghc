@@ -137,6 +137,14 @@ class Instruction instr where
 
 
 
+        -- | An instruction as a copy of it at the end of the given block has
+        --      it: with another label, if it defines one.
+        copyInstr
+                :: BlockId
+                -> instr
+                -> instr
+        copyInstr _ instr = instr
+
         -- | The instructions of a block that ends in @jcc t1; jmp t2@, with
         --      @jncc t2; jmp t1@ in their place, and t1 and t2. Nothing where
         --      the block ends otherwise or the backend cannot tell.

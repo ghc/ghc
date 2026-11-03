@@ -33,6 +33,7 @@ module GHC.CmmToAsm.X86.Instr
    , patchRegsOfInstr
    , patchJumpInstr
    , isMetaInstr
+   , copyInstr
    , swapJumps
    , isJumpishInstr
    , MinOrMax(..), MinMaxType(..)
@@ -61,6 +62,7 @@ import GHC.Platform
 import GHC.Platform.CpuFeatures
 
 import GHC.Cmm.CLabel
+import GHC.Types.Unique (getUnique)
 import GHC.Types.Basic (Alignment)
 import GHC.Cmm.DebugBlock (UnwindTable)
 import GHC.Utils.Misc ( HasDebugCallStack )
@@ -1174,6 +1176,11 @@ isMetaInstr instr
         UNWIND{}        -> True
         DELTA{}         -> True
         _               -> False
+
+copyInstr :: BlockId -> Instr -> Instr
+copyInstr bid (UNWIND lbl table) = UNWIND lbl' table
+  where lbl' = mkAsmTempDerivedLabel lbl (mkFastString ('_' : show (getUnique bid)))
+copyInstr _   instr              = instr
 
 -- The inverted condition holds exactly where the old one does not, whatever set
 -- the flags.

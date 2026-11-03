@@ -6,7 +6,8 @@
 // than f's. Static prediction took that edge for the false one, as it did not
 // end at t, and had c placed after the test. f (2222) is to come after the test
 // and before c (1111), as without -fasm-shortcutting (jumpWeights in
-// GHC.CmmToAsm.BlockLayout).
+// GHC.CmmToAsm.BlockLayout). -fno-asm-copy-small-blocks keeps layout from copying
+// f and c over the jumps to them.
 //
 // The tests of b give t and f a second predecessor each, so that the
 // control-flow optimisation neither inverts the test nor merges f into the

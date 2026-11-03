@@ -52,5 +52,10 @@ initNCGConfig dflags this_mod = NCGConfig
                               && not (osMachOTarget $ platformOS $ targetPlatform dflags)
                               -- Nor tried on Darwin since #21972, which
                               -- shortcutBranches no longer causes
+   , ncgCopySmallBlocks     = gopt Opt_AsmCopySmallBlocks dflags && gopt Opt_CfgBlocklayout dflags
+                              && gopt Opt_CmmStaticPred dflags
+                              -- It finds the jumps that are worth a copy
+                              && platformArch (targetPlatform dflags) == ArchX86_64
+                              -- The copies are measured there alone
    , ncgEnableInterModuleFarJumps = gopt Opt_InterModuleFarJumps dflags
    }

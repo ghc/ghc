@@ -686,6 +686,7 @@ data GeneralFlag
    | Opt_CmmElimCommonBlocks
    | Opt_CmmControlFlow
    | Opt_AsmShortcutting
+   | Opt_AsmCopySmallBlocks
    | Opt_InterModuleFarJumps
    | Opt_OmitYields
    | Opt_FunToThunk                -- deprecated
@@ -693,7 +694,7 @@ data GeneralFlag
    | Opt_DmdTxDictSel              -- ^ deprecated, no effect and behaviour is now default.
                                    -- Allowed switching of a special demand transformer for dictionary selectors
    | Opt_Loopification             -- See Note [Self-recursive tail calls]
-   | Opt_CfgBlocklayout            -- ^ Has no effect.
+   | Opt_CfgBlocklayout            -- ^ Allow the copies of Opt_AsmCopySmallBlocks.
    | Opt_WeightlessBlocklayout     -- ^ Deprecated, has no effect.
    | Opt_CprAnal
    | Opt_WorkerWrapper
@@ -962,6 +963,7 @@ optimisationFlags = EnumSet.fromList
    , Opt_CmmSink
    , Opt_CmmElimCommonBlocks
    , Opt_AsmShortcutting
+   , Opt_AsmCopySmallBlocks
    , Opt_InterModuleFarJumps
    , Opt_FunToThunk
    , Opt_DmdTxDictSel

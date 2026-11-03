@@ -210,6 +210,12 @@ x86_64_grep('SinkHeapCheck',
             r'(I64\[\w+::P64 \+ \d+\] \+ I64\[\w+::P64 \+ \d+\])',
             '-ddump-cmm-sink -dsuppress-all -dsuppress-uniques')
 
+x86_64_grep('CopyLoopHeads', r'(cmpq \$1000003,|imulq \$5555,)', '-ddump-asm -g')
+test('CopyLoopHeadsOff',
+     [extra_files(['CopyLoopHeads.hs']),
+      optasm_x86_64, grep_errmsg(r'(cmpq \$1000003,|imulq \$5555,)', [1])],
+     multimod_compile, ['CopyLoopHeads', '-ddump-asm -fno-asm-copy-small-blocks'])
+
 # x86-64 ELF
 test('T28138',
      [cmm_src, only_ways(['normal']), unless(arch('x86_64'), skip),
@@ -222,4 +228,9 @@ test('DebugShortcutBlock',
       when(opsys('darwin') or opsys('mingw32'), skip),
       multiline_grep_errmsg(r'src<DebugShortcutBlock.hs:21:21-70>')],
      compile, ['-O2 -g -ddump-debug'])
+test('DebugUnwindNewBlock',
+     [only_ways(['normal']), unless(arch('x86_64'), skip),
+      when(opsys('darwin') or opsys('mingw32'), skip),
+      multiline_grep_errmsg(r'Sp=Just Sp\+16\}\],\s*pp-blk')],
+     compile, ['-O -g -ddump-debug'])
 test('T27915', normal, compile, ['-O'])

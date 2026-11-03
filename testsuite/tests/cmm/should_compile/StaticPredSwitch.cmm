@@ -4,6 +4,7 @@
 // that jumps back, and not the loop's entry, is to fall through into the head,
 // so that no iteration takes a jump beside the table's: its addition of 1111
 // then comes before the head's mask by 7 (pred_LEH in GHC.CmmToAsm.CFG).
+// -fno-asm-copy-small-blocks keeps layout from copying the head into the entry.
 pred_switch (W_ x, W_ n, W_ b) {
   n = n + b;
  head:

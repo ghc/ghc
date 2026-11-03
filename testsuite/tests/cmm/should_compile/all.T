@@ -25,12 +25,13 @@ test('T24474-cmm-opt-order', cmm_src, compile, ['-optc-DFOO '
                                                 '-optCmmP-UFOO '
                                                 '-optCmmP-UBAR '
                                                 '-optc-DBAR'])
+x86_64_grep('JumpTableFixup', r'(imulq \$3,)', '-ddump-asm', cmm_src)
 x86_64_grep('StaticPredShortcut', r'leaq (1111|2222)\(',
-            '-fasm-shortcutting -ddump-asm', cmm_src)
+            '-fasm-shortcutting -fno-asm-copy-small-blocks -ddump-asm', cmm_src)
 test('cmm_div_load', [cmm_src, unless(arch('i386'), skip)], compile,
      ['-no-hs-main -O'])
 x86_64_grep('StaticPredSwitch', r'(addq \$1111,|andl \$7,)',
-            '-ddump-asm', cmm_src)
+            '-fno-asm-copy-small-blocks -ddump-asm', cmm_src)
 # On riscv64 and loongarch64 no comparison is narrowed, see cmmMachOpFoldM in
 # GHC.Cmm.Opt
 test('cmm_fold_lit', [cmm_src, only_ways(['optasm']), when(wordsize(32), skip),

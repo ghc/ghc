@@ -40,8 +40,9 @@ import GHC.Types.Unique.DSM (UniqDSM)
   * After we convert Cmm to Asm, tell by it how often the last two jumps of each
     block are taken (`jumpWeights`).
   * Feed these weights into `sequenceTop` in this module, which orders the
-    blocks (Note [Chain based CFG serialization]) and drops the jumps to the
-    block that comes next.
+    blocks (Note [Chain based CFG serialization]), drops the jumps to the block
+    that comes next, and copies short blocks, loop heads above all, over other
+    jumps to them (Note [Copying small blocks]).
 
   Without static prediction all jumps weigh the same.
 
@@ -87,6 +88,51 @@ import GHC.Types.Unique.DSM (UniqDSM)
   order of register allocation.
 
   -}
+
+
+{- Note [Copying small blocks]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Of the jumps to a block, layout can let one fall through. Where a block's last
+jump stays, endBlocks puts a copy of the block it goes to in its place, if that
+is short for how often the jump is taken. Most is gained at a loop's head:
+layout lets a back edge fall into it, as a rule (pred_LEH in GHC.CmmToAsm.CFG),
+and makes the others jump, the loop's entry once a run, every other back edge
+once an iteration. At the loop's entry a copy of the head saves the jump into
+the loop, and at the source of a back edge it rotates the loop for that edge. No
+path executes more instructions than it would without the copies: the copy's
+branches stand for the jump and for the block's own.
+
+A copy's last jump can give way to a copy in turn, as that of a loop's head to
+one of the loop's exit, and is taken to weigh as much as that of the block
+copied. The copies at the end of one block have together at most maxCopied
+instructions. Those in the place of a jump taken w times each time the procedure
+runs have at most about 16 * w, so that the code does not grow for jumps that
+seldom run: with 10 in place of 16 megaparsec's choice ran 0.6% more
+instructions, on GHC 10.1.20261219. Three are copied even so, as a jump that
+runs often can be predicted to be rare: with 0 in place of 3 megaparsec's
+reachOffsetNoLine ran 1.15% more. Nothing is copied over a jump that by the
+prediction never runs, as one that only a failed heap or stack check leads to.
+
+A block that jumps to another ends with the registers and the stack that the
+other starts with, so the copies need no register allocation.
+-}
+
+-- | The most instructions that the copies at the end of a block have, counted
+-- before their last jumps go: as many as the heads of the loops of (^)
+-- (GHC.Real's powImpl), without whose copies nofib's x2n1 ran 0.86% more
+-- instructions, on GHC 10.1.20261107.
+maxCopied :: Double
+maxCopied = 10
+
+-- | The blocks short enough to be copied over a jump to them, each with its
+-- number of instructions. Note [Copying small blocks]
+copiedBlocks :: Instruction instr
+             => [NatBasicBlock instr] -> LabelMap (Double, [instr])
+copiedBlocks blocks = mapFromList
+  [ (lbl, (size, ins))
+  | BasicBlock lbl ins <- blocks
+  , let !size = fromIntegral (count (not . isMetaInstr) ins)
+  , size <= maxCopied ]
 
 -- | The blocks, given in a list and by their labels, chain after chain, in the
 -- order of the chains' first blocks. The target of an edge comes right after
@@ -198,28 +244,45 @@ lastTarget ins
 -- where control falls through to the target. Two last jumps @jcc t1; jmp t2@
 -- reach t1 by one jump and t2 by two, so they become @jncc t2@ where control
 -- falls through to t1, and @jncc t2; jmp t1@ where t2 is the likelier target.
+-- A last jump that stays gives way to the copy of a short block
+-- (Note [Copying small blocks]).
 endBlocks :: Instruction instr
           => LabelMap a -- ^ Keys indicate an info table on the block.
           -> (BlockId -> (Double, Double)) -- ^ 'jumpWeights'
+          -> LabelMap (Double, [instr]) -- ^ 'copiedBlocks'
           -> [NatBasicBlock instr] -> [NatBasicBlock instr]
-endBlocks info taken blocks = go blocks
+endBlocks info taken copies blocks = go blocks
   where
     go [] = []
     go (BasicBlock lbl ins0 : todo) = BasicBlock lbl ins1 : done
       where
         !done = go todo
-        !ins1 = end ins0
+        !ins1 = end maxCopied copies lbl ins0
 
-        end ins
+        -- the instructions of the given block, or their copy, with copies
+        -- of the short blocks at their end that have at most room instructions
+        end room short from ins
           | Just rest <- withoutLast ins = rest
           | Just (t1, t2, swapped) <- swapJumps ins
           = case withoutLast swapped of
               Just rest -> rest
-              Nothing | (w2, near t2) > (w1, near t1) -> swapped
-              _         -> ins
-          | otherwise = ins
+              Nothing | (w2, near t2) > (w1, near t1) -> stay w1 swapped
+              _         -> stay w2 ins
+          | otherwise = stay w2 ins
           where
-            (w1, w2) = taken lbl
+            (w1, w2) = taken from
+            -- given how often the last jump is taken
+            stay w code
+              | w > 0, Just to <- lastTarget code
+              , Just (size, copied) <- mapLookup to short
+              -- the half is for the rounding of weights
+              , let left = min room (max 3 (16.5 * w)) - size
+              , left >= 0
+              -- no block twice, for the labels of its unwinding rules
+              -- (copyInstr)
+              = dropTail 1 code ++
+                end left (mapDelete to short) to (map (copyInstr lbl) copied)
+              | otherwise = code
             -- Of two that weigh the same, the one that stands before the block,
             -- or is it, the nearer of two: the edges of a loop's last branch
             -- can weigh the same, as all do without static prediction, and
@@ -262,8 +325,10 @@ sequenceTop
 sequenceTop _       _     top@(CmmData _ _) = pure top
 sequenceTop ncgImpl taken (CmmProc info lbl live (ListGraph blocks)) = do
     let config = ncgConfig ncgImpl
+        copies | ncgCopySmallBlocks config = copiedBlocks blocks
+               | otherwise = mapEmpty
 
     far_blocks <- ncgMakeFarBranches ncgImpl (ncgPlatform config) info $
-                  endBlocks info taken $
+                  endBlocks info taken copies $
                   {-# SCC layoutBlocks #-} sequenceBlocks info taken blocks
     pure $ CmmProc info lbl live $ ListGraph far_blocks

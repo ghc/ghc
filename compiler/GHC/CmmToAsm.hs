@@ -24,7 +24,8 @@
 --
 -- Finally, we order the basic blocks of the function so as to minimise
 -- the number of jumps between blocks, by utilising fallthrough wherever
--- possible.
+-- possible. On x86-64, short blocks, loop heads above all, are then copied over
+-- jumps to them (Note [Copying small blocks] in GHC.CmmToAsm.BlockLayout).
 --
 -- The machine-dependent bits are generally contained under
 --  GHC/CmmToAsm/<Arch>/* and generally breaks down as follows:
@@ -187,7 +188,7 @@ unwinding tables (with the extractUnwindPoints function in NcgImpl).
 
 We accumulate the produced unwind tables over the procedures of a CmmGroup in
 the ngs_unwinds field of NativeGenAcc. This is a list which contains an entry for
-each block that is emitted, in the order of the code, containing
+each block of the Cmm that is emitted, in the order of the code, containing
 a list of unwinding points (e.g. a label and an associated unwinding table).
 
 See also Note [What is this unwinding business?] in "GHC.Cmm.DebugBlock".
@@ -601,8 +602,17 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
             -- evaluated, or it would keep the code alive
             points = [ seqList uws (lbl, uws)
                      | CmmProc _ _ _ (ListGraph blocks) <- sequenced
-                     , BasicBlock lbl instrs <- blocks
-                     , let uws = extractUnwindPoints ncgImpl instrs ]
+                     , (lbl, uws) <- ofCmm blocks ]
+            -- cmmDebugLink looks up the blocks of the Cmm alone. The points of
+            -- the others, such as a fixup block of the allocator that ends in
+            -- a copy of a small block, go to the block before them in the code.
+            ofCmm [] = []
+            ofCmm (BasicBlock lbl instrs : rest)
+              = (lbl, concatMap (extractUnwindPoints ncgImpl)
+                                (instrs : [ is | BasicBlock _ is <- new ]))
+                : ofCmm others
+              where
+                (new, others) = break ((`mapMember` dbgMap) . blockId) rest
 
         return  ( us_seq
                 , fileIds'

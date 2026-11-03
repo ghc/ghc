@@ -282,6 +282,23 @@ as such you shouldn't need to set any of them explicitly. A flag
     Enables some control flow optimisations in the Cmm code
     generator, merging basic blocks and avoiding jumps right after jumps.
 
+.. ghc-flag:: -fasm-copy-small-blocks
+    :shortdesc: Copy short blocks of code over jumps to them. Implied by :ghc-flag:`-O`.
+    :type: dynamic
+    :reverse: -fno-asm-copy-small-blocks
+    :category:
+
+    :default: off but enabled by :ghc-flag:`-O`.
+    :since: 10.2.1
+
+    This copies, at the assembly stage of the code generator, short blocks
+    of code, above all the tests at the heads of loops, over jumps to them
+    that remain after code layout. This saves the jumps, at the cost of larger
+    code.
+
+    This flag has an effect only together with :ghc-flag:`-fblock-layout-cfg` and
+    :ghc-flag:`-fcmm-static-pred`, and only on x86-64.
+
 .. ghc-flag:: -fasm-shortcutting
     :shortdesc: Enable shortcutting on assembly. Implied by :ghc-flag:`-O2`.
     :type: dynamic
@@ -301,7 +318,7 @@ as such you shouldn't need to set any of them explicitly. A flag
     and x86-64.
 
 .. ghc-flag:: -fblock-layout-cfg
-    :shortdesc: Has no effect. Implied by :ghc-flag:`-O`.
+    :shortdesc: Let block layout copy small blocks. Implied by :ghc-flag:`-O`.
     :type: dynamic
     :reverse: -fno-block-layout-cfg
     :category:
@@ -310,7 +327,8 @@ as such you shouldn't need to set any of them explicitly. A flag
 
     This flag used to choose between two algorithms for code layout. There is
     one now, which uses the estimate of :ghc-flag:`-fcmm-static-pred` where that
-    is on.
+    is on. This flag allows the copies of small blocks that
+    :ghc-flag:`-fasm-copy-small-blocks` asks for.
 
 .. ghc-flag:: -fblock-layout-weights
     :shortdesc: *(deprecated)* Has no effect.

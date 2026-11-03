@@ -229,7 +229,7 @@ insertMultiNE :: Ord k => k -> a -> Map.Map k (NonEmpty a) -> Map.Map k (NonEmpt
 insertMultiNE k v = Map.insertWith (const (v NE.<|)) k (NE.singleton v)
 
 -- | Sets position and unwind table fields in the debug block tree according to
--- native generated code: the emitted blocks with their unwind points,
+-- native generated code: the emitted blocks of the Cmm with their unwind points,
 -- in the order of the code (that actually matters for DWARF generation).
 cmmDebugLink :: [(Label, [UnwindPoint])] -> [DebugBlock] -> [DebugBlock]
 cmmDebugLink emitted blocks = concatMap link blocks

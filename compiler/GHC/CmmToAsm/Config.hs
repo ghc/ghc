@@ -43,6 +43,7 @@ data NCGConfig = NCGConfig
    , ncgDwarfSourceNotes      :: !Bool            -- ^ Enable GHC-specific source note DIEs
    , ncgCmmStaticPred         :: !Bool            -- ^ Enable static control-flow prediction
    , ncgEnableShortcutting    :: !Bool            -- ^ Enable shortcutting (don't jump to blocks that only jump to another)
+   , ncgCopySmallBlocks       :: !Bool            -- ^ Copy short blocks over jumps to them
    , ncgEnableInterModuleFarJumps:: !Bool            -- ^ Use far-jumps for cross-module jumps.
    , ncgLa664Enabled          :: !Bool            -- ^ la664 is equal to isav1.1
    }

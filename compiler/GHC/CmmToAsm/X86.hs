@@ -46,6 +46,7 @@ instance Instruction X86.Instr where
    mkLoadInstr             = X86.mkLoadInstr
    takeDeltaInstr          = X86.takeDeltaInstr
    isMetaInstr             = X86.isMetaInstr
+   copyInstr               = X86.copyInstr
    swapJumps               = X86.swapJumps
    mkRegRegMoveInstr       = X86.mkRegRegMoveInstr
    takeRegRegMoveInstr     = X86.takeRegRegMoveInstr
