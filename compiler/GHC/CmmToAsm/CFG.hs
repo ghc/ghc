@@ -3,13 +3,7 @@
 --
 
 module GHC.CmmToAsm.CFG
-    ( staticPredCfg,
-      Estimate(..)
-
-    --Construction/Misc
-    , pprEdgeWeights
-
-     )
+    ( staticPredCfg, Estimate(..), BlockFreqs, pprEdgeWeights )
 where
 
 import GHC.Prelude
@@ -109,6 +103,9 @@ data Estimate = Estimate
     -- ^ how many times control goes from a block straight to another then,
     -- where there is an edge
   }
+
+-- | 'blockFreq', or Nothing without static prediction.
+type BlockFreqs = Maybe (BlockId -> Double)
 
 -- | A block in the search of 'staticPredCfg'.
 data Visit
@@ -271,8 +268,9 @@ which one recurses, carried down to the CFG, which takes many changes.
 {- Note [Frequencies before register allocation]
    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Static prediction (staticPredCfg) estimates block frequencies only under
--fcmm-static-pred, before register allocation. Layout places the blocks by the
-estimate.
+-fcmm-static-pred, before register allocation. allocateBlocks in
+GHC.CmmToAsm.Reg.Linear orders the blocks by the estimate, and layout places
+them by it.
 The rest of the code that depends on how often a block runs, at -O0 all of it,
 uses stand-ins. Once the estimate is computed in a Cmm pass, as Note [Static
 Branch Prediction] proposes, these could use it instead:
@@ -280,11 +278,14 @@ Branch Prediction] proposes, these could use it instead:
  * GHC.Cmm.LayoutStack's unlikelyOnlyBlocks finds the blocks behind unlikely
    branches alone.
 
+ * The estimate's loops would give allocateBlocks a better order than the SCCs.
+
  * pushedOut in GHC.CmmToAsm.Reg.Linear takes a block in a cyclic SCC to run
    more often than any outside.
 
  * Where several blocks give a vreg different destinations, rc_later in
-   GHC.CmmToAsm.Reg.Linear.Base has them in the order of the SCCs.
+   GHC.CmmToAsm.Reg.Linear.Base has them in the order of the SCCs; an order by
+   the allocator's estimate moved benchmarks both ways.
 
  * regClobbers in GHC.CmmToAsm.Reg.Linear counts every write, those in the
    blocks that follow a failed heap or stack check too; counting a write only

@@ -1,0 +1,35 @@
+#include "Cmm.h"
+
+// The loop of T27800 with a second continuation that enters it, one that
+// nothing runs. The code generator keeps it for its info table (cmmToCmm in
+// GHC.Cmm.GenericOpt), but static prediction does not reach it (#28088). It
+// waits for the block it jumps to (allocateBlocks in GHC.CmmToAsm.Reg.Linear),
+// so that the loop exchanges no registers, and there are two moves at joins,
+// one for each continuation's jump into the loop.
+
+helper (W_ x) { return (x + 1); }
+
+T27800_dead (W_ k, W_ n)
+{
+    W_ acc; acc = 0;
+    if (0 == 1) { goto dead; }
+    goto check;
+check:
+    if (n == 12345678) { goto slow; }
+    goto body;
+body:
+    acc = acc + n;
+    n = n - k;
+    if (n == 0) { goto done; }
+    goto check;
+slow:
+    (W_ r) = call helper(acc);
+    acc = r;
+    goto body;
+dead:
+    (W_ d) = call helper(k);
+    acc = d;
+    goto body;
+done:
+    return (acc);
+}

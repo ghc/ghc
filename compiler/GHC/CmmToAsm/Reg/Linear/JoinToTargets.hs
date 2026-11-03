@@ -100,14 +100,20 @@ is, in a register, in its slot or in both. Every jump into the block that is
 processed later is made to conform to that assignment by fixup code
 (fixupInstrs), whatever its own assignment and however often its edge runs. So
 the order in which a block's predecessors are allocated decides where the moves
-run. The blocks come in dependency order, the path into a loop before the loop's
-body, and a loop's head takes the registers of the path into it. Its back edge
+run. Except where allocateBlocks in GHC.CmmToAsm.Reg.Linear moves them, the
+blocks come in dependency order, the path into a loop before the loop's body, so
+that a loop's head takes the registers of the path into it, and its back edge
 pays for any difference at every iteration. The preferences of Note [Which
 register to take] there, and the moves that pushedOut there keeps, work to keep
 a loop's values in its head's registers.
 
-BUG TODO #27800: a return continuation that enters a loop is allocated before
-the loop, whose edges can then run fixup code at every iteration.
+BUG TODO #27800: a return continuation that enters a loop through another
+block is still allocated before the loop, and so is, without estimated
+frequencies (-fno-cmm-static-pred, as at -O0), one that enters a loop
+calling a C function. The edges of the loop can then run fixup code at every
+iteration. Taking the entry first and then, after each SCC, one with a block
+whose entry assignment is recorded, a cyclic one first, was tried and made
+nofib's fannkuch-redux run 13% more instructions.
 -}
 
 -- | Whether the second assignment has every vreg of the first where the first

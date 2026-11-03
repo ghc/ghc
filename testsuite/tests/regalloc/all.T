@@ -24,6 +24,8 @@ x86_64_grep('loop_vars', r'^(\(\d+, \d+, \d+, \d+, \d+, \d+\))$',
 x86_64_grep('T27981_r1', r'^\((?!0, 0, 0,)(\d+, \d+, \d+),',
             '-ddump-asm-stats', cmm_src, way='normal')
 x86_64_grep('JoinSwap', r'(xchgq|\(%rsp\))', '-ddump-asm', cmm_src, way='normal')
+x86_64_grep('T27800_dead', r'(xchgq|\(%rsp\)|^\(0, 0, 0, \d+, \d+,)',
+            '-finfo-table-map -ddump-asm -ddump-asm-stats', cmm_src)
 x86_64_grep('saved_across_call', r'(movq %(?:rbx,%\w+|(?!r14)\w+,%rbx))', '-ddump-asm',
             cmm_src)
 x86_64_grep('loop_var_call_args', r'^\(\d+, \d+, \d+, (?![01],)(\d+),',
@@ -34,3 +36,11 @@ x86_64_grep('loop_var_next', r'^\(\d+, \d+, \d+, (?!0,)(\d+),',
 x86_64_grep('loop_value_in_R1',
             r'^\((?!0, [01], [01], [01], 0, [0-4]\))(\d.*)\)',
             '-ddump-asm-stats', cmm_src)
+test('T27800_calls',
+     [ unless(have_ncg(), skip),
+       # its registers give it other counts
+       when(arch('i386'), skip),
+       only_ways(['optasm']),
+       grep_errmsg(r'^\(\d+, \d+, \d+, (?![0-5],)(\d+),', [1]) ],
+     compile,
+     ['-ddump-asm-stats'])

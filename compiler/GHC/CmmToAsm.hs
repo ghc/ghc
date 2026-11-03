@@ -442,8 +442,9 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                 Opt_D_dump_opt_cmm "Optimised Cmm" FormatCMM
                 (pprCmmGroup platform [opt_cmm])
 
-        -- how often blocks and edges run, for layout, where static prediction is
-        -- on (-fcmm-static-pred, at -O and -O2)
+        -- how often blocks and edges run, for the linear allocator and for
+        -- layout, where static prediction is on (-fcmm-static-pred, at -O and
+        -- -O2)
         let !estimate = case opt_cmm of
               CmmProc _ _ _ graph | ncgCmmStaticPred config
                 -> Just (staticPredCfg graph)
@@ -468,6 +469,7 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
         let split = maybe [] (`splitBlocks` native) estimate
             !nodes = mapFromList [ (piece, node) | (node, _, piece) <- split ]
             nodeOf b = mapFindWithDefault b b nodes
+            allocFreqs = (. nodeOf) . blockFreq <$> estimate
             weights = maybe (const (1, 1)) (`jumpWeights` split) estimate
 
         -- tag instructions with register liveness information
@@ -535,7 +537,7 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                         = {-# SCC "RegAlloc-linear" #-}
                           runUniqueDSM usGen
                           $ liftM unzip
-                          $ mapM (Linear.regAlloc ncgImpl)
+                          $ mapM (Linear.regAlloc ncgImpl allocFreqs)
                                  withLiveness
 
                 putDumpFileMaybe logger

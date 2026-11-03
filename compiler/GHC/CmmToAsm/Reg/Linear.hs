@@ -9,7 +9,7 @@
 
 {-
 The registers of a procedure are allocated block by block, in the order
-of the SCCs. The walk over a block keeps the free registers and
+of 'allocateBlocks'. The walk over a block keeps the free registers and
 the register, the stack slot or both of each vreg ('RA_State'). 'raInsn' drops
 a move of a value that nothing reads and most of those whose source dies,
 and 'genRaInsn' has the steps for the other instructions; Note [Which register
@@ -57,7 +57,10 @@ import qualified GHC.Data.Word64Map.Strict as M
 import GHC.Platform
 import Data.Maybe
 import Data.List (sortOn, union)
+import qualified Data.Map.Strict as Map
+import Data.Ord (Down (..))
 import Control.Monad
+import GHC.CmmToAsm.CFG (BlockFreqs)
 
 -- -----------------------------------------------------------------------------
 -- Top level of the register allocator
@@ -67,26 +70,25 @@ import Control.Monad
 regAlloc
         :: Instruction instr
         => NcgImpl statics instr jumpDest
+        -> BlockFreqs
         -> LiveCmmDecl statics instr
         -> UniqDSM ( NatCmmDecl statics instr
                    , Maybe RegAllocStats )
 
-regAlloc _ (CmmData sec d)
+regAlloc _ _ (CmmData sec d)
         = return
                 ( CmmData sec d
                 , Nothing )
 
-regAlloc ncgImpl (CmmProc info lbl live sccs)
+regAlloc ncgImpl freqs (CmmProc info lbl live sccs)
         = do
                 !(!final_blocks, !stats, !stack_use)
                         <- linearRegAlloc (ncgConfig ncgImpl)
-                                          (allocatableRegs ncgImpl)
+                                          (allocatableRegs ncgImpl) freqs
                                           info sccs
 
-                -- the later passes take the entry point from the front
-                let front = sortOn ((/= head (li_entries info)) . blockId)
-                    proc = CmmProc (li_statics info) lbl live
-                                   (ListGraph (front final_blocks))
+                let proc = CmmProc (li_statics info) lbl live
+                                   (ListGraph final_blocks)
                     extra_stack = stack_use - maxSpillSlots ncgImpl
 
                 proc' <- if extra_stack > 0
@@ -105,17 +107,19 @@ linearRegAlloc
         :: Instruction instr
         => NCGConfig
         -> [RealReg] -- ^ the allocatable registers
+        -> BlockFreqs -- ^ each block's estimated frequency
         -> LiveInfo
         -> [SCC (LiveBasicBlock instr)]
               -- ^ instructions annotated with liveness
         -> UniqDSM ([NatBasicBlock instr], RegAllocStats, Int)
 
-linearRegAlloc config regs info sccs
+linearRegAlloc config regs freqs info sccs
  = UDSM $ \us -> do
-    let !loops = [ bs | CyclicSCC bs <- sccs ]
+    let -- found once for both users: twice, the compiler ran 0.07% more
+        -- instructions compiling T9961 at -O0
+        !loops = [ bs | CyclicSCC bs <- sccs ]
         !(!blocks, RA_State { ra_stack = stack, ra_stats = stats, ra_us = us' })
-            = runR ctx us $
-              linearRA_SCCs (li_entries info) (li_regs info) [] sccs
+            = runR ctx us $ allocateBlocks freqs info loops sccs
         blocks_moves = [ (b, moveDests instrs)
                        | b@(BasicBlock _ instrs) <- flattenSCCs sccs ]
         clobbers = regClobbers blocks_moves
@@ -133,78 +137,6 @@ linearRegAlloc config regs info sccs
                 , rc_initFree  = mkRealRegs regs
                 , rc_config    = config }
      in DUniqResult (blocks, stats, getStackUse stack) us'
-
-
-linearRA_SCCs :: Instruction instr
-              => [BlockId]
-              -> BlockMap Regs
-              -> [NatBasicBlock instr]
-              -> [SCC (LiveBasicBlock instr)]
-              -> RegM [NatBasicBlock instr]
-
-linearRA_SCCs _ _ blocksAcc []
-        = return $ reverse blocksAcc
-
-linearRA_SCCs entry_ids block_live blocksAcc (AcyclicSCC block : sccs)
- = do   blocks' <- processBlock block
-        linearRA_SCCs entry_ids block_live
-                ((reverse blocks') ++ blocksAcc)
-                sccs
-
-linearRA_SCCs entry_ids block_live blocksAcc (CyclicSCC blocks : sccs)
- = do
-        blockss' <- process entry_ids block_live blocks
-        linearRA_SCCs entry_ids block_live
-                (reverse (concat blockss') ++ blocksAcc)
-                sccs
-
-{- from John Dias's patch 2008/10/16:
-   The linear-scan allocator sometimes allocates a block
-   before allocating one of its predecessors, which could lead to
-   inconsistent allocations. Make it so a block is only allocated
-   if a predecessor has set the "incoming" assignments for the block, or
-   if it's the procedure's entry block.
-
-   BL 2009/02: Careful. If the assignment for a block doesn't get set for
-   some reason then this function will loop. We should probably do some
-   more sanity checking to guard against this eventuality.
--}
-
-process :: forall instr. Instruction instr
-        => [BlockId]
-        -> BlockMap Regs
-        -> [GenBasicBlock (LiveInstr instr)]
-        -> RegM [[NatBasicBlock instr]]
-process entry_ids _ =
-    \blocks -> go blocks [] (return []) False
-  where
-    go :: [GenBasicBlock (LiveInstr instr)]
-       -> [GenBasicBlock (LiveInstr instr)]
-       -> [[NatBasicBlock instr]]
-       -> Bool
-       -> RegM [[NatBasicBlock instr]]
-    go [] []         accum _madeProgress
-      = return $ reverse accum
-
-    go [] next_round accum madeProgress
-      | not madeProgress
-          {- BUGS: There are so many unreachable blocks in the code the warnings are overwhelming.
-             pprTrace "RegAlloc.Linear.Main.process: no progress made, bailing out."
-                (  text "Unreachable blocks:"
-                $$ vcat (map ppr next_round)) -}
-      = return $ reverse accum
-
-      | otherwise
-      = go next_round [] accum False
-
-    go (b@(BasicBlock id _) : blocks) next_round accum madeProgress
-      = do
-          block_assig <- getBlockAssigR
-          if isJust (lookupBlockAssignment id block_assig) || id `elem` entry_ids
-            then do b' <- processBlock b
-                    go blocks next_round (b' : accum) True
-
-            else do go blocks (b : next_round) accum madeProgress
 
 -- | The sets of real registers that some instruction writes, each with the
 -- virtual registers live past such an instruction: one given a register of the
@@ -299,6 +231,108 @@ moveDests = foldr add emptyUFM
           RegVirtual w | Just end <- lookupUFM dests w -> end
           _                                            -> d
       | otherwise = dests
+
+-- | Allocate the blocks. The first jump allocated into a block fixes
+-- the registers it starts with (Note [The first jump into a block fixes its
+-- entry assignment] in GHC.CmmToAsm.Reg.Linear.JoinToTargets), so the hot path
+-- should come first.
+--
+-- The procedure's first block goes first: it has to be first in the code, and
+-- it has the arguments where the calling convention puts them, which a loop
+-- calling the function again takes again. After it goes each time the first
+-- in the given order, the SCCs in dependency order, of the blocks reached,
+-- those that an allocated block jumps to and the return continuations, into
+-- which no vreg is live, except that:
+--
+--  * With estimates, of a loop's blocks the hottest reached goes, so that
+--    the colder side of a join pays its moves (megaparsec's skipManyTill ran
+--    3.3% fewer instructions).
+--
+--  * A return continuation waits, until none is left but such ones, if at its
+--    turn it jumps to a block not reached that runs over 'heatFactor' times
+--    as often as it does, a loop's repeats counted: its reloads would choose
+--    the registers of that block (#27800). Of those that wait the hottest goes.
+--    How often the continuation jumps to the block is not what to compare with:
+--    one that reaches it both directly and through an evaluation would wait,
+--    and containers' IntSet.fromList ran 3.5% more instructions.
+--
+-- Without estimates a block counts as hot where it is in a loop that calls no
+-- C function: a loop that calls one has its values in spill slots, and storing
+-- them there at each iteration made nofib's fannkuch-redux run 9.7% more
+-- instructions. A block that the estimates lack (#28088) counts as never run.
+allocateBlocks :: Instruction instr
+               => BlockFreqs -> LiveInfo
+               -> [[LiveBasicBlock instr]]  -- ^ the cyclic ones of the SCCs
+               -> [SCC (LiveBasicBlock instr)] -> RegM [NatBasicBlock instr]
+allocateBlocks freqs info loops sccs
+  -- nothing to move
+  | null before, null loops
+  , not estimated || null (drop 1 entry_ids)
+  = foldr allocate (return []) from
+  | otherwise
+  = go Map.empty mapEmpty
+       (zip [0 :: Int ..] (take 1 from ++ before ++ drop 1 from))
+  where
+    -- INLINE: without it the compiler allocated 0.16% more compiling T783 at -O0
+    {-# INLINE allocate #-}
+    allocate block others = do
+      done <- processBlock block
+      (done ++) <$!> others
+
+    -- the blocks past their turn that are reached, by heat where they wait and
+    -- by place; those that are not, by label; and those whose turn is to come
+    go !queue !unreached left
+      | Just (((late, _), block), queue') <- Map.minViewWithKey queue
+      , isNothing late || null left
+      = allocate block $ uncurry go
+          (foldl' reach (queue', unreached) (targets (blockId block))) left
+      | (i, block@(BasicBlock b _)) : left' <- left
+      = do
+      assigs <- getBlockAssigR
+      let reached d = isJust (lookupBlockAssignment d assigs)
+                      || d `setMember` entries
+          -- (the first block has place 0)
+          late = heat b <$ guard (i > 0 && b `setMember` entries
+            && or [ freq d > heatFactor * freq b
+                  | d <- targets b, not (reached d) ])
+      if reached b then go (Map.insert (late, i) block queue) unreached left'
+                   else go queue (mapInsert b (i, block) unreached) left'
+      | otherwise
+      = assert (mapNull unreached) $ return []
+    reach known@(queue, unreached) d = case mapLookup d unreached of
+      Just (i, block) -> ( Map.insert (Nothing, i) block queue
+                         , mapDelete d unreached )
+      Nothing         -> known
+
+    (before, from) = break ((`elem` take 1 entry_ids) . blockId)
+                           (concatMap inScc sccs)
+    inScc (CyclicSCC bs) | estimated = sortOn (heat . blockId) bs
+    inScc scc                        = flattenSCC scc
+
+    entry_ids = li_entries info  -- the procedure's first block first
+    entries = setFromList entry_ids
+    targets b = mapFindWithDefault [] b (li_targets info)
+    heat = Down . bucket . freq
+    estimated = isJust freqs
+    freq = fromMaybe (\b -> if b `setMember` quiet_loops then 2 else 1) freqs
+    quiet_loops = setFromList
+      [ b | bs <- loops, not (any calls bs), BasicBlock b _ <- bs ]
+    -- only a call writes more than four registers
+    calls (BasicBlock _ is)
+      = or [ length (writes (liveUsage l)) > 4 | l <- is ]
+
+-- | The factor by which two blocks' estimated frequencies count as different.
+-- It damps what the estimate makes of the paths around an evaluation, where
+-- static prediction can leave an unannotated test of a pointer's tag at 50/50
+-- (Note [Static prediction of tag tests] in GHC.CmmToAsm.CFG).
+heatFactor :: Double
+heatFactor = 1.2
+
+-- | The floor of the logarithm of an estimated frequency to base 'heatFactor',
+-- so that blocks of about the same heat count as equal.
+bucket :: Double -> Int
+bucket h | h > 0     = floor (log h / log heatFactor)
+         | otherwise = minBound
 
 -- | Do register allocation on this basic block
 --
