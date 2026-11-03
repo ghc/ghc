@@ -1,0 +1,7 @@
+section: compiler
+synopsis:
+  GHC now removes all its temporary files when you compile with ``-j``.
+  Before, it did not remove the link files of executables and the CPP files
+  it made when it found the module dependencies.
+issues: #27690
+mrs: !16394 !16917
