@@ -44,3 +44,12 @@ test('T27800_calls',
        grep_errmsg(r'^\(\d+, \d+, \d+, (?![0-5],)(\d+),', [1]) ],
      compile,
      ['-ddump-asm-stats'])
+
+# A value reloaded from its stack slot only to be moved into a variable whose
+# register holds another value goes straight into that register (genRaInsn),
+# once the other value is in its slot: without that store, or with it after the
+# reload, the second line comes out wrong
+test('lost_store',
+     [ req_cmm, only_ways(['optasm']) ],
+     multi_compile_and_run,
+     ['lost_store', [('lost_store_cmm.cmm', '')], ''])

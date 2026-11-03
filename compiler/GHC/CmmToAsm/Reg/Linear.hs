@@ -56,7 +56,7 @@ import GHC.Utils.Panic
 import qualified GHC.Data.Word64Map.Strict as M
 import GHC.Platform
 import Data.Maybe
-import Data.List (sortOn, union)
+import Data.List (sortOn, transpose, union)
 import qualified Data.Map.Strict as Map
 import Data.Ord (Down (..))
 import Control.Monad
@@ -130,6 +130,7 @@ linearRegAlloc config regs freqs info sccs
                 , rc_later     = plusUFMListWith
                                    (\as bs -> take 4 (as `union` bs))
                                    (map (mapUFM (: []) . snd) blocks_moves)
+                , rc_ahead     = ([], [])
                 , rc_info      = info
                 , rc_clobbers  = clobbers
                 , rc_pushedOut = pushedOut (ncgPlatform config) (li_regs info)
@@ -276,7 +277,7 @@ allocateBlocks freqs info loops sccs
     -- INLINE: without it the compiler allocated 0.16% more compiling T783 at -O0
     {-# INLINE allocate #-}
     allocate block others = do
-      done <- processBlock block
+      done <- processBlock ahead block
       (done ++) <$!> others
 
     -- the blocks past their turn that are reached, by heat where they wait and
@@ -309,6 +310,7 @@ allocateBlocks freqs info loops sccs
     inScc (CyclicSCC bs) | estimated = sortOn (heat . blockId) bs
     inScc scc                        = flattenSCC scc
 
+    ahead = readsAhead freqs info (flattenSCCs sccs)
     entry_ids = li_entries info  -- the procedure's first block first
     entries = setFromList entry_ids
     targets b = mapFindWithDefault [] b (li_targets info)
@@ -338,10 +340,12 @@ bucket h | h > 0     = floor (log h / log heatFactor)
 --
 processBlock
         :: Instruction instr
-        => LiveBasicBlock instr         -- ^ block to do register allocation on
+        => (BlockAssignment -> BlockId -> ([[Unique]], [[Unique]]))
+                                        -- ^ 'readsAhead' of the procedure
+        -> LiveBasicBlock instr         -- ^ block to do register allocation on
         -> RegM [NatBasicBlock instr]   -- ^ block with registers allocated
 
-processBlock (BasicBlock id instrs)
+processBlock ahead (BasicBlock id instrs)
  = do   bassig <- getBlockAssigR
         ctx@RA_Context { rc_info = info, rc_initFree = init_free } <- getContextR
         let -- what the first jump here recorded, and nothing where no jump here
@@ -365,6 +369,7 @@ processBlock (BasicBlock id instrs)
           , ra_context  = ctx
               { rc_jumpLocs = locs
               , rc_jumpRegs = foldl' (.|.) 0 (map (heldRegs . inReg) locs)
+              , rc_ahead    = ahead bassig id
               , rc_here     = moveDests instrs } }
 
         let go !code !fixups []  -- code: the instructions so far, last first
@@ -720,7 +725,8 @@ with none of those left being passed over ('firstFree'). Of what is left it
 takes the lowest.
 
  1. The register it has at a jump target of the block, where that is recorded
-    (rc_jumpLocs).
+    (rc_jumpLocs). Where the blocks' frequencies are known, a vreg that holds
+    it and is not read soon is evicted for it ('registerFor').
 
  2. That which it has in the first assignment that, recorded for a block it is
     live into, holds it in a register (Note [The first jump into a block fixes
@@ -828,14 +834,23 @@ registerFor :: Instruction instr
             => [LiveInstr instr]      -- ^ the instructions after it in the block
             -> [RegWithFormat]        -- ^ those not to push out
             -> VirtualReg -> RegM ([instr], RealReg)
-registerFor _rest keep vr
+registerFor rest keep vr
  = do   platform <- getPlatform
         freeRegs <- getFreeRegsR
         Assignment regs slots <- getAssigR
+        RA_Context { rc_ahead = ahead, rc_jumpLocs = locs } <- getContextR
         let ofClass = classRegs platform (RegVirtual vr)
             free = freeRegs .&. ofClass
             -- the registers of the class that hold no vreg of keep
             others = outside regs ofClass (map getUnique keep)
+            -- those of the vregs read last. Not looked for where the block
+            -- jumps to no other or the frequencies are not known: in the long
+            -- blocks of T3294 it more than doubled the compiler's instructions
+            -- at -O0 and saved a reload in two hundred
+            left = case ahead of
+              (_, [])         -> others
+              (sooner, later) -> readLast regs (others .&. heldRegs regs)
+                                          (sooner ++ vregsRead rest ++ later)
             -- of the vregs in the given registers, one in its slot too, which
             -- needs no store, else one that is not; the first by their uniques
             -- (Note [Unique Determinism and code generation])
@@ -844,8 +859,20 @@ registerFor _rest keep vr
                   , v@(_, held) <- nonDetUFMToList m
                   , realReg held `elemRealRegs` rs ]
 
-            goes | free /= 0 = Nothing
-                 | held@(Just _) <- holder others = held
+            goes -- the vreg in the first register that a jump target has vr in,
+                 -- where nothing reads that vreg soon: on the way to the target
+                 -- it would have to leave the register, if it is live there,
+                 -- and vr to move there. A recorded target that readsAhead
+                 -- leaves out, as it runs much less than another, or that is
+                 -- over horizon instructions away can have that vreg in
+                 -- a register: it is reloaded on the way there
+                 | w : _ <- jumpLocRegs (getUnique vr) locs
+                 , not (w `elemRealRegs` free), (_, later@(_ : _)) <- ahead
+                 , held@(Just (temp, _)) <- holder (others .&. mkRealRegs [w])
+                 , all (notElem temp) (take horizon (vregsRead rest ++ later))
+                 = held
+                 | free /= 0 = Nothing
+                 | held@(Just _) <- holder left = held
                  | otherwise
                  = pprPanic "RegAllocLinear.registerFor: no spill candidates" $
                      vcat [ text "allocating vreg:  " <> text (show vr)
@@ -865,6 +892,66 @@ outside :: RegMap RealRegUsage -> RealRegs -> [Unique] -> RealRegs
 outside regs = foldl' $ \rs u -> case lookupUFM_Directly regs u of
   Just held -> rs .&. complement (mkRealRegs [realReg held])
   Nothing   -> rs
+
+-- | Belady's choice: of the given registers those that hold the vregs read
+-- last, given what each instruction ahead reads. The registers of what one
+-- reads leave the set, as long as others are left.
+readLast :: RegMap RealRegUsage -> RealRegs -> [[Unique]] -> RealRegs
+{-# INLINE readLast #-}  -- fuses with the list it is given
+readLast regs start ahead = foldr leave (\_ left -> left) ahead horizon start
+  where
+    leave rs go n left
+      | n == 0 || popCount left <= 1 = left
+      | otherwise = go (n - 1) (if unread == 0 then left else unread)
+      where unread = outside regs left rs
+
+-- | For how many instructions ahead registerFor tells apart when
+-- vregs are read.
+horizon :: Int
+horizon = 64
+
+-- | What each instruction reads, the meta ones left out.
+vregsRead :: Instruction instr => [LiveInstr instr] -> [[Unique]]
+{-# INLINE vregsRead #-}  -- fuses with readLast
+vregsRead instrs = [ map getUnique rs | LiveInstr instr (RU rs _) _ <- instrs
+                                      , not (isMetaInstr instr) ]
+
+-- | What is read after a block, as 'vregsRead': by its jump targets,
+-- their instructions side by side, then by those of theirs; and before that
+-- what counts as read sooner than by the rest of the block: the first of
+-- the same where one of the targets runs much more often than the block, as
+-- a loop's head does; not for a block of frequency 0, as one after a failed
+-- heap check has, or one that the estimates lack (#28088).
+-- A target that runs much less than another is left out. One with a recorded
+-- assignment counts as reading the vregs that it has in registers, which are
+-- reloaded on the way there, and no more: what it has in slots goes there in
+-- any case. Nothing where the frequencies are not known.
+readsAhead :: Instruction instr
+           => BlockFreqs -> LiveInfo -> [LiveBasicBlock instr]
+           -> BlockAssignment -> BlockId -> ([[Unique]], [[Unique]])
+readsAhead Nothing _ _ = \_ _ -> ([], [])
+readsAhead (Just freq) info blocks
+  = \bassig ->
+      let ahead b
+            | freq b > 0, any ((> 4 * freq b) . freq) next
+                        = (take (horizon `quot` 2) later, later)
+            | otherwise = ([], later)
+            where
+              next  = targets b
+              later = concat (transpose (map from next))
+          from d
+            | Just (_, Assignment regs _) <- lookupBlockAssignment d bassig
+            = [nonDetKeysUFM regs]
+            | otherwise = sooner ++ mapFindWithDefault [] d reads ++ later
+            where (sooner, later) = ahead d
+      in ahead
+  where
+    reads = mapFromList [ (b, vregsRead instrs) | BasicBlock b instrs <- blocks ]
+    -- (a set, as a jump table names a target once for each entry)
+    targets b = setElems $ setFromList [ d | d <- dests, 4 * freq d >= hottest ]
+      where
+        dests   = mapFindWithDefault [] b (li_targets info)
+        hottest = foldl' max 0 (map freq dests)
 
 {- Note [Allocated register formats]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

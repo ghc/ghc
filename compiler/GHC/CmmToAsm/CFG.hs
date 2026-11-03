@@ -269,8 +269,8 @@ which one recurses, carried down to the CFG, which takes many changes.
    ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Static prediction (staticPredCfg) estimates block frequencies only under
 -fcmm-static-pred, before register allocation. allocateBlocks in
-GHC.CmmToAsm.Reg.Linear orders the blocks by the estimate, and layout places
-them by it.
+GHC.CmmToAsm.Reg.Linear orders the blocks by the estimate, readsAhead there
+weighs the jump targets of a block by it, and layout places the blocks by it.
 The rest of the code that depends on how often a block runs, at -O0 all of it,
 uses stand-ins. Once the estimate is computed in a Cmm pass, as Note [Static
 Branch Prediction] proposes, these could use it instead:

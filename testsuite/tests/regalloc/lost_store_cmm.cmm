@@ -1,0 +1,22 @@
+#include "Cmm.h"
+
+// Each arm makes two C calls, and the first one's result lives in a stack slot
+// across the second. The first arm jumps to the return with x in the register
+// a call returns its result in and t in a slot, which is where the return then
+// expects them. The second arm has t in that register and moves the value of y
+// from its slot into x, so t has to be stored in its slot first.
+
+lost_store (W_ a, W_ b, W_ c, W_ d)
+{
+    W_ x, y, t;
+
+    if (a > 10) (likely: True) {
+        (t) = ccall labs(d);
+        (x) = ccall labs(c);
+    } else {
+        (y) = ccall labs(c);
+        (t) = ccall labs(d);
+        x = y;
+    }
+    return (a + b + 100 * x + 10000 * t);
+}

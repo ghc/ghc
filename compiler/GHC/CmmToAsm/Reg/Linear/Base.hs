@@ -201,6 +201,10 @@ data RA_Context
         --   being allocated: up to four destinations of a vreg
         , rc_later      :: UniqFM VirtualReg [Reg]
 
+        -- | what counts as read before the rest of the block being allocated
+        --   and what is read after it ('GHC.CmmToAsm.Reg.Linear.readsAhead')
+        , rc_ahead      :: ([[Unique]], [[Unique]])
+
         -- | what liveness found of the procedure being allocated
         , rc_info       :: !LiveInfo
 
