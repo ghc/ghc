@@ -250,8 +250,12 @@ extern RTS_PUBLIC void closeCondition        ( Condition* pCond );
 extern RTS_PUBLIC void broadcastCondition    ( Condition* pCond );
 extern RTS_PUBLIC void signalCondition       ( Condition* pCond );
 extern RTS_PUBLIC void waitCondition         ( Condition* pCond, Mutex* pMut );
+
+// Like waitCondition but with a maximum timeout duration. As the name
+// suggests, this is a relative time duration, not an absolute expiry time.
 // Returns false on timeout, true otherwise.
-extern RTS_PUBLIC bool timedWaitCondition    ( Condition* pCond, Mutex* pMut, Time timeout);
+extern RTS_PUBLIC bool waitConditionTimedRelative ( Condition* pCond, Mutex* pMut,
+                                                    Time timeout );
 
 //
 // Mutexes
