@@ -1866,15 +1866,15 @@ genBitRev w dst src = do
     W8 ->
       return (code_x `appOL` toOL
               [
-                BITREV4B (OpReg W32 reg_x) (OpReg W32 reg_x),
-                AND (OpReg W64 dst_reg) (OpReg W64 reg_x) (OpImm (ImmInt 255))
+                BITREV4B (OpReg W32 dst_reg) (OpReg W32 reg_x),
+                AND (OpReg W64 dst_reg) (OpReg W64 dst_reg) (OpImm (ImmInt 255))
               ]
              )
     W16 ->
       return (code_x `appOL` toOL
               [
-                BITREV (OpReg W64 reg_x) (OpReg W64 reg_x),
-                SRL (OpReg W64 dst_reg) (OpReg W64 reg_x) (OpImm (ImmInt 48))
+                BITREV (OpReg W64 dst_reg) (OpReg W64 reg_x),
+                SRL (OpReg W64 dst_reg) (OpReg W64 dst_reg) (OpImm (ImmInt 48))
               ]
              )
     _ -> return ( code_x `snocOL` BITREV (OpReg w dst_reg) (OpReg w reg_x))
