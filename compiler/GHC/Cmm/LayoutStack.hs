@@ -253,7 +253,7 @@ cmmLayoutStack cfg procpoints entry_args
                    rec_stackmaps rec_high_sp blocks
 
     blocks_with_reloads <-
-        insertReloadsAsNeeded platform procpoints final_stackmaps entry new_blocks
+        insertReloadsAsNeeded cfg procpoints final_stackmaps entry new_blocks
     new_blocks' <- mapM (lowerSafeForeignCall profile) blocks_with_reloads
     return (ofBlockList entry new_blocks', final_stackmaps)
 
@@ -877,32 +877,24 @@ getAreaOff stackmaps (Young l) =
 maybeAddSpAdj
   :: CmmConfig -> ByteOff -> ByteOff -> Block CmmNode O O -> Block CmmNode O O
 maybeAddSpAdj cfg sp0 sp_off block =
-  add_initial_unwind $ add_adj_unwind $ adj block
+  foldr blockCons (foldl' blockSnoc block adj) (spUnwind cfg sp0)
   where
-    platform             = cmmPlatform            cfg
-    do_stk_unwinding_gen = cmmGenStackUnwindInstr cfg
-    adj block
-      | sp_off /= 0
-      = block `blockSnoc` CmmAssign (spReg platform) (cmmOffset platform (spExpr platform) sp_off)
-      | otherwise = block
-    -- Add unwind pseudo-instruction at the beginning of each block to
-    -- document Sp level for debugging
-    add_initial_unwind block
-      | do_stk_unwinding_gen
-      = CmmUnwind [(Sp, Just sp_unwind)] `blockCons` block
-      | otherwise
-      = block
-      where sp_unwind = CmmRegOff (spReg platform) (sp0 - platformWordSizeInBytes platform)
+    platform = cmmPlatform cfg
+    adj | sp_off /= 0
+        = CmmAssign (spReg platform)
+                    (cmmOffset platform (spExpr platform) sp_off)
+          : spUnwind cfg (sp0 - sp_off)
+        | otherwise = []
 
-    -- Add unwind pseudo-instruction right after the Sp adjustment
-    -- if there is one.
-    add_adj_unwind block
-      | do_stk_unwinding_gen
-      , sp_off /= 0
-      = block `blockSnoc` CmmUnwind [(Sp, Just sp_unwind)]
-      | otherwise
-      = block
-      where sp_unwind = CmmRegOff (spReg platform) (sp0 - platformWordSizeInBytes platform - sp_off)
+-- | Under -g, the unwind pseudo-instruction that documents the Sp level given:
+-- at the start of each block, after its reloads ('insertReloadsAsNeeded')
+-- and after its Sp adjustment, where there are any.
+spUnwind :: CmmConfig -> ByteOff -> [CmmNode O O]
+spUnwind cfg sp =
+  [ CmmUnwind [(Sp, Just (CmmRegOff (spReg platform)
+                                    (sp - platformWordSizeInBytes platform)))]
+  | cmmGenStackUnwindInstr cfg ]
+  where platform = cmmPlatform cfg
 
 {- Note [SP old/young offsets]
    ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1051,16 +1043,26 @@ stackMapToLiveness platform StackMap{..} =
 -- -----------------------------------------------------------------------------
 
 insertReloadsAsNeeded
-    :: Platform
+    :: CmmConfig
     -> ProcPointSet
     -> LabelMap StackMap
     -> BlockId
     -> [CmmBlock]
     -> UniqDSM [CmmBlock]
-insertReloadsAsNeeded platform procpoints final_stackmaps entry blocks =
+insertReloadsAsNeeded cfg procpoints final_stackmaps entry blocks =
     toBlockList . fst <$>
         rewriteCmmBwd liveLattice rewriteCC (ofBlockList entry blocks) mapEmpty
   where
+    platform = cmmPlatform cfg
+
+    -- The block's unwind, once more before the reloads if there are any: what
+    -- comes before a block's first unwind is under the Sp rule of the block
+    -- laid out before it.
+    withReloads sm live reloads middle = foldr cons middle (unwind ++ reloads)
+      where
+        unwind = [ u | u <- spUnwind cfg (sm_sp sm), not (nullRegSet live) ]
+        cons r !b = r `BCons` b
+
     rewriteCC :: RewriteFun CmmLocalLive
     rewriteCC (BlockCC e_node middle0 x_node) fact_base0 = do
         let entry_label = entryLabel e_node
@@ -1081,7 +1083,8 @@ insertReloadsAsNeeded platform procpoints final_stackmaps entry blocks =
             (middle1, live_with_reloads)
                 | entry_label `setMember` procpoints
                 = let reloads = insertReloads platform stackmap live_at_middle0
-                  in (foldr blockCons middle0 reloads, emptyRegSet)
+                  in ( withReloads stackmap live_at_middle0 reloads middle0
+                     , emptyRegSet )
                 | otherwise
                 = (middle0, live_at_middle0)
 

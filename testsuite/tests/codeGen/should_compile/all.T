@@ -174,4 +174,9 @@ test('T27799_nopred',
 # The same for a loop of one block, without optimisation
 x86_64_grep('T27799_oneblock', r'\b(jn?e)\b', '-ddump-asm', cmm_src, way='normal')
 
+# A compiler built with assertions ends the lines of the dump with comments
+test('StackLayoutUnwindFirst',
+     [only_ways(['normal']), unless(arch('x86_64'), skip),
+      multiline_grep_errmsg(r'unwind Sp = Just Sp \+ 72;(?=( *// \w+)?\n\s*\w+::P64 = P64\[Sp \+ \d+\];)')],
+     compile, ['-O0 -g -ddump-cmm-sp -dsuppress-all -dsuppress-uniques'])
 test('T27915', normal, compile, ['-O'])
