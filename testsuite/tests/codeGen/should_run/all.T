@@ -308,6 +308,8 @@ test('T27538', normal, compile_and_run, ['-O'])
 
 test('FarIndex', [extra_ways(['optasm'])], compile_and_run, [''])
 test('SwitchSubword', [extra_ways(['optasm'])], compile_and_run, [''])
+test('StackLayoutMutable', [extra_ways(['optasm'])], compile_and_run, [''])
+
 # A heap check after an unknown call that is made in one of two ways: it must
 # return to the frame that the call left. Common block elimination hides a wrong
 # one where the results come in registers.

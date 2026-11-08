@@ -31,11 +31,8 @@ import GHC.Data.Graph.Directed ( Node(..), SCC(..)
                                , stronglyConnCompFromEdgedVerticesUniq )
 import GHC.Types.Name.Set ( NameSet, elemNameSet )
 import GHC.Types.Unique.FM
-import GHC.Types.Unique.Set
-  ( differenceUniqueSet
-  , filterUniqueSet
-  , intersectionUniqueSet
-  )
+import GHC.Types.Unique.Set ( differenceUniqueSet, filterUniqueSet
+                            , foldrUniqueSet, intersectionUniqueSet )
 import GHC.Cmm.LRegSet
 import GHC.Types.Unique.DSM
 import GHC.Utils.Misc
@@ -251,15 +248,25 @@ instance Outputable StackMap where
 
 cmmLayoutStack :: CmmConfig -> NameSet -> Bool -> ProcPointSet
                -> ByteOff
+               -> (BlockId -> Bool)     -- cafsReachedToo
                -> CmmGraph
                -> UniqDSM (CmmGraph, LabelMap StackMap)
 cmmLayoutStack cfg recursion by_thunk procpoints entry_args
-               graph@(CmmGraph { g_entry = entry })
+               cafs_too graph0@(CmmGraph { g_entry = entry })
   = do
     -- We need liveness info. Dead assignments are removed later
     -- by the sinking pass.
-    let liveness = cmmLocalLivenessL (gen_killL platform) platform graph
-        blocks   = revPostorder graph
+    let livenessOf g = cmmLocalLivenessL (gen_killL platform) platform g
+        liveness0 = livenessOf graph0
+        blocks0   = revPostorder graph0
+        -- See Note [Fields loaded again after a call]
+        !(graph, blocks, liveness)
+          | cmmFromStg cfg, cmmOptSink cfg
+          , Just bs <- refetchFields platform procpoints cafs_too liveness0 cold
+                                     blocks0 graph0
+          , let g = ofBlockList entry bs
+          = (g, bs, livenessOf g)
+          | otherwise = (graph0, blocks0, liveness0)
         profile  = cmmProfile   cfg
         platform = profilePlatform profile
         -- the variables live on entry to a proc point, by unique, for the
@@ -278,7 +285,7 @@ cmmLayoutStack cfg recursion by_thunk procpoints entry_args
                                                                 liveness l ]
         -- the blocks by label, and the cold ones
         blockmap = toBlockMap graph
-        cold = unlikelyOnlyBlocks entry blockmap
+        cold = unlikelyOnlyBlocks entry (toBlockMap graph0)
         -- a non-tail call that leads back to this procedure by known calls
         recCall :: CmmNode O C -> Bool
         recCall CmmCall{ cml_target = CmmLit (CmmLabel lbl), cml_cont = Just _ }
@@ -1765,6 +1772,192 @@ insertReloads platform stackmap live =
      ]
    where
      sp_off = sm_sp stackmap
+
+-- -----------------------------------------------------------------------------
+-- Fields loaded again after a call
+
+{- Note [Fields loaded again after a call]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A case alternative loads the fields of its constructor where it starts
+(GHC.StgToCmm.DataCon.bindConArgs), and a function closure its free variables
+where its code starts (GHC.StgToCmm.Bind). So a field x used only after a call
+is loaded before the call and saved across it, beside the constructor's variable
+c where c is saved too (#20334). Before stack layout, refetchFields therefore
+repeats the load after the call:
+
+     x = I64[c + 7];                      x = I64[c + 7];
+     call f() returns to L;       ==>     call f() returns to L;
+  L: .. x ..                           L: x = I64[c + 7];
+                                          .. x ..
+
+Now x is dead across the call, so layout saves c alone, and sinking drops
+the first load if nothing uses it any more and moves the second to its use.
+
+Where x is live, such a load changes nothing:
+
+  * It loads a word from a local of a GC pointer's type, at an offset
+    that is no multiple of the word size, and yet from an aligned address
+    (readWord8ArrayAsWord#, which loads from a mutable array, promises
+    none). Heap objects are aligned to words, so the pointer is tagged,
+    and a tagged pointer points to a constructor or a function, which are
+    immutable. Hand-written Cmm keeps no such convention, so this is done only
+    in Cmm generated from STG (cmmFromStg), and only where sinking runs, without
+    which the first load stays.
+  * c still points to the object x was loaded from. The code generator gives
+    each binder a register, and binders are unique (Note [Cloning
+    in CorePrep] in GHC.CoreToStg.Prep). So x is assigned nowhere else, and c
+    only by the case expression that binds it, before the alternative that is
+    the scope of x, or, being the closure, where the function's code starts.
+
+The rest is about where it pays. If c is reloaded at L too, x costs no more
+to load from c than from its slot, but on a path after L that reads only x, c
+is one load more. This is done at each proc point where c is live and x would
+be reloaded, or at none. Otherwise a loop could load x from c after one call
+and save it for the next at every turn (Data.Graph's buildG ran up to 7% more
+instructions). If x is also reloaded where c is dead and not saved in its place,
+x has to be saved, but only on the way there (in IntSet's union, only on the
+paths that recurse). So it is loaded at each proc point where both are live,
+also where nothing reads it, if c is reloaded at all of these: loaded at fewer,
+it could be saved at every turn of a loop again. A loop that only passes x on
+then takes a load a turn for it. Proc points reached only through unlikely
+branches, as the continuation of a GC call is, don't count and are left as they
+are.
+
+If c is dead at L, it can still be saved in place of x and the other fields, one
+store for several (#20333), but only if all of them are live, as c would keep
+the others alive. The fields are those loaded in a row from c: an alternative
+that uses a field but not every one that is a GC pointer loads one of the unused
+ones too, whose register is live nowhere, and sinking drops that load. A
+function also keeps alive the CAFs that its code reaches, by its SRT. So the
+code after L must reach all of them, too (cafsReachedToo in GHC.Cmm.Info.Build):
+in
+
+     \h -> do { mapM_ (hPrint h) big; finish a b }
+
+the closure, saved across the first call in place of a and b, would keep all
+of the top-level list big in memory until the call returns.
+
+This is done (inPlace) if it can be at each proc point that would reload one of
+the fields and where c is dead, and
+
+  * these are fewer than the fields: c takes one store in place of theirs,
+    and one load more at each of these proc points, for a diamond's also
+    on the path without the call; and
+  * after them, all the fields are live throughout no loop, where c would be
+    reloaded at each turn. For a function, no such loop comes before them
+    either: there the closure would take a register beside the free variables
+    (nofib's spectral-norm ran 5.9% more instructions).
+-}
+
+-- | The blocks with fields loaded again after calls, if there are any to load:
+-- see Note [Fields loaded again after a call]
+refetchFields :: Platform -> ProcPointSet -> (BlockId -> Bool)
+              -> LabelMap CmmLocalLive
+              -> LabelSet       -- ^ the blocks only unlikely branches lead to
+              -> [CmmBlock]     -- ^ the graph's, in reverse postorder
+              -> CmmGraph -> Maybe [CmmBlock]
+refetchFields platform procpoints cafs_too liveness cold blocks graph
+  | null loads = Nothing
+  | otherwise  = Just [ foldr load b
+                          (mapFindWithDefault [] (entryLabel b) starts)
+                      | b <- blocks ]
+  where
+    entry    = g_entry graph
+    blockmap = toBlockMap graph
+    load :: CmmNode O O -> CmmBlock -> CmmBlock
+    load n (BlockCC e mid x) = BlockCC e (BCons n mid) x
+
+    -- the loads at the start of proc points, in the order of the runs
+    starts = mapFromListWith (flip (++)) loads :: LabelMap [CmmNode O O]
+    loads = [ (l, [n])
+            | (b, c, run) <- runs
+            , let in_place = inPlace b c (map fst run)
+                  c_live = isLive c
+            , (x, n) <- run
+            , let pps = reloadedIn x
+                  again | all c_live pps || in_place = pps
+                        | otherwise = filter (isLive x) (liveIn c)
+            , all (\l -> not (c_live l) || c `elemLRegSet` reloads l) again
+            , l <- again ]
+
+    -- the fields loaded in a row from one variable, with the block that loads
+    -- them, where that variable and one of them are live at likely proc points,
+    -- or all of them are, two or more, and at the same ones. The last is tested
+    -- at 64 of these, to skip the search for reloads where it is in vain:
+    -- inPlace decides
+    runs = [ (entryLabel b, c, run)
+           | not (nullLRegSet across)
+           , b@(BlockCC _ mid _) <- blocks
+           , (c, run) <- foldNodesBwdOO fieldLoad mid []
+           , let xs = map fst run
+           , if c `elemLRegSet` across then any (`elemLRegSet` across) xs
+             else xs `lengthAtLeast` 2 && all (`elemLRegSet` across) xs
+                  && and [ allLive xs l | l <- take 64 likely
+                                        , any (`isLive` l) xs ] ]
+    fieldLoad :: CmmNode O O -> [(LocalReg, [(LocalReg, CmmNode O O)])]
+              -> [(LocalReg, [(LocalReg, CmmNode O O)])]
+    fieldLoad n rs = case n of
+      CmmAssign (CmmLocal x) (CmmLoad (CmmRegOff (CmmLocal c) k) ty
+                                      NaturallyAligned)
+        | typeWidth ty == wordWidth platform, isGcPtrType (localRegType c)
+        , k .&. (platformWordSizeInBytes platform - 1) /= 0
+        -> case rs of
+             (c', run) : rs' | c' == c -> (c, (x, n) : run) : rs'
+             _                         -> (c, [(x, n)]) : rs
+      _ -> rs
+    -- the proc points that not only unlikely branches lead to, but for
+    -- the entry, where nothing is live: for a procedure that makes no call,
+    -- liveness is not evaluated here
+    likely   = [ l | l <- setElems procpoints, l /= entry
+                   , not (l `setMember` cold) ]
+    across   = unionsLRegSet (map liveAt likely)
+    liveAt l = mapFindWithDefault emptyLRegSet l liveness
+    isLive x l = x `elemLRegSet` liveAt l
+    allLive xs l = all (`isLive` l) xs
+
+    -- the likely proc points where a variable that the fields are loaded from
+    -- is live, and those where Pass 2 would reload a field: found once for all
+    -- of them, as a search for each would cost the square of the procedure's
+    -- length
+    liveIn     = pointsIn liveAt [ c | (_, c, _) <- runs ]
+    reloadedIn = pointsIn reloads [ x | (_, _, run) <- runs, (x, _) <- run ]
+    pointsIn :: (BlockId -> LRegSet) -> [LocalReg] -> LocalReg -> [BlockId]
+    pointsIn vars_at vars = lookupWithDefaultUFM (foldr points emptyUFM likely) []
+      where points l m = foldrUniqueSet (add l) m
+                           (vars_at l `intersectionUniqueSet` asked)
+            add l x m = alterUFM_Directly (Just . maybe [l] (l :)) m x
+            asked = foldr insertLRegSet emptyLRegSet vars
+
+    -- the variables that Pass 2 would reload at a likely proc point: those that
+    -- it or the code after it up to the next ones reads
+    reloads l = mapFindWithDefault emptyLRegSet l reload_map
+    reload_map = mapFromList [ (l, atMiddle platform b afterReloads)
+                             | l <- likely, Just b <- [mapLookup l blockmap] ]
+    afterReloads = analyzeCmmBwd liveLatticeL
+      (\b facts -> let l = entryLabel b in mapSingleton l $!
+         if l `setMember` procpoints then emptyLRegSet
+                                     else atMiddle platform b facts)
+      graph mapEmpty
+
+    -- whether to save c in place of the fields xs, which block b loads from it,
+    -- at each proc point that would reload one of them and where c is dead
+    inPlace b c xs
+      = compareLength pps xs == LT && all (allLive xs) pps
+        && (not is_closure || all cafs_too pps)
+        && null (blockCycles [ blk | l <- setElems held
+                                   , Just blk <- [mapLookup l blockmap] ])
+      where
+        pps = filter (not . isLive c)
+                     (setElems (setFromList (concatMap reloadedIn xs)))
+        held = regionFrom (\_ l -> not (l `setMember` cold) && allLive xs l)
+                          blockmap (if is_closure then [b] else pps)
+        is_closure = c `elem` closure
+
+    -- the variable of the function's closure
+    closure = [ r | Just (BlockCC _ mid _) <- [mapLookup entry blockmap]
+                  , CmmAssign (CmmLocal r) (CmmReg (CmmGlobal g))
+                      <- blockToList mid
+                  , globalRegUse_reg g == node ]
 
 -- -----------------------------------------------------------------------------
 -- Lowering safe foreign calls

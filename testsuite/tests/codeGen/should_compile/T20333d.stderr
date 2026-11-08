@@ -1,0 +1,12 @@
+F64[Sp - 16] = __locVar_::F64;
+F64[Sp - 8] = __locVar_::F64;
+I64[Sp - 8] = __locVar_::I64;
+F64[Sp - 16] = __locVar_::F64;
+F64[Sp - 16] = __locVar_::F64;
+I64[Sp - 16] = __locVar_::I64;
+I64[Sp - 8] = __locVar_::I64;
+I64[Sp - 16] = __locVar_::I64;
+I64[Sp - 8] = __locVar_::I64;
+I64[Sp - 16] = __locVar_::I64;
+I64[Sp - 8] = __locVar_::I64;
+F64[Sp - 16] = __locVar_::F64;

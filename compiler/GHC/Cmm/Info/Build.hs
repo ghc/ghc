@@ -4,7 +4,7 @@
 {-# LANGUAGE UndecidableInstances #-}
 
 module GHC.Cmm.Info.Build
-  ( CAFSet, CAFEnv, cafAnal, cafAnalData
+  ( CAFSet, CAFEnv, cafAnal, cafAnalData, cafsReachedToo
   , doSRTs, ModuleSRTInfo (..), emptySRT
   , SRTMap, srtMapNonCAFs
   ) where
@@ -612,6 +612,37 @@ cafAnal platform contLbls topLbl cmmGraph =
       , Just (BlockCC _ middle (CmmBranch s)) <- [mapLookup l blocks]
       , Set.null (foldNodesBwdOO (cafsInNode platform) middle Set.empty) ]
     blocks = toBlockMap cmmGraph
+
+
+-- | Whether the code from a block on, that its calls return to included,
+-- reaches every CAF that the code of the procedure reaches, before stack
+-- layout. If it does, a stack frame that returns to the block keeps the CAFs
+-- of the procedure's closure alive without holding the closure. Used by Note
+-- [Fields loaded again after a call] in GHC.Cmm.LayoutStack.
+--
+-- This runs before 'doSRTs' does for the group, so the SRT map has only the
+-- groups compiled earlier.
+cafsReachedToo :: Platform -> SRTMap -> CmmGroup
+               -> CLabel                        -- ^ The top label of the proc
+               -> CmmGraph -> BlockId -> Bool
+cafsReachedToo platform srtMap decls = \topLbl graph ->
+    let env = cafs topLbl graph
+        from l = entries procs (mapFindWithDefault Set.empty l env)
+        needed = from (g_entry graph)
+    in \l -> needed `Set.isSubsetOf` from l
+  where
+    cafs = cafAnal platform setEmpty
+    -- the SRT entries that the labels given stand for: a function or a thunk
+    -- of the group for those that its code reaches
+    entries found = foldMap $ \lbl -> Map.findWithDefault
+      (foldMap Set.singleton (resolveCAF platform srtMap lbl)) lbl found
+    procs = foldl' add Map.empty $ depAnalSRTs platform
+      (mapUnions [ cafs l g | CmmProc _ l _ g <- decls ]) Map.empty decls
+    -- what an SCC refers to outside of it is already found
+    add found scc = foldl' (\m l -> Map.insert l reached m) found lbls
+      where (_, lbls, refs) = unzip3 (flattenSCC scc)
+            reached = entries found (Set.unions refs `Set.difference`
+                                       Set.fromList lbls)
 
 
 cafLattice :: DataflowLattice CAFSet

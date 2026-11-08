@@ -193,6 +193,10 @@ test('StackLayoutUnwindFirst',
 x86_64_grep('StackLayoutCallLoop', r'(movq \$\.L\w+_info,-\d+\(%rbp\))', '-ddump-asm',
             when(opsys('mingw32') or opsys('darwin') or opsys('openbsd'), skip))
 x86_64_grep('T27991', r'(movq %\w+,-?\d*\(%rbp\))')
+x86_64_grep('T20334', r'(movsd %xmm\d+,-?\d+\(%rbp\))')
+x86_64_grep('T20333', r'(movsd %xmm\d+,-?\d+\(%rbp\))')
+x86_64_grep('T20333d', r'([FI]64\[Sp - (?:8|16)\] = \w+::[FI]64;)',
+            '-ddump-cmm-sp -dsuppress-all -dsuppress-uniques')
 x86_64_grep('StackLayoutInnerLoop', r'(Sp = Sp [+-] \d+)', '-ddump-cmm-sp')
 test('StackLayoutEmptyRow',
      [optasm_x86_64,
@@ -202,4 +206,8 @@ test('StackLayoutLoopStore',
      [optasm_x86_64,
       multiline_grep_errmsg(r'I64\[Sp \+ \d+\](?= = \w+::I64;\n\s+goto)')],
      compile, ['-ddump-cmm-sp'])
+x86_64_grep('SinkHeapCheck',
+            r'(I64\[\w+::P64 \+ \d+\] \+ I64\[\w+::P64 \+ \d+\])',
+            '-ddump-cmm-sink -dsuppress-all -dsuppress-uniques')
+
 test('T27915', normal, compile, ['-O'])

@@ -82,7 +82,9 @@ cmmPipeline logger cmm_config srtInfo prog dus0 = do
                , b <- toBlockList g
                , CmmCall{ cml_target = CmmLit (CmmLabel lbl) } <- [lastNode b]
                , Just t <- [hasHaskellName lbl] ]
-     (dus1, prog')  <- {-# SCC "tops" #-} mapAccumLM (cpsTop logger platform cmm_config recursions reentered) dus0 prog
+         -- see Note [Fields loaded again after a call] in GHC.Cmm.LayoutStack
+         cafs_too = cafsReachedToo platform (moduleSRTMap srtInfo) prog
+     (dus1, prog')  <- {-# SCC "tops" #-} mapAccumLM (cpsTop logger platform cmm_config recursions reentered cafs_too) dus0 prog
      let (procs, data_) = partitionWith id prog'
      (srtInfo, dus, cmms) <- {-# SCC "doSRTs" #-} doSRTs cmm_config srtInfo dus1 procs data_
      dumpWith logger Opt_D_dump_cmm_cps "Post CPS Cmm" FormatCMM (pdoc platform cmms)
@@ -98,11 +100,11 @@ cmmPipeline logger cmm_config srtInfo prog dus0 = do
 --
 --   - in the case of a `CmmData`, the unmodified 'CmmDecl' and a 'CAFSet' containing
 cpsTop :: Logger -> Platform -> CmmConfig
-       -> [NameSet] -> NameSet
+       -> [NameSet] -> NameSet -> (CLabel -> CmmGraph -> Label -> Bool)
        -> DUniqSupply -> CmmDecl -> IO (DUniqSupply, Either (CAFEnv, [CmmDecl]) (CAFSet, CmmDataDecl))
-cpsTop _logger platform _ _ _ dus (CmmData section statics) =
+cpsTop _logger platform _ _ _ _ dus (CmmData section statics) =
   return (dus, Right (cafAnalData platform statics, CmmData section statics))
-cpsTop logger platform cfg recursions reentered dus proc =
+cpsTop logger platform cfg recursions reentered cafs_too dus proc =
     do
       ----------- Control-flow optimisations ----------------------------------
 
@@ -169,7 +171,8 @@ cpsTop logger platform cfg recursions reentered dus proc =
          {-# SCC "layoutStack" #-}
          if do_layout
             then runUniqueDSM dus $
-                   cmmLayoutStack cfg recursion by_thunk proc_points entry_off g
+                   cmmLayoutStack cfg recursion by_thunk proc_points entry_off
+                                  (cafs_too l g) g
             else ((g, mapEmpty), dus)
       dump Opt_D_dump_cmm_sp "Layout Stack" l g
 

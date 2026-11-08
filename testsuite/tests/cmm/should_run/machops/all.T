@@ -19,6 +19,7 @@ cmm_test('cmm_rotate', 64, extra_ways(['optasm']),
          unless(arch('x86_64'), skip))  # for its xchg and its %xmm registers
 cmm_test('QuotientIndex', 64, extra_ways(['optasm']),
          unless(arch('x86_64'), skip))  # which writes %rax and %rdx
+cmm_test('cmm_refetch', 64, extra_ways(['optasm']))
 # LLVM gets a procedure for each proc point, so that there a branch can lead to
 # one that no call returns to, for which layout has a rule of its own
 cmm_test('cmm_frames', 64, extra_ways(['optasm']),

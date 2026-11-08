@@ -366,14 +366,24 @@ bindConArgs (DataAlt con) base args
   = assert (not (isUnboxedTupleDataCon con)) $
     do profile <- getProfile
        platform <- getPlatform
+       cfg <- getStgToCmmConfig
        let (_, _, args_w_offsets) = mkVirtConstrOffsets profile (addIdReps args)
            tag = tagForCon platform con
+           -- A dead field that is a GC pointer, loaded too where another field
+           -- is used: see Note [Fields loaded again after a call]
+           -- in GHC.Cmm.LayoutStack
+           dead_ptr = take 1
+             [ arg | stgToCmmDeadField cfg
+                   , not (all (isDeadBinder . fromNonVoid) args)
+                   , arg@(NonVoid b) <- args, isDeadBinder b
+                   , isGcPtrType (localRegType (idToReg platform arg)) ]
 
            -- The binding below forces the masking out of the tag bits
            -- when accessing the constructor field.
            bind_arg :: (NonVoid Id, ByteOff) -> FCode (Maybe LocalReg)
            bind_arg (arg@(NonVoid b), offset)
              | isDeadBinder b  -- See Note [Dead-binder optimisation] in GHC.StgToCmm.Expr
+             , arg `notElem` dead_ptr
              = return Nothing
              | otherwise
              = do { emit $ mkTaggedObjectLoad platform (idToReg platform arg)

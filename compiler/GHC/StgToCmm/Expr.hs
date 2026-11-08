@@ -455,7 +455,9 @@ load; but
   2. It would save CmmSink work if we simply did not generate the load in the
   first place.
 
-Hence STG uses dead-binder information, in `bindConArgs` to drop dead loads.
+Hence STG uses dead-binder information, in `bindConArgs` to drop dead loads,
+but for one that Note [Fields loaded again after a call]
+in GHC.Cmm.LayoutStack wants.
 That's why we preserve occurrence-info on binders in GHC.Core.Tidy (see
 GHC.Core.Tidy.tidyIdBndr).
 

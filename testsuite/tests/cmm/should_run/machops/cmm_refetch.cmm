@@ -1,0 +1,21 @@
+#include "Cmm.h"
+
+// Hand-written Cmm may load a word through a tagged GC pointer and write it
+// later, which code generated from Haskell does not. So stack layout loads
+// no field again after a call in a Cmm file (Note [Fields loaded again after
+// a call] in GHC.Cmm.LayoutStack): x is 1 after the second call. c is tagged 1,
+// and its second word is at c + 7.
+
+poke (P_ c, W_ v) {
+    W_[c + 7] = v;
+    return ();
+}
+
+test (W_ p) {
+    P_ c; W_ x;
+    c = p + 1;
+    call poke(c, 1);
+    x = W_[c + 7];
+    call poke(c, 99);
+    return (x + W_[c + 7] * 10);
+}
