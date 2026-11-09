@@ -6,9 +6,10 @@
  *
  * ---------------------------------------------------------------------------*/
 
-// Not POSIX, due to use of ru_majflt in getPageFaults()
-// #include "rts/PosixSource.h"
-
+#include "rts/PosixSource.h"
+#if defined(darwin_HOST_OS) || defined(ios_HOST_OS)
+#define _DARWIN_C_SOURCE 1
+#endif
 #include "Rts.h"
 #include "GetTime.h"
 #include "Clock.h"
@@ -91,16 +92,4 @@ void getUnixEpochTime(StgWord64 *sec, StgWord32 *nsec)
         sysErrorBelch("clock_gettime");
         stg_exit(EXIT_FAILURE);
     }
-}
-
-W_
-getPageFaults(void)
-{
-#if !defined(HAVE_GETRUSAGE) || defined(haiku_HOST_OS)
-    return 0;
-#else
-    struct rusage t;
-    getrusage(RUSAGE_SELF, &t);
-    return(t.ru_majflt);
-#endif
 }
