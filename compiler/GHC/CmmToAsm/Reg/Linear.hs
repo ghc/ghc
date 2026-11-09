@@ -442,8 +442,9 @@ raInsn block_live new_instrs id live@LiveInstr { liveInstr = instr }
     --  we do not want to use one spill slot for different virtual registers)
     case takeRegRegMoveInstr instr of
         Just (src,dst)  | src `elementOfUniqSet` liveDieRead live,
-                          RU _ (RegWithFormat _ fmt : _) <- liveUsage live,
-                          isVirtualReg dst,
+                          RU _ (RegWithFormat _ wr_fmt : _) <- liveUsage live,
+                          RegVirtual vr <- dst,
+                          let fmt = heldAt vr wr_fmt,
                           not (dst `elemUFM` assig),
                           isRealReg src || isInReg src assig -> do
            case src of
@@ -453,8 +454,9 @@ raInsn block_live new_instrs id live@LiveInstr { liveInstr = instr }
                 -- otherwise it wouldn't be in r_dying.
               _virt -> case lookupUFM assig src of
                          Nothing -> panic "raInsn"
-                         Just loc ->
-                           setAssigR (addToUFM (delFromUFM assig src) dst loc)
+                         Just loc -> do
+                           let !held = loc { locWithFormat_format = fmt }
+                           setAssigR (addToUFM (delFromUFM assig src) dst held)
 
            -- we have eliminated this instruction
           {-
@@ -826,11 +828,13 @@ allocateRegsAndSpill
 allocateRegsAndSpill _       _    spills alloc []
         = return (spills, reverse alloc)
 
-allocateRegsAndSpill reading keep spills alloc (r@(VirtualRegWithFormat vr vrFmt):rs)
+allocateRegsAndSpill reading keep spills alloc (VirtualRegWithFormat vr fmt:rs)
  = do   assig <- toVRegMap <$> getAssigR
         -- pprTraceM "allocateRegsAndSpill:assig" (ppr (r:rs) $$ ppr assig)
         -- See Note [UniqFM and the register allocator]
-        let doSpill = allocRegsAndSpill_spill reading keep spills alloc r rs assig
+        let vrFmt = heldAt vr fmt  -- a read takes that of the assignment
+            r = VirtualRegWithFormat vr vrFmt
+            doSpill = allocRegsAndSpill_spill reading keep spills alloc r rs assig
         case lookupUFM assig vr of
                 -- case (1a): already in a register
                 Just (Loc (InReg my_reg) in_reg_fmt) -> do
@@ -1034,6 +1038,13 @@ loadTemp (VirtualRegWithFormat vreg _fmt) (ReadMem slot memFmt) hreg spills
 loadTemp _ _ _ spills =
    return spills
 
+-- | The format to record for a vreg that is written at the given one: (RF3) in
+-- Note [Allocated register formats].
+heldAt :: VirtualReg -> Format -> Format
+heldAt VirtualRegD{}    VecFormat{}             = FF64
+heldAt VirtualRegV128{} fmt | isFloatFormat fmt = VecFormat 2 FmtDouble
+heldAt _                fmt                     = fmt
+
 {- Note [Allocated register formats]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 We uphold the following principle for the format at which we keep track of
@@ -1042,7 +1053,8 @@ alllocated registers:
   RF1. Writes redefine the format.
 
     When we write to a register 'r' at format 'fmt', we consider the register
-    to hold that format going forwards.
+    to hold that format going forwards. This goes for the register that a move
+    writes, too, where we eliminate the move.
 
     (An instruction that keeps a part of the register that is wanted later must
      have the format of the full register as its destination's, and must list
@@ -1051,14 +1063,29 @@ alllocated registers:
   RF2. Reads from a register do not redefine its format.
 
 It is particularly important to get (RF1) correct, as otherwise we can end up in
-the situation of T26411b, where code such as
+the situation of T26411b, where of code such as
 
   movsd .Ln6m(%rip),%v1
-  shufpd $0,%v1,%v1
+  movupd %v1,%v2
+  shufpd $0,%v2,%v2
 
-we start off with %v1 :: F64, but after shufpd (which broadcasts the low part
-to the high part) we must consider that %v1 :: F64x2. If we fail to do that,
-then we will silently discard the top bits in spill/reload operations.
+we eliminate the move, so that %v2 takes the register of %v1 :: F64, but must
+consider that %v2 :: F64x2 (shufpd broadcasts the low part to the high part). If
+we fail to do that, then we will silently discard the top bits in spill/reload
+operations.
+
+  RF3. All formats that a vreg is recorded at take equally many stack slots.
+
+    A vreg that outgrew its stack slot would need a new one. If one did so on one
+    path to a join and not on another, the join could need a move from slot to
+    slot, which GHC.CmmToAsm.Reg.Linear.JoinToTargets doesn't make (#27638). So
+    getStackSlotFor panics.
+
+    An unsafeCoerce# at the jump to a join point can write a vector to the vreg
+    of a Double, or a Double to that of a vector. heldAt records the first as
+    a Double, which is all that such a vreg has to give, and the second as
+    a vector of 16 bytes: a vreg does not say how wide its vectors are. One that
+    gets 32 bytes on another path can still lead to the panic.
 -}
 
 {- Note [Use spilled format when reloading]

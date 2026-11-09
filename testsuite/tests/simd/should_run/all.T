@@ -220,3 +220,7 @@ test('StackAlignment64'
     )
 
 test('T27565', [], compile_and_run, [''])
+test('T27638', [extra_ways(['optasm'])], compile_and_run, [''])
+# STG and Cmm lint report the coercions, and LLVM rejects them
+test('T27638_coerce', [no_lint, extra_ways(['optasm']), omit_ways(llvm_ways)],
+     compile_and_run, [''])

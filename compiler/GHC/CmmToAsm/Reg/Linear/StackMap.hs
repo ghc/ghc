@@ -25,6 +25,8 @@ import GHC.Prelude
 import GHC.Types.Unique.FM
 import GHC.Types.Unique
 import GHC.CmmToAsm.Format
+import GHC.Utils.Outputable
+import GHC.Utils.Panic
 
 
 -- | Identifier for a stack slot.
@@ -35,13 +37,12 @@ data StackMap
         { -- | The slots that are still available to be allocated.
           stackMapNextFreeSlot  :: !Int
 
-          -- See Note [UniqFM and the register allocator]
           -- | Assignment of vregs to stack slots.
           --
           -- We record not just the slot, but also how many stack slots the vreg
-          -- takes up, in order to avoid re-using a stack slot for a register
-          -- that has grown but already had a stack slot (#26668).
-        , stackMapAssignment    :: UniqFM Unique (StackSlot, Int) }
+          -- takes up, in order to notice a register that has grown but already
+          -- had a stack slot (#26668).
+        , stackMapAssignment    :: !(UniqFM Unique (StackSlot, Int)) }
 
 
 -- | An empty stack map, with all slots available.
@@ -55,16 +56,18 @@ emptyStackMap = StackMap 0 emptyUFM
 getStackSlotFor :: StackMap -> Format -> Unique -> (StackMap, Int)
 
 getStackSlotFor fs@(StackMap freeSlot reserved) fmt regUnique
-  -- The register already has a stack slot; try to re-use it.
+  -- The register already has a stack slot; re-use it.
   | Just (slot, nbSlots) <- lookupUFM reserved regUnique
-  -- Make sure the slot is big enough for this format, in case the register
-  -- has grown (#26668).
-  , nbNeededSlots <= nbSlots
-  = (fs, slot)
+  = if nbNeededSlots <= nbSlots
+      then (fs, slot)
+      -- see (RF3) of Note [Allocated register formats] in
+      -- GHC.CmmToAsm.Reg.Linear
+      else pprPanic "getStackSlotFor: a vreg outgrew its slot"
+             (ppr regUnique <+> ppr fmt)
   | otherwise
-  = (StackMap (freeSlot+nbNeededSlots) (addToUFM reserved regUnique (freeSlot, nbNeededSlots)), freeSlot)
-    -- NB: this can create fragmentation if a register keeps growing.
-    -- That's probably OK, as this is only happens very rarely.
+  = let !fs' = StackMap (freeSlot+nbNeededSlots)
+                        (addToUFM reserved regUnique (freeSlot, nbNeededSlots))
+    in  (fs', freeSlot)
   where
     !nbNeededSlots = (formatInBytes fmt + 7) `div` 8
 

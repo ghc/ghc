@@ -1231,20 +1231,22 @@ getRegister' platform is32Bit (CmmMachOp mop [x]) = do -- unary MachOps
                                    -> CmmExpr
                                    -> NatM Register
         vector_float_broadcast_avx len w expr = do
-          (dst, exp) <- getSomeReg expr
+          (reg, exp) <- getSomeReg expr
           let fmt = VecFormat len (floatScalarFormat w)
-              code = VSHUF fmt (ImmInt 0) (OpReg dst) dst dst
-          return $ Fixed fmt dst (exp `snocOL` code)
+              code dst = exp `snocOL` VSHUF fmt (ImmInt 0) (OpReg reg) reg dst
+          return $ Any fmt code
 
         vector_float_broadcast_sse :: Length
                                    -> Width
                                    -> CmmExpr
                                    -> NatM Register
         vector_float_broadcast_sse len w expr = do
-          (dst, exp) <- getSomeReg expr
+          (reg, exp) <- getSomeReg expr
           let fmt = VecFormat len (floatScalarFormat w)
-              code = SHUF fmt (ImmInt 0) (OpReg dst) dst
-          return $ Fixed fmt dst (exp `snocOL` code)
+              code dst = exp `snocOL`
+                         MOVU fmt (OpReg reg) (OpReg dst) `snocOL`
+                         SHUF fmt (ImmInt 0) (OpReg dst) dst
+          return $ Any fmt code
 
         vector_int_broadcast_avx2 :: Length
                                   -> Width
@@ -1390,10 +1392,7 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
                              | otherwise -> vector_shuffle_doublex2_sse x y is
       MO_VF_Shuffle {} -> sorry "Please use -fllvm for wide shuffle instructions"
 
-      MO_VF_Extract l W32   | avx       -> vector_float_extract l W32 x y
-                            | otherwise -> vector_float_extract_sse l W32 x y
-      MO_VF_Extract l W64               -> vector_float_extract l W64 x y
-      MO_VF_Extract {} -> incorrectOperands
+      MO_VF_Extract l w -> vector_float_extract l w x y
 
       MO_V_Extract 16 W8 | sse4_1 -> vector_int_extract_pextr 16 W8 x y
                          | otherwise -> vector_int8x16_extract_sse2 x y
@@ -1813,14 +1812,18 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
                          -> CmmExpr
                          -> NatM Register
     vector_float_extract l W32 expr (CmmLit lit) = do
+      avx <- x86Feature x86AvxEnabled
       (r, exp) <- getSomeReg expr
       let format   = VecFormat l FmtFloat
           imm      = litToImm lit
-          code dst
+          pshufd   = if avx then VPSHUFD else PSHUFD
+      tmp <- getNewRegNat format
+      let code dst
             = case lit of
                 CmmInt 0 _ -> exp `snocOL` (MOV FF32 (OpReg r) (OpReg dst))
-                CmmInt _ _ -> exp `snocOL` (VPSHUFD format imm (OpReg r) dst)
-                _          -> pprPanic "Unsupported AVX floating-point vector extract offset" (ppr lit)
+                CmmInt _ _ -> exp `snocOL` (pshufd format imm (OpReg r) tmp)
+                                  `snocOL` (MOV FF32 (OpReg tmp) (OpReg dst))
+                _          -> pprPanic "Unsupported floating-point vector extract offset" (ppr lit)
       return (Any FF32 code)
     vector_float_extract _ W64 expr (CmmLit lit) = do
       (r, exp) <- getSomeReg expr
@@ -1830,30 +1833,10 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
                               (MOV FF64 (OpReg r) (OpReg dst))
                 CmmInt 1 _ -> exp `snocOL`
                               (MOVHLPS FF64 r dst)
-                _          -> pprPanic "Unsupported AVX floating-point vector extract offset" (ppr lit)
+                _          -> pprPanic "Unsupported floating-point vector extract offset" (ppr lit)
       return (Any FF64 code)
     vector_float_extract _ w c e =
-      pprPanic "Unsupported AVX floating-point vector extract" (pdoc platform c $$ pdoc platform e $$ ppr w)
-    -----------------------
-
-    vector_float_extract_sse :: Length
-                             -> Width
-                             -> CmmExpr
-                             -> CmmExpr
-                             -> NatM Register
-    vector_float_extract_sse l W32 expr (CmmLit lit)
-      = do
-      (r,exp) <- getSomeReg expr
-      let format   = VecFormat l FmtFloat
-          imm      = litToImm lit
-          code dst
-            = case lit of
-                CmmInt 0 _ -> exp `snocOL` (MOVU format (OpReg r) (OpReg dst))
-                CmmInt _ _ -> exp `snocOL` (PSHUFD format imm (OpReg r) dst)
-                _          -> pprPanic "Unsupported SSE floating-point vector extract offset" (ppr lit)
-      return (Any FF32 code)
-    vector_float_extract_sse _ w c e
-      = pprPanic "Unsupported SSE floating-point vector extract" (pdoc platform c $$ pdoc platform e $$ ppr w)
+      pprPanic "Unsupported floating-point vector extract" (pdoc platform c $$ pdoc platform e $$ ppr w)
     -----------------------
 
     -- PEXTRW ("to GPR" variant) is an SSE2 instruction,
