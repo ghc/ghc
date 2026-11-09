@@ -36,6 +36,7 @@ import GHC.CmmToAsm.Monad
    , getPicBaseMaybeNat, getPlatform, getConfig
    , getDebugBlock, getFileId
    )
+import GHC.CmmToAsm.JumpTable
 import GHC.CmmToAsm.PIC
 import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Config
@@ -240,12 +241,6 @@ getRegisterReg platform (CmmGlobal mid)
         -- By this stage, the only MagicIds remaining should be the
         -- ones which map to a real machine register on this
         -- platform.  Hence ...
-
--- | Convert a BlockId to some CmmStatic data
-jumpTableEntry :: NCGConfig -> Maybe BlockId -> CmmStatic
-jumpTableEntry config Nothing   = CmmStaticLit (CmmInt 0 (ncgWordWidth config))
-jumpTableEntry _ (Just blockid) = CmmStaticLit (CmmLabel blockLabel)
-    where blockLabel = blockLbl blockid
 
 -- -----------------------------------------------------------------------------
 -- General things for putting together code sequences
@@ -2154,81 +2149,33 @@ genCCall' config gcp target dest_regs args
 
 genSwitch :: NCGConfig -> CmmExpr -> SwitchTargets -> NatM InstrBlock
 genSwitch config expr targets
-  | OSAIX <- platformOS platform
-  = do
-        (reg,e_code) <- getSomeReg indexExpr
-        let fmt = archWordFormat $ target32Bit platform
-            sha = if target32Bit platform then 2 else 3
-        tmp <- getNewRegNat fmt
-        lbl <- getNewLabelNat
-        dynRef <- cmmMakeDynamicReference config DataReference lbl
-        (tableReg,t_code) <- getSomeReg $ dynRef
-        let code = e_code `appOL` t_code `appOL` toOL [
-                            SL fmt tmp reg (RIImm (ImmInt sha)),
-                            LD fmt tmp (AddrRegReg tableReg tmp),
-                            MTCTR tmp,
-                            BCTR ids (Just lbl) []
-                    ]
-        return code
-
-  | (ncgPIC config) || (not $ target32Bit platform)
-  = do
-        (reg,e_code) <- getSomeReg indexExpr
-        let fmt = archWordFormat $ target32Bit platform
-            sha = if target32Bit platform then 2 else 3
-        tmp <- getNewRegNat fmt
-        lbl <- getNewLabelNat
-        dynRef <- cmmMakeDynamicReference config DataReference lbl
-        (tableReg,t_code) <- getSomeReg $ dynRef
-        let code = e_code `appOL` t_code `appOL` toOL [
-                            SL fmt tmp reg (RIImm (ImmInt sha)),
-                            LD fmt tmp (AddrRegReg tableReg tmp),
-                            ADD tmp tmp (RIReg tableReg),
-                            MTCTR tmp,
-                            BCTR ids (Just lbl) []
-                    ]
-        return code
-  | otherwise
-  = do
-        (reg,e_code) <- getSomeReg indexExpr
-        let fmt = archWordFormat $ target32Bit platform
-            sha = if target32Bit platform then 2 else 3
-        tmp <- getNewRegNat fmt
-        lbl <- getNewLabelNat
-        let code = e_code `appOL` toOL [
-                            SL fmt tmp reg (RIImm (ImmInt sha)),
-                            ADDIS tmp tmp (HA (ImmCLbl lbl)),
-                            LD fmt tmp (AddrRegImm tmp (LO (ImmCLbl lbl))),
-                            MTCTR tmp,
-                            BCTR ids (Just lbl) []
-                    ]
-        return code
+  | relativeTables config = do
+      (assign, target, ids, lbl) <- relativeSwitch config expr targets
+      table_code <- stmtToInstrs assign
+      appOL table_code <$> jump target ids lbl
+  | otherwise = do
+      lbl <- getNewLabelNat
+      table <- cmmMakeDynamicReference config DataReference lbl
+      let (entry, ids) = switchEntry platform expr targets table
+      jump entry ids lbl
   where
-    -- See Note [Sub-word subtlety during jump-table indexing] in
-    -- GHC.CmmToAsm.X86.CodeGen for why we must first offset, then widen.
-    indexExpr0 = cmmOffset platform expr offset
-    -- We widen to a native-width register to sanitize the high bits
-    indexExpr = CmmMachOp
-      (MO_UU_Conv expr_w (platformWordWidth platform))
-      [indexExpr0]
-    expr_w = cmmExprWidth platform expr
-    (offset, ids) = switchTargetsToTable targets
-    platform      = ncgPlatform config
+    platform = ncgPlatform config
+    jump target ids lbl = do
+      (reg, code) <- getSomeReg target
+      pure $ code `appOL` toOL [MTCTR reg, BCTR ids (Just lbl) []]
+
+-- | Whether jump tables hold offsets, not addresses.
+relativeTables :: NCGConfig -> Bool
+relativeTables config = platformOS platform /= OSAIX
+                        && (ncgPIC config || not (target32Bit platform))
+  where platform = ncgPlatform config
 
 generateJumpTableForInstr :: NCGConfig -> Instr
                           -> Maybe (NatCmmDecl RawCmmStatics Instr)
 generateJumpTableForInstr config (BCTR ids (Just lbl) _) =
-    let jumpTable
-            | (ncgPIC config) || (not $ target32Bit $ ncgPlatform config)
-            = map jumpTableEntryRel ids
-            | otherwise = map (jumpTableEntry config) ids
-                where jumpTableEntryRel Nothing
-                        = CmmStaticLit (CmmInt 0 (ncgWordWidth config))
-                      jumpTableEntryRel (Just blockid)
-                        = CmmStaticLit (CmmLabelDiffOff blockLabel lbl 0
-                                         (ncgWordWidth config))
-                            where blockLabel = blockLbl blockid
-    in Just (CmmData (Section ReadOnlyData lbl) (CmmStaticsRaw lbl jumpTable))
+  Just $ CmmData (Section ReadOnlyData lbl) $
+    CmmStaticsRaw lbl (jumpTable config base ids)
+  where base = if relativeTables config then Just lbl else Nothing
 generateJumpTableForInstr _ _ = Nothing
 
 -- -----------------------------------------------------------------------------

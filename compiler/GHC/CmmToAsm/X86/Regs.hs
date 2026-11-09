@@ -135,7 +135,6 @@ litToImm _                   = panic "X86.Regs.litToImm: no match"
 
 data AddrMode
         = AddrBaseIndex EABase EAIndex Displacement
-        | ImmAddr Imm Int
 
 data EABase       = EABaseNone  | EABaseReg Reg | EABaseRip
 data EAIndex      = EAIndexNone | EAIndex Reg Int
@@ -143,21 +142,13 @@ type Displacement = Imm
 
 
 addrOffset :: AddrMode -> Int -> Maybe AddrMode
-addrOffset addr off
-  = case addr of
-      ImmAddr i off0      -> Just (ImmAddr i (off0 + off))
-
-      AddrBaseIndex r i (ImmInt n) -> Just (AddrBaseIndex r i (ImmInt (n + off)))
-      AddrBaseIndex r i (ImmInteger n)
-        -> Just (AddrBaseIndex r i (ImmInt (fromInteger (n + toInteger off))))
-
-      AddrBaseIndex r i (ImmCLbl lbl)
-        -> Just (AddrBaseIndex r i (ImmIndex lbl off))
-
-      AddrBaseIndex r i (ImmIndex lbl ix)
-        -> Just (AddrBaseIndex r i (ImmIndex lbl (ix+off)))
-
-      _ -> Nothing  -- in theory, shouldn't happen
+addrOffset (AddrBaseIndex b i disp) off
+  = AddrBaseIndex b i <$> case disp of
+      ImmInt n        -> Just (ImmInt (n + off))
+      ImmInteger n    -> Just (ImmInt (fromInteger (n + toInteger off)))
+      ImmCLbl lbl     -> Just (ImmIndex lbl off)
+      ImmIndex lbl ix -> Just (ImmIndex lbl (ix + off))
+      _               -> Nothing  -- in theory, shouldn't happen
 
 
 addrModeRegs :: AddrMode -> [Reg]
@@ -165,7 +156,6 @@ addrModeRegs (AddrBaseIndex b i _) =  b_regs ++ i_regs
   where
    b_regs = case b of { EABaseReg r -> [r]; _ -> [] }
    i_regs = case i of { EAIndex r _ -> [r]; _ -> [] }
-addrModeRegs _ = []
 
 
 -- registers -------------------------------------------------------------------

@@ -69,7 +69,7 @@ import GHC.Platform.CpuFeatures
 
 import GHC.Cmm.CLabel
 import GHC.Types.Unique.Set
-import GHC.Types.Unique
+import GHC.Types.Unique (getUnique)
 import GHC.Types.Unique.DSM
 import GHC.Types.Basic (Alignment)
 import GHC.Cmm.DebugBlock (UnwindTable)
@@ -771,7 +771,6 @@ regUsageOfInstr platform instr
     use_R _   (OpAddr ea)  tl = use_EA ea tl
 
     -- Registers used to compute an effective address.
-    use_EA (ImmAddr _ _) tl = tl
     use_EA (AddrBaseIndex base index _) tl =
         use_base base $! use_index index tl
         where use_base (EABaseReg r)  tl = mk addrFmt r : tl
@@ -1031,7 +1030,10 @@ patchRegsOfInstr platform instr env
     patchOp (OpImm  imm) = OpImm imm
     patchOp (OpAddr ea)  = OpAddr $! lookupAddr ea
 
-    lookupAddr (ImmAddr imm off) = ImmAddr imm off
+    {-# OPAQUE lookupAddr #-}
+    -- split into a worker and a wrapper, it made the compiler allocate 0.69%
+    -- more and run 0.46% more instructions compiling T3294 at -O0, 0.23% and
+    -- 0.16% more at -O, on GHC 10.1.20261219
     lookupAddr (AddrBaseIndex base index disp)
       = ((AddrBaseIndex $! lookupBase base) $! lookupIndex index) disp
       where

@@ -27,6 +27,8 @@ import GHC.CmmToAsm.Monad
    , getDebugBlock, getFileId, getNewLabelNat, getThisModuleNat
    )
 -- import GHC.CmmToAsm.Instr
+import GHC.CmmToAsm.JumpTable
+-- import GHC.CmmToAsm.Instr
 import GHC.CmmToAsm.PIC
 import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Config
@@ -213,84 +215,23 @@ annExpr e instr {- debugIsOn -} = ANN (text . show $ e) instr
 -- -----------------------------------------------------------------------------
 -- Generating a table-branch
 
--- | Generate jump to jump table target
---
--- The index into the jump table is calulated by evaluating @expr@. The
--- corresponding table entry contains the relative address to jump to (relative
--- to the jump table's first entry / the table's own label).
 genSwitch :: NCGConfig -> CmmExpr -> SwitchTargets -> NatM InstrBlock
 genSwitch config expr targets = do
-  (reg, fmt1, e_code) <- getSomeReg indexExpr
-  let fmt = II64
-  targetReg <- getNewRegNat fmt
-  lbl <- getNewLabelNat
-  dynRef <- cmmMakeDynamicReference config DataReference lbl
-  (tableReg, fmt2, t_code) <- getSomeReg dynRef
-  let code =
-        toOL
-          [ COMMENT (text "indexExpr" <+> (text . show) indexExpr),
-            COMMENT (text "dynRef" <+> (text . show) dynRef)
-          ]
-          `appOL` e_code
-          `appOL` t_code
-          `appOL` toOL
-            [ COMMENT (ftext "Jump table for switch"),
-              -- index to offset into the table (relative to tableReg), not in
-              -- reg: that can be the register of a local, which is read later
-              annExpr expr (LSL (OpReg W64 targetReg) (OpReg (formatToWidth fmt1) reg) (OpImm (ImmInt 3))),
-              -- calculate table entry address
-              ADD II64 (OpReg W64 targetReg) (OpReg W64 targetReg) (OpReg (formatToWidth fmt2) tableReg),
-              -- load table entry (relative offset from tableReg (first entry) to target label)
-              LDR II64 (OpReg W64 targetReg) (OpAddr (AddrRegImm targetReg (ImmInt 0))),
-              -- calculate absolute address of the target label
-              ADD II64 (OpReg W64 targetReg) (OpReg W64 targetReg) (OpReg W64 tableReg),
-              -- prepare jump to target label
-              J_TBL ids (Just lbl) targetReg
-            ]
-  return code
-  where
-    -- See Note [Sub-word subtlety during jump-table indexing] in
-    -- GHC.CmmToAsm.X86.CodeGen for why we must first offset, then widen.
-    indexExpr0 = cmmOffset platform expr offset
-    -- We widen to a native-width register to sanitize the high bits
-    indexExpr =
-      CmmMachOp
-        (MO_UU_Conv expr_w (platformWordWidth platform))
-        [indexExpr0]
-    expr_w = cmmExprWidth platform expr
-    (offset, ids) = switchTargetsToTable targets
-    platform = ncgPlatform config
+  (assign, target, ids, lbl) <- relativeSwitch config expr targets
+  table_code <- stmtToInstrs assign
+  (reg, _, code) <- getSomeReg target
+  pure $ table_code `appOL` code `snocOL` J_TBL ids (Just lbl) reg
 
--- | Generate jump table data (if required)
---
--- The idea is to emit one table entry per case. The entry is the relative
--- address of the block to jump to (relative to the table's first entry /
--- table's own label.) The calculation itself is done by the linker.
-generateJumpTableForInstr ::
-  NCGConfig ->
-  Instr ->
-  Maybe (NatCmmDecl RawCmmStatics Instr)
+generateJumpTableForInstr :: NCGConfig -> Instr
+                          -> Maybe (NatCmmDecl RawCmmStatics Instr)
 generateJumpTableForInstr config (J_TBL ids (Just lbl) _) =
-  let jumpTable =
-        map jumpTableEntryRel ids
-        where
-          jumpTableEntryRel Nothing =
-            CmmStaticLit (CmmInt 0 (ncgWordWidth config))
-          jumpTableEntryRel (Just blockid) =
-            CmmStaticLit
-              ( CmmLabelDiffOff
-                  blockLabel
-                  lbl
-                  0
-                  (ncgWordWidth config)
-              )
-            where
-              blockLabel = blockLbl blockid
-      sectionType = case platformOS (ncgPlatform config) of
-        -- Aarch64 Windows platform requires LLVM 20 to support .rodata
-        OSMinGW32 -> Text
-        _         -> ReadOnlyData
-   in Just (CmmData (Section sectionType lbl) (CmmStaticsRaw lbl jumpTable))
+  Just $ CmmData (Section section lbl) $
+    CmmStaticsRaw lbl (jumpTable config (Just lbl) ids)
+  where
+    section = case platformOS (ncgPlatform config) of
+      -- Aarch64 Windows platform requires LLVM 20 to support .rodata
+      OSMinGW32 -> Text
+      _         -> ReadOnlyData
 generateJumpTableForInstr _ _ = Nothing
 
 -- -----------------------------------------------------------------------------

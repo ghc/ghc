@@ -1,0 +1,26 @@
+#include "Cmm.h"
+
+// Jump tables that do not start at 0, whose index is a word less a literal,
+// a literal less a word, and 32 bits of a register with others set above them.
+
+#define SW(name, e) \
+name (W_ x) { \
+    W_ r; \
+    switch [100 .. 105] (e) { \
+        case 100: { r = 1; goto out; } case 101: { r = 2; goto out; } \
+        case 102: { r = 3; goto out; } case 103: { r = 4; goto out; } \
+        case 104: { r = 5; goto out; } case 105: { r = 6; goto out; } \
+    } \
+  out: \
+    return (r); \
+}
+SW(less, x - 1)
+SW(from, 200 - x)
+SW(half, %lobits32(x))
+
+test (bits64 buffer) {
+    (W_ a) = call less(103);
+    (W_ b) = call from(97);
+    (W_ c) = call half(4294967398);
+    return (a * 100 + b * 10 + c);
+}

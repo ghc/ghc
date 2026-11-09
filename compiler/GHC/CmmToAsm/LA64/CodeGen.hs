@@ -27,11 +27,11 @@ import GHC.CmmToAsm.Monad
     getConfig,
     getDebugBlock,
     getFileId,
-    getNewLabelNat,
     getNewRegNat,
     getPicBaseMaybeNat,
     getPlatform
   )
+import GHC.CmmToAsm.JumpTable
 import GHC.CmmToAsm.PIC
 import GHC.CmmToAsm.LA64.Cond
 import GHC.CmmToAsm.LA64.Instr
@@ -186,73 +186,18 @@ annExpr e {- debugIsOn -} = ANN (text . show $ e)
 
 -- -----------------------------------------------------------------------------
 -- Generating a table-branch
--- The index into the jump table is calulated by evaluating @expr@. The
--- corresponding table entry contains the address to jump to.
 genSwitch :: NCGConfig -> CmmExpr -> SwitchTargets -> NatM InstrBlock
 genSwitch config expr targets = do
-  (reg, fmt1, e_code) <- getSomeReg indexExpr
-  targetReg <- getNewRegNat II64
-  lbl <- getNewLabelNat
-  dynRef <- cmmMakeDynamicReference config DataReference lbl
-  (tableReg, fmt2, t_code) <- getSomeReg $ dynRef
-  let code =
-        toOL [ COMMENT (text "indexExpr" <+> (text . show) indexExpr)
-             , COMMENT (text "dynRef" <+> (text . show) dynRef)
-             ]
-          `appOL` e_code
-          `appOL` t_code
-          `appOL` toOL
-            [
-              COMMENT (ftext "Jump table for switch"),
-              -- index to offset into the table (relative to tableReg)
-              annExpr expr (SLL (OpReg W64 reg) (OpReg (formatToWidth fmt1) reg) (OpImm (ImmInt 3))),
-              -- calculate table entry address
-              ADD (OpReg W64 targetReg) (OpReg W64 reg) (OpReg (formatToWidth fmt2) tableReg),
-              -- load table entry (relative offset from tableReg (first entry) to target label)
-              LDU II64 (OpReg W64 targetReg) (OpAddr (AddrRegImm targetReg (ImmInt 0))),
-              -- calculate absolute address of the target label
-              ADD (OpReg W64 targetReg) (OpReg W64 targetReg) (OpReg W64 tableReg),
-              -- prepare jump to target label
-              J_TBL bids (Just lbl) targetReg
-            ]
-  return code
-  where
-    platform = ncgPlatform config
-    expr_w = cmmExprWidth platform expr
-    indexExpr0 = cmmOffset platform expr offset
-    -- Widen to a native-width register(addressing modes)
-    indexExpr = CmmMachOp
-        (MO_UU_Conv expr_w (platformWordWidth platform))
-        [indexExpr0]
-    (offset, bids) = switchTargetsToTable targets
+  (assign, target, ids, lbl) <- relativeSwitch config expr targets
+  table_code <- stmtToInstrs assign
+  (reg, _, code) <- getSomeReg target
+  pure $ table_code `appOL` code `snocOL` J_TBL ids (Just lbl) reg
 
-
--- Generate jump table data (if required)
---
--- Relies on PIC relocations. The idea is to emit one table entry per case. The
--- entry is the label of the block to jump to. This will be relocated to be the
--- address of the jump target.
-generateJumpTableForInstr ::
-  NCGConfig ->
-  Instr ->
-  Maybe (NatCmmDecl RawCmmStatics Instr)
+generateJumpTableForInstr :: NCGConfig -> Instr
+                          -> Maybe (NatCmmDecl RawCmmStatics Instr)
 generateJumpTableForInstr config (J_TBL ids (Just lbl) _) =
-  let jumpTable =
-        map jumpTableEntryRel ids
-        where
-          jumpTableEntryRel Nothing =
-            CmmStaticLit (CmmInt 0 (ncgWordWidth config))
-          jumpTableEntryRel (Just blockid) =
-            CmmStaticLit
-              ( CmmLabelDiffOff
-                  blockLabel
-                  lbl
-                  0
-                  (ncgWordWidth config)
-              )
-            where
-              blockLabel = blockLbl blockid
-   in Just (CmmData (Section ReadOnlyData lbl) (CmmStaticsRaw lbl jumpTable))
+  Just $ CmmData (Section ReadOnlyData lbl) $
+    CmmStaticsRaw lbl (jumpTable config (Just lbl) ids)
 generateJumpTableForInstr _ _ = Nothing
 
 -- -----------------------------------------------------------------------------

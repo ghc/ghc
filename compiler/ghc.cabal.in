@@ -277,6 +277,7 @@ Library
         GHC.CmmToAsm.Dwarf.Types
         GHC.CmmToAsm.Format
         GHC.CmmToAsm.Instr
+        GHC.CmmToAsm.JumpTable
         GHC.CmmToAsm.LA64
         GHC.CmmToAsm.LA64.CodeGen
         GHC.CmmToAsm.LA64.Cond

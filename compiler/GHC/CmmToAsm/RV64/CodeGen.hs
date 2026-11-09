@@ -27,11 +27,11 @@ import GHC.CmmToAsm.Monad
     getConfig,
     getDebugBlock,
     getFileId,
-    getNewLabelNat,
     getNewRegNat,
     getPicBaseMaybeNat,
     getPlatform,
   )
+import GHC.CmmToAsm.JumpTable
 import GHC.CmmToAsm.PIC
 import GHC.CmmToAsm.RV64.Cond
 import GHC.CmmToAsm.RV64.Instr
@@ -225,10 +225,9 @@ annExpr e {- debugIsOn -} = ANN (text . show $ e)
 -- and this indexing code where the jump should be done (register t0 contains
 -- the index)
 --
---           addi t0, t0, 0 // silly move (ignore it)
 --           la t1, .Ln34G // load the table's address
 --           sll t0, t0, 3 // index * 8 -> offset in bytes
---           add t0, t0, t1 // address of the table's entry
+--           add t0, t1, t0 // address of the table's entry
 --           ld t0, 0(t0) // load entry
 --           add t0, t0, t1 // relative to absolute address
 --           jalr zero, t0, 0 // jump to the block
@@ -263,79 +262,18 @@ annExpr e {- debugIsOn -} = ANN (text . show $ e)
 -- complain.
 
 
--- | Generate jump to jump table target
---
--- The index into the jump table is calulated by evaluating @expr@. The
--- corresponding table entry contains the relative address to jump to (relative
--- to the jump table's first entry / the table's own label).
 genSwitch :: NCGConfig -> CmmExpr -> SwitchTargets -> NatM InstrBlock
 genSwitch config expr targets = do
-  (reg, fmt1, e_code) <- getSomeReg indexExpr
-  let fmt = II64
-  targetReg <- getNewRegNat fmt
-  lbl <- getNewLabelNat
-  dynRef <- cmmMakeDynamicReference config DataReference lbl
-  (tableReg, fmt2, t_code) <- getSomeReg dynRef
-  let code =
-        toOL
-          [ COMMENT (text "indexExpr" <+> (text . show) indexExpr),
-            COMMENT (text "dynRef" <+> (text . show) dynRef)
-          ]
-          `appOL` e_code
-          `appOL` t_code
-          `appOL` toOL
-            [ COMMENT (ftext "Jump table for switch"),
-              -- index to offset into the table (relative to tableReg)
-              annExpr expr (SLL (OpReg (formatToWidth fmt1) reg) (OpReg (formatToWidth fmt1) reg) (OpImm (ImmInt 3))),
-              -- calculate table entry address
-              ADD (OpReg W64 targetReg) (OpReg (formatToWidth fmt1) reg) (OpReg (formatToWidth fmt2) tableReg),
-              -- load table entry (relative offset from tableReg (first entry) to target label)
-              LDRU II64 (OpReg W64 targetReg) (OpAddr (AddrRegImm targetReg (ImmInt 0))),
-              -- calculate absolute address of the target label
-              ADD (OpReg W64 targetReg) (OpReg W64 targetReg) (OpReg W64 tableReg),
-              -- prepare jump to target label
-              J_TBL ids (Just lbl) targetReg
-            ]
-  return code
-  where
-    -- See Note [Sub-word subtlety during jump-table indexing] in
-    -- GHC.CmmToAsm.X86.CodeGen for why we must first offset, then widen.
-    indexExpr0 = cmmOffset platform expr offset
-    -- We widen to a native-width register to sanitize the high bits
-    indexExpr =
-      CmmMachOp
-        (MO_UU_Conv expr_w (platformWordWidth platform))
-        [indexExpr0]
-    expr_w = cmmExprWidth platform expr
-    (offset, ids) = switchTargetsToTable targets
-    platform = ncgPlatform config
+  (assign, target, ids, lbl) <- relativeSwitch config expr targets
+  table_code <- stmtToInstrs assign
+  (reg, _, code) <- getSomeReg target
+  pure $ table_code `appOL` code `snocOL` J_TBL ids (Just lbl) reg
 
--- | Generate jump table data (if required)
---
--- The idea is to emit one table entry per case. The entry is the relative
--- address of the block to jump to (relative to the table's first entry /
--- table's own label.) The calculation itself is done by the linker.
-generateJumpTableForInstr ::
-  NCGConfig ->
-  Instr ->
-  Maybe (NatCmmDecl RawCmmStatics Instr)
+generateJumpTableForInstr :: NCGConfig -> Instr
+                          -> Maybe (NatCmmDecl RawCmmStatics Instr)
 generateJumpTableForInstr config (J_TBL ids (Just lbl) _) =
-  let jumpTable =
-        map jumpTableEntryRel ids
-        where
-          jumpTableEntryRel Nothing =
-            CmmStaticLit (CmmInt 0 (ncgWordWidth config))
-          jumpTableEntryRel (Just blockid) =
-            CmmStaticLit
-              ( CmmLabelDiffOff
-                  blockLabel
-                  lbl
-                  0
-                  (ncgWordWidth config)
-              )
-            where
-              blockLabel = blockLbl blockid
-   in Just (CmmData (Section ReadOnlyData lbl) (CmmStaticsRaw lbl jumpTable))
+  Just $ CmmData (Section ReadOnlyData lbl) $
+    CmmStaticsRaw lbl (jumpTable config (Just lbl) ids)
 generateJumpTableForInstr _ _ = Nothing
 
 -- -----------------------------------------------------------------------------

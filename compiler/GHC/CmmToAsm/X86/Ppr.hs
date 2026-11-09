@@ -506,16 +506,6 @@ pprImm platform = \case
 
 
 pprAddr :: IsLine doc => Platform -> AddrMode -> doc
-pprAddr platform (ImmAddr imm off)
-  = let pp_imm = pprImm platform imm
-    in
-    if (off == 0) then
-        pp_imm
-    else if (off < 0) then
-        pp_imm <> int off
-    else
-        pp_imm <> char '+' <> int off
-
 pprAddr platform (AddrBaseIndex base index displacement)
   = let
         pp_disp  = ppr_disp displacement
@@ -523,7 +513,7 @@ pprAddr platform (AddrBaseIndex base index displacement)
         pp_reg r = pprReg platform (archWordFormat (target32Bit platform)) r
     in
     case (base, index) of
-      (EABaseNone,  EAIndexNone) -> pp_disp
+      (EABaseNone,  EAIndexNone) -> pprImm platform displacement
       (EABaseReg b, EAIndexNone) -> pp_off (pp_reg b)
       (EABaseRip,   EAIndexNone) -> pp_off (text "%rip")
       (EABaseNone,  EAIndex r i) -> pp_off (comma <> pp_reg r <> comma <> int i)
