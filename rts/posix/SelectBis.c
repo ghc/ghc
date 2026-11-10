@@ -348,7 +348,7 @@ static bool processIOCompletions(CapIOManager *iomgr, int ncompletions)
 void pollCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
 {
     if (!isEmptyTimeoutQueue(iomgr->timeout_queue)) {
-        Time now = getProcessElapsedTime();
+        Time now = getMonotonicTime();
         processTimeoutCompletions(iomgr, now);
     }
 
@@ -408,7 +408,7 @@ bool awaitCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
          * on signals only.
          */
 
-        Time now = getProcessElapsedTime();
+        Time now = getMonotonicTime();
         processTimeoutCompletions(iomgr, now);
 
 #if defined(RTS_USER_SIGNALS)
