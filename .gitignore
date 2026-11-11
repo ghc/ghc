@@ -272,9 +272,11 @@ cabal-buck2/
 /libraries/**/BUCK
 /rts/BUCK
 /utils/**/BUCK
+/linters/**/BUCK
 /testsuite/ghc-config/BUCK
 /libraries/**/PACKAGE
 /utils/**/PACKAGE
+/linters/**/PACKAGE
 /rts/PACKAGE
 /toolchains/version.bzl
 /cabal.project.stage1
