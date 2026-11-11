@@ -27,6 +27,7 @@ load(":libdir.bzl", "GhcLibdirInfo")
 _WRAPPERS = {
     "ghc": '"$top/libexec/ghc" -B"$top/lib"',
     "ghc-pkg": '"$top/libexec/ghc-pkg" --global-package-db="$top/lib/package.conf.d"',
+    "haddock": '"$top/libexec/haddock" -B"$top/lib" --lib="$top/lib"',
     "hsc2hs": '"$top/libexec/hsc2hs" --template="$top/lib/template-hsc.h"',
     "runghc": '"$top/libexec/runghc" -f "$top/bin/ghc"',
 }
