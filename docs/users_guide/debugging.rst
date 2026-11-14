@@ -1140,13 +1140,19 @@ Checking for consistency
     useful when finding pointer tagging issues.
 
 .. ghc-flag:: -fproc-alignment
-    :shortdesc: Align functions at given boundary.
+    :shortdesc: Align functions at given boundary in the native code generator
+        for x86, x86-64, RISC-V and LoongArch.
     :type: dynamic
 
     :since: 8.6.1
 
-    Align functions to multiples of the given value. Only valid values are powers
-    of two.
+    Align the start of each function (its info table, where one precedes its
+    code) to multiples of the given value, a power of two from 1 to 512. The
+    flag takes effect only in the native code generator for x86, x86-64, RISC-V
+    and LoongArch (:ghc-ticket:`23947`). On RISC-V and LoongArch a value over
+    8 does not align a function that data precedes in the assembly, nor any
+    function under :ghc-flag:`-fsplit-sections` (:ghc-ticket:`28222`, section
+    4.5).
 
     ``-fproc-alignment=64`` can be used to limit alignment impact on performance
     as each function will start at a cache line.
