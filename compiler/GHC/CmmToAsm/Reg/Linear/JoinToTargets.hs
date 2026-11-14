@@ -291,7 +291,7 @@ expandNode vreg src@(Loc srcLoc srcFmt) dst@(Loc dstLoc dstFmt) =
                                  ,Loc (InMem dstMem) dstFmt]]
     (InBoth _ srcMem, InMem dstMem)
         | srcMem == dstMem
-        -> [] -- guaranteed to be true
+        -> [] -- the guard fails only where the vreg has several slots (#26668)
     (InBoth srcReg _, InReg dstReg)
         | srcReg == dstReg
         -> []
