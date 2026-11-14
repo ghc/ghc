@@ -241,7 +241,8 @@ isTrivial :: Platform -> CmmExpr -> Bool
 isTrivial _ (CmmReg (CmmLocal _)) = True
 isTrivial platform (CmmReg (CmmGlobal (GlobalRegUse r _))) = -- see Note [Inline GlobalRegs?]
   if isARM (platformArch platform)
-  then True -- CodeGen.Platform.ARM does not have globalRegMaybe
+  then True -- added while ARM's globalRegMaybe panicked; it no longer does
+            -- (#23633).
   else isJust (globalRegMaybe platform r)
   -- GlobalRegs that are loads from BaseReg are not trivial
 isTrivial _ (CmmLit _) = True
@@ -636,7 +637,7 @@ regsUsedIn ls e = go ls e False
 -- we don't inline into CmmUnsafeForeignCall if the expression refers
 -- to global registers.  This is a HACK to avoid global registers
 -- clashing with C argument-passing registers, really the back-end
--- ought to be able to handle it properly, but currently neither PprC
+-- ought to be able to handle it properly, but currently neither GHC.CmmToC
 -- nor the NCG can do it.  See Note [Register parameter passing]
 -- See also GHC.StgToCmm.Foreign.load_args_into_temps.
 okToInline :: Platform -> CmmExpr -> CmmNode e x -> Bool

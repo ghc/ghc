@@ -105,8 +105,8 @@ pprNatCmmDecl config proc@(CmmProc top_info entry_lbl _ (ListGraph blocks)) =
       -- info table and not the entry code!
     , pprProcAlignment config
 
-      -- Special label when ncgExposeInternalSymbols is enabled. See Note
-      -- [Internal proc labels] in GHC.Cmm.Label
+      -- Special label when ncgExposeInternalSymbols is enabled. See
+      -- Note [Internal proc labels] in GHC.Cmm.CLabel.
     , pprExposedInternalProcLabel config entry_lbl
 
       -- Subsections-via-symbols label. See Note [Subsections Via Symbols]
@@ -137,7 +137,8 @@ pprNatCmmDecl config proc@(CmmProc top_info entry_lbl _ (ListGraph blocks)) =
 {-# SPECIALIZE pprNatCmmDecl :: NCGConfig -> NatCmmDecl (Alignment, RawCmmStatics) Instr -> SDoc #-}
 {-# SPECIALIZE pprNatCmmDecl :: NCGConfig -> NatCmmDecl (Alignment, RawCmmStatics) Instr -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 
--- | Output an internal proc label. See Note [Internal proc labels] in CLabel.
+-- | Output an internal proc label. See Note [Internal proc labels] in
+-- GHC.Cmm.CLabel.
 pprExposedInternalProcLabel :: IsDoc doc => NCGConfig -> CLabel -> doc
 pprExposedInternalProcLabel config lbl
   | ncgExposeInternalSymbols config

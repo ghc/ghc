@@ -329,7 +329,7 @@ dropEliminatedBlocks env g
   | otherwise   = ofBlockMap (g_entry g) (toBlockMap g `mapDifference` env)
 
 -- Group by [Label]
--- See Note [Compressed TrieMap] in GHC.Core.Map.Expr about the usage of GenMap.
+-- See Note [Compressed TrieMap] in GHC.Data.TrieMap about the usage of GenMap.
 groupByLabel :: [(Key, DistinctBlocks)] -> [(Key, NonEmpty DistinctBlocks)]
 groupByLabel =
   go (TM.emptyTM :: TM.ListMap (TM.GenMap LabelMap) (Key, NonEmpty DistinctBlocks))

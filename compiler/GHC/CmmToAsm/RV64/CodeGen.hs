@@ -396,7 +396,7 @@ type InstrBlock =
 
 -- | Register's passed up the tree.
 --
--- If the stix code forces the register to live in a pre-decided machine
+-- If the Cmm expression forces the register to live in a pre-decided machine
 -- register, it comes out as @Fixed@; otherwise, it comes out as @Any@, and the
 -- parent can decide which register to put it in.
 data Register
@@ -531,8 +531,8 @@ opRegWidth w = pprPanic "opRegWidth" (text "Unsupported width" <+> ppr w)
 -- loading a label's address into a register. The instruction is desugared into
 -- different addressing modes, e.g. PC-relative addressing:
 --
--- 1: lui  rd1, %pcrel_hi(label)
---    addi rd1, %pcrel_lo(1b)
+-- 1: auipc rd1, %pcrel_hi(label)
+--    addi  rd1, rd1, %pcrel_lo(1b)
 --
 -- See https://sourceware.org/binutils/docs/as/RISC_002dV_002dModifiers.html,
 -- PIC can be enabled/disabled through
@@ -541,11 +541,9 @@ opRegWidth w = pprPanic "opRegWidth" (text "Unsupported width" <+> ppr w)
 --
 -- See https://sourceware.org/binutils/docs/as/RISC_002dV_002dDirectives.html#RISC_002dV_002dDirectives
 --
--- CmmGlobal @PicBaseReg@'s are generated in @GHC.CmmToAsm.PIC@ in the
--- @cmmMakePicReference@.  This is in turn called from @cmmMakeDynamicReference@
--- also in @Cmm.CmmToAsm.PIC@ from where it is also exported.  There are two
--- callsites for this. One is in this module to produce the @target@ in @genCCall@
--- the other is in @GHC.CmmToAsm@ in @cmmExprNative@.
+-- Only @cmmMakePicReference@, in @GHC.CmmToAsm.PIC@, generates CmmGlobal
+-- @PicBaseReg@ references, and on RV64 it returns the label itself instead.
+-- This matters because @getRegister'@ below panics on a @PicBaseReg@.
 --
 -- Conceptually we do not want any special PicBaseReg to be used on RV64. If
 -- we want to distinguish between symbol loading, we need to address this through

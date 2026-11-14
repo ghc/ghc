@@ -24,9 +24,6 @@ import GHC.Utils.Panic
 --      This gets hammered by scanGraph during register allocation,
 --      so needs to be fairly efficient.
 --
---      NOTE:   This only works for architectures with just RcInteger and RcFloatOrVector
---              (which are disjoint) ie. x86, x86_64 and ppc
---
 --      The number of allocatable regs is hard coded in here so we can do
 --              a fast comparison in trivColorable.
 --
@@ -36,11 +33,6 @@ import GHC.Utils.Panic
 --
 --      If the graph doesn't color then the allocator will panic, but it won't
 --              generate bad object code or anything nasty like that.
---
---      There is an allocatableRegsInClass :: RegClass -> Int, but doing
---      the unboxing is too slow for us here.
---      TODO: Is that still true? Could we use allocatableRegsInClass
---      without losing performance now?
 --
 --      Look at rts/include/stg/MachRegs.h to get the numbers.
 --
@@ -159,8 +151,10 @@ allocatableRegs arch rc =
 
 -- Specification Code ----------------------------------------------------------
 --
---      The trivColorable function for each particular architecture should
---      implement the following function, but faster.
+--      trivColorable, given each architecture's virtualRegSqueeze and
+--      realRegSqueeze, should implement the following function, but faster. The
+--      function is a sketch: it calls regClass and applies Reg's constructor
+--      RealReg, both removed from GHC in 2009.
 --
 
 {-
@@ -186,8 +180,8 @@ trivColorable classN conflicts exclusions
 -- | Worst case displacement
 --      node N of classN has n neighbors of class C.
 --
---      We currently only have RcInteger and RcFloatOrVector, which don't conflict at all.
---      This is a bit boring compared to what's in RegArchX86.
+--      This sketch has only RcInteger and RcFloatOrVector, which don't conflict at all.
+--      This is a bit boring compared to what's in GHC.CmmToAsm.Reg.Graph.X86.
 --
 worst :: Int -> RegClass -> RegClass -> Int
 worst n classN classC

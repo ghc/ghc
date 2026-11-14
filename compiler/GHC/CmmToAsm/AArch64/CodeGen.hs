@@ -343,7 +343,7 @@ stmtToInstrs stmt = do
 type InstrBlock
         = OrdList Instr
 
--- | Register's passed up the tree.  If the stix code forces the register
+-- | Register's passed up the tree.  If the Cmm expression forces the register
 --      to live in a pre-decided machine register, it comes out as @Fixed@;
 --      otherwise, it comes out as @Any@, and the parent can decide which
 --      register to put it in.
@@ -721,11 +721,9 @@ opRegWidth w   = pprPanic "opRegWidth" (text "Unsupported width" <+> ppr w)
 --
 -- See also: https://developer.arm.com/documentation/dui0774/i/armclang-integrated-assembler-directives/assembly-expressions
 --
--- CmmGlobal @PicBaseReg@'s are generated in @GHC.CmmToAsm.PIC@ in the
--- @cmmMakePicReference@.  This is in turn called from @cmmMakeDynamicReference@
--- also in @Cmm.CmmToAsm.PIC@ from where it is also exported.  There are two
--- callsites for this. One is in this module to produce the @target@ in @genCCall@
--- the other is in @GHC.CmmToAsm@ in @cmmExprNative@.
+-- Only @cmmMakePicReference@, in @GHC.CmmToAsm.PIC@, generates CmmGlobal
+-- @PicBaseReg@ references, and on AArch64 it returns the label itself instead.
+-- This matters because @getRegister'@ below panics on a @PicBaseReg@.
 --
 -- Conceptually we do not want any special PicBaseReg to be used on AArch64. If
 -- we want to distinguish between symbol loading, we need to address this through

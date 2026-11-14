@@ -107,8 +107,7 @@ data NcgImpl statics instr jumpDest = NcgImpl {
     -- For instance, for a mapping @block_a -> dest_b@ and a instruction @goto block_a@ we would
     -- rewrite the instruction to @goto dest_b@
     shortcutJump              :: (BlockId -> Maybe jumpDest) -> instr -> instr,
-    -- | 'Module' is only for printing internal labels. See Note [Internal proc
-    -- labels] in CLabel.
+    -- | See Note [Internal proc labels] in GHC.Cmm.CLabel.
     pprNatCmmDeclS            :: NatCmmDecl statics instr -> SDoc,
     pprNatCmmDeclH            :: NatCmmDecl statics instr -> HDoc,
         -- see Note [pprNatCmmDeclS and pprNatCmmDeclH]
@@ -124,7 +123,7 @@ data NcgImpl statics instr jumpDest = NcgImpl {
     -- ^ given the instruction sequence of a block, produce a list of
     -- the block's 'UnwindPoint's
     -- See Note [What is this unwinding business?] in "GHC.Cmm.DebugBlock"
-    -- and Note [Unwinding information in the NCG] in this module.
+    -- and Note [Unwinding information in the NCG] in "GHC.CmmToAsm".
     invertCondBranches        :: Maybe CFG -> LabelMap RawCmmStatics -> [NatBasicBlock instr]
                               -> [NatBasicBlock instr]
     -- ^ Turn the sequence of @jcc l1; jmp l2@ into @jncc l2; \<block_l1>@

@@ -189,8 +189,8 @@ import qualified Data.Semigroup as S
 
   - By the C-- AST to identify labels
 
-  - By the unregisterised C code generator (\"PprC\") for naming functions (hence
-    the name 'CLabel')
+  - By the unregisterised C code generator (\"GHC.CmmToC\") for naming functions
+    (hence the name 'CLabel')
 
   - By the native and LLVM code generators to identify labels
 
@@ -513,15 +513,14 @@ data IdLabelInfo
   | IdTickyInfo !TickyIdInfo -- ^ Label of place to keep Ticky-ticky hit info for this Id
 
   | ConEntry ConInfoTableLocation
-  -- ^ Constructor entry point, when `-fdistinct-info-tables` is enabled then
-  -- each usage of a constructor will be given a unique number and a fresh info
-  -- table will be created in the module where the constructor is used. The
-  -- argument is used to keep track of which info table a usage of a constructor
-  -- should use. When the argument is 'Nothing' then it uses the info table which
-  -- is defined in the module where the datatype is declared, this is the usual case.
-  -- When it is (Just (m, k)) it will use the kth info table defined in module m. The
-  -- point of this inefficiency is so that you can work out where allocations of data
-  -- constructors are coming from when you are debugging.
+  -- ^ Constructor entry point. The argument says which info table to
+  -- use. Usually it is 'DefinitionSite', the table defined in the datatype's
+  -- module. Under `-finfo-table-map` with `-fdistinct-constructor-tables`, each
+  -- place that fully applies the constructor gets a table of its own, so that
+  -- you can tell where an allocation came from when debugging. 'UsageSite' m k
+  -- is then module m's table number k for this constructor. Some applications,
+  -- such as of a nullary constructor, use a precomputed static closure
+  -- instead. See Note [Precomputed static closures] in "GHC.StgToCmm.DataCon".
 
   | ConInfoTable ConInfoTableLocation        -- ^ Corresponding info table
 

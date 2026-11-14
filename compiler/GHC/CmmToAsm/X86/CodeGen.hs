@@ -352,7 +352,7 @@ data CondCode
         = CondCode Bool Cond InstrBlock
 
 
--- | Register's passed up the tree.  If the stix code forces the register
+-- | Register's passed up the tree.  If the Cmm expression forces the register
 --      to live in a pre-decided machine register, it comes out as @Fixed@;
 --      otherwise, it comes out as @Any@, and the parent can decide which
 --      register to put it in.
