@@ -31,6 +31,15 @@ ncgRV64 config =
       allocatableRegs = RV64.allocatableRegs platform,
       ncgAllocMoreStack = RV64.allocMoreStack platform,
       ncgMakeFarBranches = RV64.makeFarBranches,
+      -- BUG #28263: no unwinding points, and stmtToInstrs in
+      -- GHC.CmmToAsm.RV64.CodeGen drops CmmUnwind, while ncgDwarfEnabled holds
+      -- here under -g, so no frame description entry has a row and the CIE's
+      -- rule, CFA = Sp+0 with the return address at [CFA], applies over each
+      -- whole entry: wrong debugging information wherever Sp does not point
+      -- at the return address, as at the entry of a procedure with arguments
+      -- on the stack, on RISC-V under -g, -g1 included, at -O0 and -O, from
+      -- Haskell and Cmm. The BUG at procToFrame in GHC.CmmToAsm.Dwarf, on where
+      -- each entry ends, is another fault of the same entries.
       extractUnwindPoints = const [],
       invertCondBranches = \_ _ -> id
     }

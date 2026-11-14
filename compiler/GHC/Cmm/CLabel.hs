@@ -1610,6 +1610,7 @@ pprCLabelStyle !platform !sty lbl = -- see Note [Bangs in CLabel]
 -- (off by default) -fexpose-internal-symbols flag which causes GHC to produce
 -- symbols even for symbols which are internal to a module (although such
 -- symbols will have only local linkage).
+-- See the BUG at pprExposedInternalProcLabel in GHC.CmmToAsm.X86.Ppr.
 --
 -- Note that these labels are *not* referred to by code. They are strictly for
 -- diagnostics purposes.

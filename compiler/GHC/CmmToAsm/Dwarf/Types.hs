@@ -189,6 +189,11 @@ pprDwarfInfoOpen platform _ (DwarfSubprogram _ name label parent) =
   $$ pprString name
   $$ pprLabelString platform label
   $$ pprFlag (externallyVisibleCLabel label)
+     -- BUG #28222 section 1.9: the low_pc is the procedure's entry minus 1,
+     -- inside its info table, and gdb puts a breakpoint set on the function
+     -- through its DIE, as by rbreak FILE:., at the low_pc, where the int3
+     -- overwrites the table's last byte: under -g the program then crashes in
+     -- the garbage collector or takes a wrong branch on a constructor's tag.
      -- Offset due to Note [Info Offset]
   $$ pprWord platform (pprAsmLabel platform label <> text "-1")
   $$ pprWord platform (pprAsmLabel platform $ mkAsmTempProcEndLabel label)
@@ -334,6 +339,14 @@ pprDwarfFrame platform DwarfFrame{dwCieLabel=cieLabel,dwCieInit=cieInit,dwCiePro
        -- Initial unwind table
        vcat (map pprInit $ Map.toList cieInit) $$
        vcat [ -- RET = *CFA
+              -- BUG #28265: on 64-bit PowerPC with the ELFv2 ABI retReg is
+              -- 65, and DW_CFA_offset holds its register in six bits, so this
+              -- byte, 0xc1, is DW_CFA_restore of register 1 and the 0 after it
+              -- DW_CFA_nop: the CIE gives the return address column no rule,
+              -- and llvm-dwarfdump fails on the CIE. This is wrong debugging
+              -- information under -g, -g1 included, from Haskell and Cmm, for
+              -- every procedure, as no frame description entry has a row there
+              -- (#11261). The other targets' return registers are below 64.
               pprByte (dW_CFA_offset+retReg)
             , pprByte 0
 
@@ -402,6 +415,15 @@ pprFrameBlock platform (DwarfFrameBlock hasInfo uws0) =
 
             changed = Map.toList $ Map.mapMaybeWithKey isChanged uws
 
+        -- BUG #28222 section 1.5: a point whose table differs from the one
+        -- before gets a DW_CFA_set_loc even where it is the procedure's
+        -- first, so where that point's table differs from the CIE's, as for a
+        -- procedure entered with arguments on the stack, the frame description
+        -- entry opens with a set_loc to its own initial location, which the
+        -- DWARF standard requires to be greater than the current one: wrong
+        -- debugging information under -g, which llvm-dwarfdump refuses to
+        -- decode into rows, shown at -O0 and -O from Haskell on x86-64 and from
+        -- Cmm on i386.
         in if oldUws == uws
              then (empty, oldUws)
              else let -- see Note [Info Offset]
@@ -440,6 +462,9 @@ pprFrameBlock platform (DwarfFrameBlock hasInfo uws0) =
 --
 -- In the latter two cases we apply the offset unconditionally.
 --
+-- In a subprogram DIE the offset puts gdb's breakpoint, set on the function
+-- through the DIE, inside its info table: see the BUG at pprDwarfInfoOpen.
+--
 -- There's a GDB patch to address this at [1]. At the moment of writing
 -- it's not merged, so I recommend building GDB with the patch if you
 -- care about unwinding. The hack above doesn't cover every case.
@@ -449,6 +474,11 @@ pprFrameBlock platform (DwarfFrameBlock hasInfo uws0) =
 -- | Get DWARF register ID for a given GlobalReg
 dwarfGlobalRegNo :: Platform -> GlobalReg -> Word8
 dwarfGlobalRegNo p UnwindReturnReg = dwarfReturnRegNo p
+-- BUG #28266 section 2: a global register for which globalRegMaybe returns
+-- Nothing, such as R7 on x86-64 and R2 on i386, which live in the register
+-- table, gets 0, rax or eax, so an unwind statement for it gives a rule for
+-- that scratch register: wrong debugging information, which gdb applies, under
+-- -g on i386 and x86-64 ELF, from hand-written Cmm alone.
 dwarfGlobalRegNo p reg = maybe 0 (dwarfRegNo p . RegReal) $ globalRegMaybe p reg
 
 -- | Generate code for setting the unwind information for a register,
@@ -480,6 +510,13 @@ pprSetUnwind plat g  (_, Just (UwDeref (UwReg (GlobalRegUse Sp _) o)))
   | o < 0 && ((-o) `mod` platformWordSizeInBytes plat) == 0 -- expected case
   = pprByte (dW_CFA_offset + dwarfGlobalRegNo plat g) $$
     pprLEBWord (fromIntegral ((-o) `div` platformWordSizeInBytes plat))
+  -- BUG #28266 section 1: o is in bytes here, while DW_CFA_offset_extended_sf
+  -- multiplies its operand by the CIE's data alignment factor, minus the word
+  -- size, so a rule for a register other than Sp loaded from Sp + o, with o
+  -- not negative or not a multiple of the word size, places the register at
+  -- CFA minus wordSize * o, not at CFA + o: wrong debugging information for
+  -- every nonzero o, which gdb applies, under -g on i386 and x86-64 ELF, from
+  -- hand-written Cmm alone.
   | otherwise
   = pprByte dW_CFA_offset_extended_sf $$
     pprLEBRegNo plat g $$
@@ -510,6 +547,16 @@ pprUnwindExpr platform spIsCFA expr
   = let pprE (UwConst i)
           | i >= 0 && i < 32 = pprByte (dW_OP_lit0 + fromIntegral i)
           | otherwise        = pprByte dW_OP_consts $$ pprLEBInt i -- lazy...
+        -- BUG #28266, in a comment on the issue: in the DW_CFA_expression
+        -- and DW_CFA_val_expression rules of a register other than Sp, this
+        -- writes Sp as DW_OP_call_frame_cfa, which DWARF 5 excludes from the
+        -- operands of both instructions, so an unwind statement for such a
+        -- register whose expression names Sp and is no load from Sp + o gives
+        -- a rule under which lldb reports the register as unavailable, and gdb
+        -- fails with an internal error where the register is UnwindReturnReg:
+        -- wrong debugging information under -g on i386 and x86-64 ELF, from
+        -- hand-written Cmm alone. Sp's own rule does not get the operator, as
+        -- pprSetUnwind passes False there.
         pprE (UwReg r@(GlobalRegUse Sp _) i)
           | spIsCFA
                               = if i == 0
@@ -543,6 +590,13 @@ wordAlign plat =
     OSDarwin -> case platformWordSize plat of
       PW8 -> char '3'
       PW4 -> char '2'
+    -- BUG #28264: this prints the word size in bytes, and GNU as aligns to that
+    -- many bytes on x86 and x86-64 but to 2 to that power on RISC-V, LoongArch
+    -- and 64-bit PowerPC with the ELFv2 ABI, so that there .debug_frame is
+    -- aligned to 256 bytes, the CIE and each frame description entry are
+    -- padded to 256 bytes, and GNU ld fills the gap after another object's
+    -- .debug_frame with zeros: only larger objects and executables, not memory
+    -- at run time, under -g, -g1 included, from Haskell and Cmm.
     _other   -> int (platformWordSizeInBytes plat)
 {-# SPECIALIZE wordAlign :: Platform -> SDoc #-}
 {-# SPECIALIZE wordAlign :: Platform -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable

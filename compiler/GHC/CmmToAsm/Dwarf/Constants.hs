@@ -205,6 +205,11 @@ dwarfRegNo p r = case platformArch p of
     | r == ebp  -> 5
     | r == esi  -> 6
     | r == edi  -> 7
+    -- BUG #28266 section 3: no case for xmm0 to xmm3, which globalRegMaybe
+    -- gives XMM1 to XMM4, YMM1 to YMM4 and ZMM1 to ZMM4 on i386, so an unwind
+    -- statement naming one of these makes the compiler panic with "dwarfRegNo:
+    -- Unsupported platform or unknown register!" under -g on i386 ELF, from
+    -- hand-written Cmm alone.
   ArchX86_64
     | r == rax  -> 0
     | r == rdx  -> 1 -- this neither. The order GCC allocates registers in?
@@ -257,4 +262,8 @@ dwarfReturnRegNo p
     ArchAArch64 -> 30
     ArchRISCV64 -> 1 -- ra (return address)
     ArchLoongArch64 -> 1 -- ra (return address)
+    -- BUG #11261: no case for 32-bit PowerPC or for 64-bit PowerPC with the
+    -- ELFv1 ABI, where ncgDwarfEnabled holds under -g on ELF: there -g can
+    -- make the compiler panic on a module with code. dwarfRegNo has no case for
+    -- 32-bit PowerPC either.
     _other     -> error "dwarfReturnRegNo: Unsupported platform!"
