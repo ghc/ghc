@@ -7,17 +7,24 @@ usable by most UNIX debugging tools.
 
 .. ghc-flag:: -g
               -g⟨n⟩
-    :shortdesc: Produce DWARF debug information in compiled object files.
-        ⟨n⟩ can be 0, 1, 2, or 3, with higher numbers producing richer
-        output. If ⟨n⟩ is omitted, level 2 is assumed.
+    :shortdesc: Produce DWARF debug information in compiled object files from
+        the native code generator, on some ELF targets. ⟨n⟩ can be 0, 1, 2, or
+        3, with higher numbers producing richer output. If ⟨n⟩ is omitted,
+        level 2 is assumed.
     :type: dynamic
     :category: debugging
 
     :since: 7.10, numeric levels since 8.0
-    :implies: :ghc-flag:`-fexpose-internal-symbols` when ⟨n⟩ >= 2.
+    :implies: :ghc-flag:`-fexpose-internal-symbols` when ⟨n⟩ >= 3;
+        not at level 2, which is a bug (:ghc-ticket:`28262`).
 
-    Emit debug information in object code. Currently only DWARF debug
-    information is supported on x86-64 and i386. The debug levels are 0
+    Emit debug information in object code. Currently only the native code
+    generator emits it, as DWARF, and only for ELF on x86-64, i386, 64-bit
+    PowerPC with the ELFv2 ABI, RISC-V and LoongArch. Its unwinding records
+    follow the Haskell stack pointer only on x86-64 and i386
+    (:ghc-ticket:`11261` for 64-bit PowerPC, :ghc-ticket:`28263` for RISC-V
+    and LoongArch), and there at most through a function's first block
+    (:ghc-ticket:`28222`, sections 1.3 and 1.4). The debug levels are 0
     through 3; a higher level acts as 3 and a negative one as 0:
 
      * ``-g0``: no debug information produced
@@ -73,17 +80,6 @@ blocks inside functions as well) and ``-g3`` (GHC's source notes as well).
 Note that this debugging information does not affect the optimizations
 that GHC attempts to perform; but it can affect how successful it is in
 performing them (see #21471, #27687).
-
-.. tip::
-   Under Mac OS X debug information is kept apart from the executable. After
-   compiling the executable you'll need to use the ``dsymutil`` utility to
-   extract the debugging information and place them in the debug archive,
-
-   .. code-block:: sh
-
-      $ dsymutil fib
-
-   This should produce a file named ``fib.dSYM``.
 
 Now let's have a look at the flow of control. For this we can just start our
 program under ``gdb`` (or an equivalent debugger) as we would any other native

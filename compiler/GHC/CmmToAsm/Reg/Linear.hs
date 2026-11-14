@@ -201,7 +201,7 @@ regAlloc _ (CmmProc _ _ _ _)
 
 -- | Do register allocation on some basic blocks.
 --   But be careful to allocate a block in an SCC only if it has
---   an entry in the block map or it is the first block.
+--   an entry in the block map or it is an entry block of the procedure.
 --
 linearRegAlloc
         :: forall instr. (Instruction instr)
@@ -286,11 +286,10 @@ linearRA_SCCs entry_ids block_live blocksAcc (CyclicSCC blocks : sccs)
    before allocating one of its predecessors, which could lead to
    inconsistent allocations. Make it so a block is only allocated
    if a predecessor has set the "incoming" assignments for the block, or
-   if it's the procedure's entry block.
+   if it is one of the procedure's entry blocks.
 
-   BL 2009/02: Careful. If the assignment for a block doesn't get set for
-   some reason then this function will loop. We should probably do some
-   more sanity checking to guard against this eventuality.
+   A block whose assignment never gets set is dropped: process stops after
+   a round in which it allocates no block.
 -}
 
 process :: forall freeRegs instr. (OutputableRegConstraint freeRegs instr)
@@ -352,11 +351,11 @@ initBlock id block_live
  = do   platform    <- getPlatform
         block_assig <- getBlockAssigR
         case lookupBlockAssignment id block_assig of
-                -- no prior info about this block: we must consider
-                -- any fixed regs to be allocated, but we can ignore
-                -- virtual regs (presumably this is part of a loop,
-                -- and we'll iterate again).  The assignment begins
-                -- empty.
+                -- no jump into this block has been allocated: it is an entry
+                -- block, or a block no allocated jump reaches. The real
+                -- registers live into it are allocated, no virtual register
+                -- is placed, and the assignment begins empty; the block is
+                -- allocated once.
                 Nothing
                  -> do  -- pprTrace "initFreeRegs" (text $ show initFreeRegs) (return ())
                         case mapLookup id block_live of
@@ -441,7 +440,7 @@ raInsn block_live new_instrs id (LiveInstr (Instr instr) (Just live))
               RegReal rr -> setAssigR (addToUFM assig dst (Loc (InReg rr) fmt))
                 -- if src is a fixed reg, then we just map dest to this
                 -- reg in the assignment.  src must be an allocatable reg,
-                -- otherwise it wouldn't be in r_dying.
+                -- otherwise it wouldn't be in liveDieRead.
               _virt -> case lookupUFM assig src of
                          Nothing -> panic "raInsn"
                          Just loc ->
@@ -510,8 +509,7 @@ genRaInsn block_live new_instrs block_id instr usage r_dying w_dying = do
     let virt_written = [ VirtualRegWithFormat vr fmt | RegWithFormat (RegVirtual vr) fmt              <- written ]
 
     -- we don't need to do anything with real registers that are
-    -- only read by this instr.  (the list is typically ~2 elements,
-    -- so using nub isn't a problem).
+    -- only read by this instr.
     let virt_read :: [VirtualRegWithFormat]
         virt_read = nubOrdOn virtualRegWithFormat_reg [ VirtualRegWithFormat vr fmt | RegWithFormat (RegVirtual vr) fmt <- read ]
 
@@ -864,8 +862,12 @@ allocateRegsAndSpill reading keep spills alloc (r@(VirtualRegWithFormat vr vrFmt
                         | otherwise -> doSpill WriteNew
 
 -- | Given a virtual reg find a preferred real register.
--- The preferred register is simply the first one the variable
--- was assigned to (if any). This way when we allocate for a loop
+-- The preferred register is the variable's register in the first entry
+-- assignment, in allocation order, that maps it to a register, if any
+-- ('updateBlockAssignment' keeps the first). A block's entry assignment is
+-- recorded at the first jump into it, so this need not be the first register
+-- the variable was assigned to.
+-- This way when we allocate for a loop
 -- variables are likely to end up in the same registers at the
 -- end and start of the loop, avoiding redundant reg-reg moves.
 -- Note: I tried returning a list of past assignments, but that

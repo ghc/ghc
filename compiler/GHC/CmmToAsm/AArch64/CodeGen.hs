@@ -322,8 +322,11 @@ stmtToInstrs stmt = do
 
       CmmBranch id          -> genBranch id
 
-      --We try to arrange blocks such that the likely branch is the fallthrough
-      --in GHC.Cmm.ContFlowOpt. So we can assume the condition is likely false here.
+      -- The condition may be likely true here: GHC.Cmm.ContFlowOpt inverts
+      -- even a likely-false condition, and its likelihood with it, where the
+      -- condition can be inverted, its true target has one predecessor and its
+      -- false target more than one (Note [Invert Cmm conditionals]).
+      -- genCondBranch does not use the likelihood.
       CmmCondBranch arg true false _prediction ->
           genCondBranch true false arg
 

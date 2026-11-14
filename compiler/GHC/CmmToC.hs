@@ -141,7 +141,8 @@ pprBBlock platform block =
 
 -- --------------------------------------------------------------------------
 -- Info tables. Just arrays of words.
--- See codeGen/ClosureInfo, and nativeGen/PprMach
+-- See mkInfoTable in GHC.Cmm.Info, which lays them out, and pprNatCmmDecl
+-- in each GHC.CmmToAsm.*.Ppr, which prints them.
 
 pprWordArray :: Platform -> Bool -> CLabel -> [CmmStatic] -> SDoc
 pprWordArray platform is_ro lbl ds
