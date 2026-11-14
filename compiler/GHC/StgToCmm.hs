@@ -121,7 +121,9 @@ codeGen logger tmpfs cfg (InfoTableProvMap denv _ _) tycons
         ; mapM_ (cg . cgTyCon) tycons
 
         -- Emit special info tables for everything used in this module
-        -- This will only do something if  `-fdistinct-info-tables` is turned on.
+        -- This will only do something under `-finfo-table-map`,
+        -- with `-fdistinct-constructor-tables` or
+        -- `-fdistinct-constructor-tables-only`.
         ; mapM_ (\(dc, ns) -> forM_ ns $ \(k, _ss) -> cg (cgDataCon (UsageSite (stgToCmmThisModule cfg) k) dc)) (eltsUDFM denv)
 
         ; final_state <- liftIO (readIORef cgref)

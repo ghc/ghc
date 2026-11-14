@@ -85,7 +85,7 @@ data CmmNode e x where
       -- See Note [Unsafe foreign calls clobber caller-save registers]
       --
       -- Invariant: the arguments and the ForeignTarget must not
-      -- mention any registers for which GHC.Platform.callerSaves
+      -- mention any registers for which GHC.Platform.Regs.callerSaves
       -- is True.  See Note [Register parameter passing].
 
   CmmBranch :: ULabel -> CmmNode O C

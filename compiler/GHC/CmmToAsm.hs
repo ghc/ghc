@@ -742,7 +742,8 @@ makeImportsDoc config imports
             $$
             -- On recent versions of Darwin, the linker supports
             -- dead-stripping of code and data on a per-symbol basis.
-            -- There's a hack to make this work in PprMach.pprNatCmmDecl.
+            -- There's a hack to make this work in the printers' pprNatCmmDecl:
+            -- see Note [Subsections Via Symbols] in GHC.CmmToAsm.X86.Ppr.
             (if platformHasSubsectionsViaSymbols platform
              then line $ text ".subsections_via_symbols"
              else Outputable.empty)

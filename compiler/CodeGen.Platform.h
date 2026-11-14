@@ -95,10 +95,14 @@ import GHC.Platform.Reg
 # define zmm14 30
 # define zmm15 31
 
--- Note: these are only needed for ARM/AArch64 because globalRegMaybe is now used in CmmSink.hs.
--- Since it's only used to check 'isJust', the actual values don't matter, thus
--- I'm not sure if these are the correct numberings.
--- Normally, the register names are just stringified as part of the REG() macro
+-- Note: PowerPC, ARM and AArch64 share the register numbers below, and they
+-- are not placeholders. globalRegMaybe maps STG registers to them, following
+-- the target's header in rts/include/stg/MachRegs/. The PowerPC and AArch64
+-- native code generators use the number as the machine register
+-- (getRegisterReg), so it must be their number for that register.
+-- globalRegsOverlap in GHC.Cmm.Utils takes two STG registers with the same
+-- number to overlap, which keeps GHC.Cmm.Sink from reordering assignments to
+-- them, on ARM too (Note [Overlapping global registers] in GHC.Cmm.Reg).
 
 #elif defined(MACHREGS_powerpc) || defined(MACHREGS_arm) \
     || defined(MACHREGS_aarch64)
@@ -136,8 +140,8 @@ import GHC.Platform.Reg
 # define r30 30
 # define r31 31
 
--- See note above. These aren't actually used for anything except satisfying the compiler for globalRegMaybe
--- so I'm unsure if they're the correct numberings, should they ever be attempted to be used in the NCG.
+-- See note above. On AArch64 sn, dn and qn are views of one register vn, so
+-- they share its number.
 #if defined(MACHREGS_aarch64) || defined(MACHREGS_arm)
 # define s0 32
 # define s1 33
