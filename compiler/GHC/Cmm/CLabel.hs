@@ -189,8 +189,8 @@ import qualified Data.Semigroup as S
 
   - By the C-- AST to identify labels
 
-  - By the unregisterised C code generator (\"PprC\") for naming functions (hence
-    the name 'CLabel')
+  - By the unregisterised C code generator (\"GHC.CmmToC\") for naming functions
+    (hence the name 'CLabel')
 
   - By the native and LLVM code generators to identify labels
 
