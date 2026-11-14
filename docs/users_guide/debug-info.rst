@@ -15,7 +15,8 @@ usable by most UNIX debugging tools.
     :category: debugging
 
     :since: 7.10, numeric levels since 8.0
-    :implies: :ghc-flag:`-fexpose-internal-symbols` when ⟨n⟩ >= 2.
+    :implies: :ghc-flag:`-fexpose-internal-symbols` when ⟨n⟩ >= 3;
+        not at level 2, which is a bug (:ghc-ticket:`28262`).
 
     Emit debug information in object code. Currently only the native code
     generator emits it, as DWARF, and only for ELF on x86-64, i386, 64-bit

@@ -58,7 +58,8 @@ addRegMaxFmt = coerce $ strictAddOneToUniqSet_C maxRegWithFormat
 
 -- | Remove 2nd argument registers from the 1st argument, but only
 -- if the format in the second argument is at least as large as the format
--- in the first argument.
+-- in the first argument. A register at a scalar format in the first argument
+-- is removed whatever its format in the second.
 minusCoveredRegs :: Regs -> Regs -> Regs
 minusCoveredRegs = coerce $ minusUniqSet_C f
   where
@@ -90,8 +91,9 @@ intersectRegsMaxFmt :: Regs -> Regs -> Regs
 intersectRegsMaxFmt = coerce $ strictIntersectUniqSets_C maxRegWithFormat
   -- Don't build up thunks when combining with 'maxRegWithFormat'
 
--- | Computes the set of registers in both arguments whose size is smaller in
--- the second argument than in the first.
+-- | Computes the registers of the first argument that are not in the second,
+-- and those in both whose format ranks lower in the second than in the first
+-- by the derived 'Ord' of 'Format' (#27619), the latter at the second's format.
 shrinkingRegs :: Regs -> Regs -> Regs
 shrinkingRegs = coerce $ minusUniqSet_C f
   where
