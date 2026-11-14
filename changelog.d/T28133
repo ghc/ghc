@@ -1,0 +1,10 @@
+section: compiler
+synopsis: RISC-V NCG: Missing sub-word truncation of immediate add/sub/or operations
+issues: #28133
+mrs: !17000
+
+description: {
+  The immediate cases of ``MO_Add``, ``MO_Sub`` and ``MO_Or`` did not truncate
+  their results, violating the zero-extended subword invariant. This could have
+  caused follow-up errors when these results were consumed.
+}
