@@ -121,8 +121,9 @@ instance Eq LocalReg where
 instance Outputable LocalReg where
     ppr e = pprLocalReg e
 
--- This is non-deterministic but we do not currently support deterministic
--- code-generation. See Note [Unique Determinism and code generation]
+-- Registers are compared by their uniques, which -fobject-determinism makes
+-- deterministic for a Haskell module compiled without -fcmm-thread-sanitizer
+-- (#25273): see Note [Unique Determinism and code generation].
 -- See Note [No Ord for Unique]
 instance Ord LocalReg where
   compare (LocalReg u1 _) (LocalReg u2 _) = nonDetCmpUnique u1 u2

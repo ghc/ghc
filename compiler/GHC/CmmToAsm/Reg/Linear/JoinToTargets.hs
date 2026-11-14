@@ -104,9 +104,9 @@ joinToTargets' block_live new_blocks block_id instr (dest:dests)
         -- and free up those registers which are now free.
         let to_free =
                 [ r     | (reg, Loc loc _locFmt) <- nonDetUFMToList assig
-                        -- This is non-deterministic but we do not
-                        -- currently support deterministic code-generation.
-                        -- See Note [Unique Determinism and code generation]
+                        -- It's OK to use nonDetUFMToList here because
+                        -- joinToTargets_first releases these registers
+                        -- (to_free) into a bitmap (freeregs).
                         , not (elemUniqSet_Directly reg $ getRegs live_set)
                         , r          <- regsOfLoc loc ]
 
@@ -166,9 +166,9 @@ joinToTargets_again
         | equalIgnoringFormats
             (nonDetUFMToList dest_assig)
             (nonDetUFMToList src_assig)
-        -- This is non-deterministic but we do not
-        -- currently support deterministic code-generation.
-        -- See Note [Unique Determinism and code generation]
+        -- Both lists are sorted by unique, so this tests whether the
+        -- maps (dest_assig and src_assig) are equal, formats aside
+        -- (Note [Unique Determinism and code generation]).
         = joinToTargets' block_live new_blocks block_id instr dests
 
         -- assignments don't match, need fixup code
@@ -252,9 +252,10 @@ joinToTargets_again
 makeRegMovementGraph :: RegMap Loc -> RegMap Loc -> [Node Loc Unique]
 makeRegMovementGraph adjusted_assig dest_assig
  = [ node       | (vreg, src) <- nonDetUFMToList adjusted_assig
-                    -- This is non-deterministic but we do not
-                    -- currently support deterministic code-generation.
-                    -- See Note [Unique Determinism and code generation]
+                    -- The list (of adjusted_assig) is in the order of the
+                    -- uniques, which decides the order of the fixup moves
+                    -- and which move of a cycle goes through the stack
+                    -- (Note [Unique Determinism and code generation]).
                     -- source reg might not be needed at the dest:
                 , Just loc <- [lookupUFM_Directly dest_assig vreg]
                 , node <- expandNode vreg src loc ]
