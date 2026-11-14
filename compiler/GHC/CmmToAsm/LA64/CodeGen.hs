@@ -295,8 +295,7 @@ stmtToInstrs stmt = do
 
     CmmBranch id          -> genBranch id
 
-    --We try to arrange blocks such that the likely branch is the fallthrough
-    --in GHC.Cmm.ContFlowOpt. So we can assume the condition is likely false here.
+    -- The condition may be likely true here.
     CmmCondBranch arg true false _prediction ->
         genCondBranch true false arg
 

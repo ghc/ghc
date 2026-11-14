@@ -58,12 +58,15 @@ Algorithm:
      not used after N, discard it.
 
    * Try to inline based on current list of assignments
+     * If okToInline returns False for an assignment's RHS and N, then don't
+       inline the assignment.
+
      * If any assignments in A (1) occur only once in N, and (2) are
        not live after N, inline the assignment and remove it
        from A.
 
-     * If an assignment in A is cheap (RHS is local register), then
-       inline the assignment and keep it in A in case it is used afterwards.
+     * If an assignment in A is cheap (isTrivial accepts its RHS), then inline
+       the assignment and keep it in A in case it is used afterwards.
 
      * Otherwise don't inline.
 
@@ -233,8 +236,7 @@ isSmall _ = False
 -}
 
 --
--- We allow duplication of trivial expressions: registers (both local and
--- global) and literals.
+-- We allow duplication of trivial expressions.
 --
 isTrivial :: Platform -> CmmExpr -> Bool
 isTrivial _ (CmmReg (CmmLocal _)) = True
@@ -631,12 +633,18 @@ regsUsedIn ls e = go ls e False
         go ls (CmmLoad addr _ _) z = go ls addr z
         go ls e                  z = use ls e z
 
--- we don't inline into CmmUnsafeForeignCall if the expression refers
--- to global registers.  This is a HACK to avoid global registers
+-- we don't inline into CmmUnsafeForeignCall if the expression refers to global
+-- registers that the call defines.  A call that never returns defines none,
+-- so a caller-saved register is inlined into its arguments, which is a bug
+-- (#28288).  No unsafe foreign call defines a vector register, callerSaves
+-- naming none (#28221), so where no register the call defines shares a vector
+-- register's machine register, as on AArch64 and i386, the vector register is
+-- inlined into the arguments of a call that returns too.  This is a HACK to
+-- avoid global registers
 -- clashing with C argument-passing registers, really the back-end
 -- ought to be able to handle it properly, but currently neither GHC.CmmToC
 -- nor the NCG can do it.  See Note [Register parameter passing]
--- See also GHC.StgToCmm.Foreign.load_args_into_temps.
+-- See also Note [Saving foreign call target to local] in GHC.StgToCmm.Foreign.
 okToInline :: Platform -> CmmExpr -> CmmNode e x -> Bool
 okToInline platform expr node@(CmmUnsafeForeignCall{}) =
     not (globalRegistersConflict platform expr node)
@@ -926,10 +934,10 @@ Note [Inline GlobalRegs?]
 
 Should we freely inline GlobalRegs?
 
-Actually it doesn't make a huge amount of difference either way, so we
-*do* currently treat GlobalRegs as "trivial" and inline them
-everywhere, but for what it's worth, here is what I discovered when I
-(SimonM) looked into this:
+Actually it doesn't make a huge amount of difference either way, so we *do*
+currently treat GlobalRegs held in machine registers (on ARM and AArch64, all
+GlobalRegs) as "trivial" and inline them, but for what it's worth, here is what
+I discovered when I (SimonM) looked into this:
 
 Common sense says we should not inline GlobalRegs, because when we
 have

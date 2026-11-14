@@ -631,15 +631,18 @@ addNodesBetween weights m updates =
   * Unconditional Control Transfer - They will always
     transfer control to their target. Unless there is a info table
     we can turn the jump into a fallthrough as well.
-    We use 20k as default, so it's easy to spot if values have been
-    modified but unlikely that we run into issues with overflow.
+    Their default weight is in 'defaultWeights' in GHC.CmmToAsm.CFG.Weight.
   * If branches (likely) - We assume branches marked as likely
     are taken more than 80% of the time.
     By ranking them below unconditional jumps we make sure we
     prefer the unconditional if there is a conditional and
     unconditional edge towards a block.
   * If branches (regular) - The false branch can potentially be turned
-    into a fallthrough so we prefer it slightly over the true branch.
+    into a fallthrough. Even so, both sides get the same weight, but on x86 and
+    x86-64 the instruction selector raises that of a floating-point comparison's
+    false edge (genCondBranch' in GHC.CmmToAsm.X86.CodeGen). If the weights are
+    still equal after optHsPatterns' other adjustments, favourFewerPreds favours
+    the side with fewer predecessors that could fall through into it.
   * Unlikely branches - These can be assumed to be taken less than 20%
     of the time. So we given them one of the lowest priorities.
   * Switches - Switches at this level are implemented as jump tables

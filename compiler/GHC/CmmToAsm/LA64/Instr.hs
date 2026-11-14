@@ -61,7 +61,6 @@ instance Outputable RegUsage where
 
 -- | Get the registers that are being used by this instruction.
 -- regUsage doesn't need to do any trickery for jumps and such.
--- Just state precisely the regs read and written by that insn.
 -- The consequences of control flow transfers, as far as register
 -- allocation goes, are taken care of by the register allocator.
 --

@@ -255,17 +255,24 @@ as such you shouldn't need to set any of them explicitly. A flag
     literals or registers.
 
 .. ghc-flag:: -fcmm-static-pred
-    :shortdesc: Enable static control flow prediction. Implied by :ghc-flag:`-O`.
+    :shortdesc: Enable static control flow prediction in the native code
+        generator for x86 and x86-64, without :ghc-flag:`-finfo-table-map`.
+        Implied by :ghc-flag:`-O`.
     :type: dynamic
     :reverse: -fno-cmm-static-pred
     :category:
 
     :default: off but enabled by :ghc-flag:`-O`.
 
-    This enables static control flow prediction on the final Cmm
-    code. If enabled GHC will apply certain heuristics to identify
-    loops and hot code paths. This information is then used by the
-    register allocation and code layout passes.
+    This enables static control flow prediction in the native code generator
+    for x86 and x86-64. If enabled GHC will apply certain heuristics to
+    identify loops and hot code paths, and use this information to lay
+    out the code (not under :ghc-flag:`-fblock-layout-weightless` without
+    :ghc-flag:`-fblock-layout-cfg`) and to order the jumps of some conditional
+    branches. The prediction is made after register allocation, so this flag
+    does not change register allocation, whichever allocator is used
+    (:ghc-ticket:`28260`). It has no effect when :ghc-flag:`-finfo-table-map`
+    is on.
 
 .. ghc-flag:: -fcmm-control-flow
     :shortdesc: Enable control flow optimisation in the Cmm backend. Implied by :ghc-flag:`-O`.
@@ -279,14 +286,16 @@ as such you shouldn't need to set any of them explicitly. A flag
     generator, merging basic blocks and avoiding jumps right after jumps.
 
 .. ghc-flag:: -fasm-shortcutting
-    :shortdesc: Enable shortcutting on assembly. Implied by :ghc-flag:`-O2`.
+    :shortdesc: Enable shortcutting on assembly in the native code generator
+        for x86 and x86-64, not on macOS. Implied by :ghc-flag:`-O2`.
     :type: dynamic
     :reverse: -fno-asm-shortcutting
     :category:
 
     :default: off but enabled by :ghc-flag:`-O2`.
 
-    This enables shortcutting at the assembly stage of the code generator.
+    This enables shortcutting at the assembly stage of the native code generator
+    for x86 and x86-64.
     In simpler terms shortcutting means if a block of instructions A only consists
     of a unconditionally jump, we replace all jumps to A by jumps to the successor
     of A.
@@ -297,7 +306,9 @@ as such you shouldn't need to set any of them explicitly. A flag
     does nothing on macOS.
 
 .. ghc-flag:: -fblock-layout-cfg
-    :shortdesc: Use the new cfg based block layout algorithm. Implied by :ghc-flag:`-O`.
+    :shortdesc: Use the new cfg based block layout algorithm in the native code
+        generator for x86 and x86-64, without :ghc-flag:`-finfo-table-map`.
+        Implied by :ghc-flag:`-O`.
     :type: dynamic
     :reverse: -fno-block-layout-cfg
     :category:
@@ -305,10 +316,10 @@ as such you shouldn't need to set any of them explicitly. A flag
     :default: off but enabled by :ghc-flag:`-O`.
 
     The new algorithm considers all outgoing edges of a basic blocks for
-    code layout instead of only the last jump instruction.
-    It also builds a control flow graph for functions, tries to find
-    hot code paths and place them sequentially leading to better cache utilization
-    and performance.
+    code layout instead of at most one edge per block.
+    It tries to find hot code paths and place them sequentially leading to
+    better cache utilization and performance. It takes effect only on x86 and
+    x86-64, and not under :ghc-flag:`-finfo-table-map`.
 
     This is expected to improve performance on average, but actual performance
     difference can vary.
@@ -317,7 +328,9 @@ as such you shouldn't need to set any of them explicitly. A flag
     be traced back to obviously bad code layout please open a ticket.
 
 .. ghc-flag:: -fblock-layout-weights
-    :shortdesc: Sets edge weights used by the new code layout algorithm.
+    :shortdesc: Sets the edge weights that the native code generator for x86
+        and x86-64 uses, without :ghc-flag:`-finfo-table-map`, to lay out code
+        and to order the jumps of some conditional branches.
     :type: dynamic
     :category:
 
@@ -331,7 +344,9 @@ as such you shouldn't need to set any of them explicitly. A flag
     advise against this.
 
 .. ghc-flag:: -fblock-layout-weightless
-    :shortdesc: Ignore cfg weights for code layout.
+    :shortdesc: Ignore cfg weights in the old code layout algorithm, in the
+        native code generator for x86 and x86-64, without
+        :ghc-flag:`-finfo-table-map`.
     :type: dynamic
     :reverse: -fno-block-layout-weightless
     :category:
@@ -343,8 +358,9 @@ as such you shouldn't need to set any of them explicitly. A flag
     block in the cfg.
 
     With this flag enabled we use the last jump instruction in blocks.
-    Without this flags the old algorithm also uses the heaviest outgoing
-    edge.
+    Without this flag the old algorithm uses the heaviest outgoing edge instead,
+    on x86 and x86-64 without :ghc-flag:`-finfo-table-map`; elsewhere the flag
+    has no effect.
 
     When this flag is enabled and :ghc-flag:`-fblock-layout-cfg` is disabled
     block layout behaves the same as in 8.6 and earlier.

@@ -55,7 +55,11 @@ data BlockAssignment freeRegs
 lookupBlockAssignment :: BlockId -> BlockAssignment freeRegs -> Maybe (freeRegs, RegMap Loc)
 lookupBlockAssignment bid ba = mapLookup bid (blockMap ba)
 
--- | Lookup which register a virtual register was first assigned to.
+-- | Look up the register that holds a virtual register on entry to a block.
+-- Of the recorded entry assignments that map it to a register, the result
+-- comes from the first one recorded ('updateBlockAssignment'
+-- keeps the first). This need not be the first register the virtual register
+-- was assigned to.
 lookupFirstUsed :: VirtualReg -> BlockAssignment freeRegs -> Maybe RealReg
 lookupFirstUsed vr ba = lookupUFM (firstUsed ba) vr
 
