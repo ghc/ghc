@@ -33,8 +33,19 @@ import Data.Coerce ( coerce )
 -- register liveness analysis.  See Note [Register formats in liveness analysis]
 -- in GHC.CmmToAsm.Reg.Liveness.
 newtype Regs = Regs { getRegs :: UniqSet RegWithFormat }
+  -- TODO #27619: Eq is UniqSet's, which compares the registers and not their
+  -- formats; the issue proposes an Eq that compares the formats too. What
+  -- comparing the registers alone leads to is the BUG at livenessSCCs in
+  -- GHC.CmmToAsm.Reg.Liveness.
   deriving newtype (Eq, Outputable)
 
+-- BUG #27619: this can keep the narrower of two formats. The derived 'Ord'
+-- of 'Format' compares a VecFormat's number of elements before their format,
+-- so VecFormat 16 FmtInt8 (128 bits) ranks above VecFormat 4 FmtDouble (256
+-- bits). Were one register read at both formats, a write at the narrower would
+-- kill it in minusCoveredRegs, which is wrong code where a later instruction
+-- reads a part of the register that the write leaves alone; whether any
+-- register is read so is not known.
 maxRegWithFormat :: RegWithFormat -> RegWithFormat -> RegWithFormat
 maxRegWithFormat r1@(RegWithFormat _ fmt1) r2@(RegWithFormat _ fmt2)
   = if fmt1 >= fmt2
@@ -59,7 +70,7 @@ addRegMaxFmt = coerce $ strictAddOneToUniqSet_C maxRegWithFormat
 -- | Remove from the 1st argument the registers of the 2nd, except a register
 -- whose format in the 1st argument is a vector format larger than its format in
 -- the 2nd.  "Larger" is tested by the derived 'Ord' of 'Format', which is not
--- an order of size (#27619).
+-- an order of size (see the BUG at maxRegWithFormat).
 minusCoveredRegs :: Regs -> Regs -> Regs
 minusCoveredRegs = coerce $ minusUniqSet_C f
   where
@@ -93,6 +104,13 @@ intersectRegsMaxFmt = coerce $ strictIntersectUniqSets_C maxRegWithFormat
 
 -- | Computes the set of registers in both arguments whose size is smaller in
 -- the second argument than in the first.
+--
+-- TODO #26633: nothing calls this yet; it serves the issue, whose draft
+-- MR 15130 calls it, and which proposes that the liveness analysis record
+-- shrinking registers. It returns the registers of the first argument that
+-- are not in the second, and those in both whose format ranks lower in the
+-- second than in the first by the derived 'Ord' of 'Format' (see the BUG at
+-- maxRegWithFormat), the latter at the second's format.
 shrinkingRegs :: Regs -> Regs -> Regs
 shrinkingRegs = coerce $ minusUniqSet_C f
   where

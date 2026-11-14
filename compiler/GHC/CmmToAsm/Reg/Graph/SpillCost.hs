@@ -91,6 +91,14 @@ slurpSpillCostInfo platform cfg cmm
                 $ flattenSCCs sccs
             where
                 LiveInfo _ entries _ _ = info
+                -- WIP: no spill choice depends on these frequencies (#28260).
+                -- They scale only the counts of uses and definitions, while
+                -- chooseSpill uses spillCost_length, a function of the
+                -- lifetimes alone; spillCost_chaitin, which would use the
+                -- counts, is commented out. cfg is Just only on x86 and x86-64,
+                -- not under -finfo-table-map, and is the CFG that instruction
+                -- selection returns, which static prediction never reaches (the
+                -- BUG at optimizedCFG in cmmNativeGen).
                 freqMap = (fst . mkGlobalWeights (head entries)) <$> cfg
 
         -- Lookup the regs that are live on entry to this block in
@@ -296,6 +304,10 @@ pprSpillCostRecord
         -> SpillCostRecord
         -> SDoc
 
+-- BUG #28222 section 5.3: this binds the record as (reg, uses, defs, life),
+-- where its second field counts the writes and its third the reads, as the
+-- comments of SpillCostRecord say. Only the names are wrong; nothing in GHC
+-- calls this.
 pprSpillCostRecord regClass pprReg graph (reg, uses, defs, life)
         =  hsep
         [ pprReg (RegVirtual reg)

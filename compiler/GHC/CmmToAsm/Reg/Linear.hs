@@ -89,6 +89,7 @@ The algorithm is roughly:
 
         (j) For each spilled reg known to be now dead, re-add its stack slot
             to the free list.
+            WIP: not done; a StackMap never frees a slot.
 
 -}
 
@@ -179,6 +180,20 @@ regAlloc config (CmmProc static lbl live sccs)
                 --      stays at the front of the output
                 let !final_blocks' = sortOn ((/= first_id) . blockId) final_blocks
 
+                -- BUG #28222 section 1.6: stack_use counts the slots used,
+                -- from slot 0 (getStackUse), while the C stack area that the
+                -- RTS reserves holds slots 0 to maxSpillSlots (each target's
+                -- maxSpillSlots and spillSlotToOffset). So extra_stack is 1
+                -- at maxSpillSlots+1 slots, where no more stack is needed,
+                -- and beyond that one slot more than is needed. This costs C
+                -- stack space, 16 bytes at most, and at maxSpillSlots+1 slots
+                -- the blocks and stack adjustments that ncgAllocMoreStack adds
+                -- at entry and exit, under the linear allocator, on every
+                -- target the NCG compiles but wasm32. On i386 and x86-64 under
+                -- -falignment-sanitisation, the adjustments at maxSpillSlots+1
+                -- slots make the compiler panic where the procedure holds the
+                -- alignment check's JXX_GBL, which X86's allocMoreStack does
+                -- not handle.
                 let max_spill_slots = maxSpillSlots config
                     extra_stack
                       | stack_use > max_spill_slots
@@ -290,6 +305,10 @@ linearRA_SCCs entry_ids block_live blocksAcc (CyclicSCC blocks : sccs)
 
    A block whose assignment never gets set is dropped: process stops after
    a round in which it allocates no block.
+
+   The first predecessor to be allocated sets the assignment for good:
+   see Note [The first jump into a block fixes its entry assignment] in
+   GHC.CmmToAsm.Reg.Linear.JoinToTargets.
 -}
 
 process :: forall freeRegs instr. (OutputableRegConstraint freeRegs instr)
@@ -431,6 +450,11 @@ raInsn block_live new_instrs id (LiveInstr (Instr instr) (Just live))
     -- then we can eliminate the instruction.
     -- (we can't eliminate it if the source register is on the stack, because
     --  we do not want to use one spill slot for different virtual registers)
+    -- TODO: eliminating the move gives dst the register of src, even where
+    -- dst is live into a block whose recorded entry assignment holds it in
+    -- another register; the jump to that block then needs a fixup move. See
+    -- Note [The first jump into a block fixes its entry assignment] in
+    -- GHC.CmmToAsm.Reg.Linear.JoinToTargets.
     case takeRegRegMoveInstr platform instr of
         Just (src,dst)  | Just fmt <- lookupReg src (liveDieRead live),
                           isVirtualReg dst,
@@ -666,6 +690,38 @@ releaseRegs regs = do
 --        - clobbered regs are not allocatable.
 --
 
+{- Note [Unique order in the linear allocator]
+   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A fold over the assignment visits its vregs in the order of their uniques, which
+compares their tags first and then their numbers.
+
+A vreg named in the Cmm keeps the unique of its local register, and the local
+register of an Id keeps the Id's unique (idToReg in GHC.StgToCmm.Env), so its
+tag is that of the pass that made the Id; in a Haskell module the instruction
+selector's own vregs are tagged 'n'. So which vreg comes first depends on which
+pass made each. -fobject-determinism renames every local register of StgToCmm's
+output, in the order it visits them, with uniques tagged 'Q', which sort before
+'n'. With it, the order in a Haskell module is deterministic except for the
+temporaries of -fcmm-thread-sanitizer. A .cmm file's own registers keep the 'c'
+uniques its parser draws, which nothing renames (Note [Object determinism] in
+GHC.StgToCmm).
+
+TODO: nothing in the allocator chose this order, but three places depend on it,
+the first two taking it as a ranking:
+
+* allocRegsAndSpill_spill picks by it the vreg to evict where several fit,
+  whatever their next uses (the ToDo of step (a) in the outline at the top of
+  this module).
+* saveClobberedTemps finds new registers for the values an instruction clobbers
+  in the order, so once the free registers that would suit them run out, the
+  later values are spilled.
+* makeRegMovementGraph lists a jump's moves in the order, which decides the
+  order of joinToTargets' fixup moves that the dependencies between them leave
+  free, and which move of a cycle goes through the stack.
+
+No other fold over the assignment depends on the order.
+-}
+
 saveClobberedTemps
         :: forall instr freeRegs.
            (Instruction instr, FR freeRegs)
@@ -685,7 +741,7 @@ saveClobberedTemps clobbered dying
           -- nonDetStrictFoldUFM_DirectlyM visits the vregs in the order of
           -- their uniques, which decides which clobbered vregs (in assig) get
           -- the free registers (freeRegs in clobber) and which are spilled when
-          -- none is left (Note [Unique Determinism and code generation]).
+          -- none is left (Note [Unique order in the linear allocator]).
         setAssigR assig'
         return $ -- mkComment (text "<saveClobberedTemps>") ++
                  instrs
@@ -720,6 +776,21 @@ saveClobberedTemps clobbered dying
               -- (1) we have a free reg of the right class that isn't
               -- clobbered by this instruction; use it to save the
               -- clobbered value.
+              -- BUG TODO #26631: my_reg is the first such register, chosen
+              -- without regard to what the instructions before the value's
+              -- next read do to it. Where they write it too, as the moves of
+              -- a C call's arguments into their registers do, the value is
+              -- moved from register to register, and where the call clobbers
+              -- every register of the value's class, as on x86-64 a C call
+              -- clobbers every floating-point register except on Windows, the
+              -- call then spills it all the same. This costs only speed, under
+              -- the linear allocator, on every target the NCG compiles but
+              -- wasm32. Handing out the floating-point registers in descending
+              -- order was tried on a development branch that already chooses
+              -- my_reg among the registers that the rest of the block does not
+              -- write before the value's next read: no benchmark took fewer
+              -- instructions, nofib's mandel2 took 0.22% more, and objects grew
+              -- 0.2%.
               (my_reg : _) -> do
                   setFreeRegsR (frAllocateReg my_reg freeRegs)
 
@@ -762,6 +833,9 @@ clobberRegs clobbered
                  NoVectors -> NoVectors.allRegClasses
             allFreeRegs = foldMap (\ rc -> frGetFreeRegs rc freeregs) allRegClasses
 
+        -- Only the free ones: on AArch64, RISC-V and LoongArch, frAllocateReg
+        -- panics on a register that is not free (on x86-64, i386 and PowerPC it
+        -- does not).
         let extra_clobbered = [ r | r <- clobbered, r `elem` allFreeRegs ]
 
         setFreeRegsR $! foldl' (flip frAllocateReg) freeregs extra_clobbered
@@ -871,6 +945,12 @@ allocateRegsAndSpill reading keep spills alloc (r@(VirtualRegWithFormat vr vrFmt
 -- end and start of the loop, avoiding redundant reg-reg moves.
 -- Note: I tried returning a list of past assignments, but that
 -- turned out to barely matter.
+--
+-- TODO: the preference is keyed by virtual register, and a Cmm local is one
+-- virtual register over its whole procedure, however many live ranges it
+-- has. So the register taken for one live range becomes the preference of
+-- another. Stack layout makes such ranges: it reloads a local that is live
+-- across a call into the same local in the call's continuation.
 findPrefRealReg :: VirtualReg -> RegM freeRegs (Maybe RealReg)
 findPrefRealReg vreg = do
   bassig <- getBlockAssigR :: RegM freeRegs (BlockAssignment freeRegs)
@@ -928,7 +1008,7 @@ allocRegsAndSpill_spill reading keep spills alloc r@(VirtualRegWithFormat vr vrF
                       assig
                       -- candidates is in the order of the uniques, which picks
                       -- the vreg evicted below when several fit
-                      -- (Note [Unique Determinism and code generation]).
+                      -- (Note [Unique order in the linear allocator]).
                 let candidates = nonDetUFMToList candidates'
 
                 -- the vregs we could kick out that are already in a slot
