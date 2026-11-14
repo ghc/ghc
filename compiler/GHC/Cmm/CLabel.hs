@@ -1607,8 +1607,8 @@ pprCLabelStyle !platform !sty lbl = -- see Note [Bangs in CLabel]
 -- ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 -- Some tools (e.g. the `perf` utility on Linux) rely on the symbol table
 -- for resolution of function names. To help these tools we provide the
--- (enabled by default) -fexpose-all-symbols flag which causes GHC to produce
--- symbols even for symbols with are internal to a module (although such
+-- (off by default) -fexpose-internal-symbols flag which causes GHC to produce
+-- symbols even for symbols which are internal to a module (although such
 -- symbols will have only local linkage).
 --
 -- Note that these labels are *not* referred to by code. They are strictly for
@@ -1619,8 +1619,9 @@ pprCLabelStyle !platform !sty lbl = -- see Note [Bangs in CLabel]
 -- knowledge of the current Module. Consequently, we have to pass this around
 -- explicitly.
 
--- | Generate a label for a procedure internal to a module (if
--- 'Opt_ExposeAllSymbols' is enabled).
+-- | Generate a label for a procedure internal to a module.  Only the x86 and
+-- x86-64 code generator emits it, and only where 'Opt_ExposeInternalSymbols' is
+-- enabled (#28262).
 -- See Note [Internal proc labels].
 ppInternalProcLabel :: IsLine doc
                     => Module     -- ^ the current module

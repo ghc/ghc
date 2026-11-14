@@ -441,7 +441,7 @@ raInsn block_live new_instrs id (LiveInstr (Instr instr) (Just live))
               RegReal rr -> setAssigR (addToUFM assig dst (Loc (InReg rr) fmt))
                 -- if src is a fixed reg, then we just map dest to this
                 -- reg in the assignment.  src must be an allocatable reg,
-                -- otherwise it wouldn't be in r_dying.
+                -- otherwise it wouldn't be in liveDieRead.
               _virt -> case lookupUFM assig src of
                          Nothing -> panic "raInsn"
                          Just loc ->
@@ -510,8 +510,7 @@ genRaInsn block_live new_instrs block_id instr usage r_dying w_dying = do
     let virt_written = [ VirtualRegWithFormat vr fmt | RegWithFormat (RegVirtual vr) fmt              <- written ]
 
     -- we don't need to do anything with real registers that are
-    -- only read by this instr.  (the list is typically ~2 elements,
-    -- so using nub isn't a problem).
+    -- only read by this instr.
     let virt_read :: [VirtualRegWithFormat]
         virt_read = nubOrdOn virtualRegWithFormat_reg [ VirtualRegWithFormat vr fmt | RegWithFormat (RegVirtual vr) fmt <- read ]
 

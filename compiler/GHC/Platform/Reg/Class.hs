@@ -31,6 +31,8 @@ data RegArch
   -- | Floating-point and vector registers are unified (e.g. X86, AArch64).
   = Unified
   -- | Floating-point and vector registers are separate (e.g. RISC-V).
+  -- registerArch gives no architecture Separate yet: it gives RISC-V NoVectors,
+  -- as its vector registers are not supported.
   | Separate
   -- | No vector registers.
   | NoVectors

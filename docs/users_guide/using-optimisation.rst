@@ -250,8 +250,7 @@ as such you shouldn't need to set any of them explicitly. A flag
     :default: off but enabled by :ghc-flag:`-O`.
 
     Enables the sinking pass in the code generator.
-    This optimisation attempts to find identical Cmm blocks and
-    eliminate the duplicates attempts to move variable bindings closer
+    This optimisation attempts to move variable bindings closer
     to their usage sites. It also inlines simple expressions like
     literals or registers.
 
