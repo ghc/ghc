@@ -543,9 +543,9 @@ opRegWidth w = pprPanic "opRegWidth" (text "Unsupported width" <+> ppr w)
 --
 -- CmmGlobal @PicBaseReg@'s are generated in @GHC.CmmToAsm.PIC@ in the
 -- @cmmMakePicReference@.  This is in turn called from @cmmMakeDynamicReference@
--- also in @Cmm.CmmToAsm.PIC@ from where it is also exported.  There are two
--- callsites for this. One is in this module to produce the @target@ in @genCCall@
--- the other is in @GHC.CmmToAsm@ in @cmmExprNative@.
+-- also in @GHC.CmmToAsm.PIC@ from where it is also exported.  This module
+-- calls @cmmMakeDynamicReference@ in @genSwitch@ and, to produce the @target@,
+-- in @genCCall@; @GHC.Cmm.GenericOpt@ calls it in @cmmExprNative@.
 --
 -- Conceptually we do not want any special PicBaseReg to be used on RV64. If
 -- we want to distinguish between symbol loading, we need to address this through

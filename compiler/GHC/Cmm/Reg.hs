@@ -251,7 +251,7 @@ data GlobalReg
   -- | Base Register for PIC (position-independent code) calculations.
   --
   -- Only used inside the native code generator. Its exact meaning differs
-  -- from platform to platform (see module PositionIndependentCode).
+  -- from platform to platform (see module GHC.CmmToAsm.PIC).
   | PicBaseReg
 
   deriving( Eq, Ord, Show )

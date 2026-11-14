@@ -128,7 +128,7 @@ pprTop platform = \case
 -- --------------------------------------------------------------------------
 -- BasicBlocks are self-contained entities: they always end in a jump.
 --
--- Like nativeGen/AsmCodeGen, we could probably reorder blocks to turn
+-- Like GHC.CmmToAsm.BlockLayout, we could probably reorder blocks to turn
 -- as many jumps as possible into fallthroughs.
 --
 
