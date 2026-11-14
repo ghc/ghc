@@ -111,6 +111,7 @@ baseRegOffset platform reg = case reg of
    BaseReg              -> panic "GHC.StgToCmm.CgUtils.baseRegOffset:BaseReg"
    PicBaseReg           -> panic "GHC.StgToCmm.CgUtils.baseRegOffset:PicBaseReg"
    MachSp               -> panic "GHC.StgToCmm.CgUtils.baseRegOffset:MachSp"
+   -- See the BUG at fixed_cmm in cmmNativeGen, in GHC.CmmToAsm.
    UnwindReturnReg      -> panic "GHC.StgToCmm.CgUtils.baseRegOffset:UnwindReturnReg"
  where
    !constants = platformConstants platform

@@ -3035,6 +3035,14 @@ setDebugLevel mb_n =
   upd (\dfs -> exposeSyms $ dfs{ debugLevel = n })
   where
     n = mb_n `orElse` 2
+    -- BUG #28262: the flag is set only above level 2, so -g, which is level 2,
+    -- and -g2 do not imply -fexpose-internal-symbols, though 584058ddff, which
+    -- added this, is titled "Enable -fexpose-internal-symbols when debug level
+    -- >=2" and made the users' guide say that level 2 implies it. Under -g and
+    -- -g2 on x86 and x86-64, the targets on which the flag acts, a procedure
+    -- internal to a module then gets no symbol, and tools that name code by the
+    -- symbol table, such as perf, cannot name it: wrong debugging information,
+    -- from Haskell.
     exposeSyms
       | n > 2     = setGeneralFlag' Opt_ExposeInternalSymbols
       | otherwise = id

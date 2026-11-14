@@ -501,6 +501,17 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                 (CmmProc _ entry_label _ _) -> pprAsmLabel platform entry_label
                 _                           -> text "DataChunk"
 
+        -- BUG #28266 section 4: fixStgRegisters rewrites a read of
+        -- UnwindReturnReg, which has no machine register and no slot in
+        -- the register table, as a load from an address that baseRegOffset
+        -- panics on. An unwind statement that reads it on the right then
+        -- makes the compiler panic where the expression is forced, with
+        -- "GHC.StgToCmm.CgUtils.baseRegOffset:UnwindReturnReg": under -g on
+        -- i386 and x86-64 ELF, as the DWARF sections are written, and on
+        -- AArch64, PowerPC, RISC-V and LoongArch, whose code generators drop
+        -- CmmUnwind, under -g with -ddump-opt-cmm. Without -g the compiler
+        -- panics so on an assignment from it, as R1 = UnwindReturnReg. Only
+        -- hand-written Cmm reaches it.
         -- rewrite assignments to global regs
         let fixed_cmm =
                 {-# SCC "fixStgRegisters" #-}
