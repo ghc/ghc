@@ -645,6 +645,13 @@ regsUsedIn ls e = go ls e False
 -- ought to be able to handle it properly, but currently neither GHC.CmmToC
 -- nor the NCG can do it.  See Note [Register parameter passing]
 -- See also Note [Saving foreign call target to local] in GHC.StgToCmm.Foreign.
+-- BUG #28288: a call that never returns defines no register (foreignTargetRegs
+-- in GHC.Cmm.Node), so for it nothing is refused, and a caller-saved register
+-- is inlined into its arguments, against the invariant at CmmUnsafeForeignCall,
+-- as is a vector register, which callerSaves names on no target (#28221), so
+-- that -dcmm-lint accepts the result: wrong code under -fcmm-sink on x86-64,
+-- whose NCG moves the arguments in turn and overwrites one before reading it,
+-- shown from hand-written Cmm.
 okToInline :: Platform -> CmmExpr -> CmmNode e x -> Bool
 okToInline platform expr node@(CmmUnsafeForeignCall{}) =
     not (globalRegistersConflict platform expr node)
