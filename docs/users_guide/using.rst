@@ -1877,15 +1877,25 @@ Some flags only make sense for particular target platforms.
     or the :ref:`LLVM backend <llvm-code-gen>`) to emit x86 GFNI instructions.
 
 .. ghc-flag:: -mla664
-    :shortdesc: (LoongArch only) Used for new instructions for la664 uarch
+    :shortdesc: (LoongArch only) Emit ``amcas_db`` and ``amswap_db``
     :type: dynamic
     :category: platform-options
 
     :default: off by default, avoid to generate invalid instructions for non-la664 uarchs.
 
-    GHC currently does not use LA664 specific instructions,
-    so this flag has no effect when used with the :ref:`native code generator <native-code-gen>`
-    or the :ref:`LLVM backend <llvm-code-gen>`.
+    (LoongArch only) With this flag the
+    :ref:`native code generator <native-code-gen>` emits ``amcas_db``
+    for the compare-and-swap primops on byte arrays and addresses
+    (``casIntArray#``, ``casInt8Array#`` to ``casInt64Array#``,
+    ``atomicCasAddrAddr#``, ``atomicCasWordAddr#`` and ``atomicCasWord8Addr#``
+    to ``atomicCasWord64Addr#``) and ``amswap_db`` for the atomic exchange
+    primops (``atomicSwapMutVar#``, ``atomicExchangeAddrAddr#`` and
+    ``atomicExchangeWordAddr#``), for Cmm's ``%cmpxchg8`` to ``%cmpxchg64`` and
+    ``%xchg8`` to ``%xchg64``, and in the code with which :ghc-flag:`-ticky`
+    registers its counters, where without it it calls the C functions
+    ``hs_cmpxchg8`` to ``hs_cmpxchg64`` and ``hs_xchg8`` to ``hs_xchg64``. The
+    flag changes nothing else the native code generator emits, and it has no
+    effect with the :ref:`LLVM backend <llvm-code-gen>`.
 
 Haddock
 -------

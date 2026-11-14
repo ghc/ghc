@@ -1145,8 +1145,13 @@ Checking for consistency
 
     :since: 8.6.1
 
-    Align functions to multiples of the given value. Only valid values are powers
-    of two.
+    Align functions to multiples of the given value, a power of two from 1
+    to 512. The flag takes effect only in the native code generator for x86,
+    x86-64, RISC-V and LoongArch, where another value makes GHC panic, though
+    on RISC-V and LoongArch a value over 8 does not align a function that data
+    precedes in the assembly, nor any under :ghc-flag:`-fsplit-sections`; the
+    native code generator for AArch64, PowerPC and WebAssembly, the LLVM backend
+    and the C backend ignore it.
 
     ``-fproc-alignment=64`` can be used to limit alignment impact on performance
     as each function will start at a cache line.
