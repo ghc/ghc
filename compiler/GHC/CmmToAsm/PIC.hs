@@ -82,8 +82,8 @@ import GHC.Data.FastString
 -- Note that this also has to be called from MachCodeGen in order to
 -- access static data like floating point literals (labels that were
 -- created after the cmmToCmm pass).
--- The function must run in a monad that can keep track of imported symbols
--- A function for recording an imported symbol must be passed in:
+-- The function must run in a monad that can keep track of imported symbols,
+-- an instance of CmmMakeDynamicReferenceM, whose addImport records one:
 -- - addImportCmmOpt for the CmmOptM monad
 -- - addImportNat for the NatM monad.
 
@@ -789,7 +789,7 @@ initializePicBase_ppc _ _ _ _
 -- which pretty-prints as:
 --              call 1f
 -- 1:           popl %picReg
---              addl __GLOBAL_OFFSET_TABLE__+.-1b, %picReg
+--              addl $_GLOBAL_OFFSET_TABLE_+(.-1b), %picReg
 -- (See GHC.CmmToAsm.X86.Ppr.)
 
 initializePicBase_x86

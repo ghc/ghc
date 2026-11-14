@@ -291,11 +291,12 @@ import GHC.Types.Unique.DSM (UniqDSM)
 neighbourOverlapp :: Int
 neighbourOverlapp = 2
 
--- | Maps blocks near the end of a chain to it's chain AND
--- the other blocks near the end.
--- [A,B,C,D,E] Gives entries like (B -> ([A,B], [A,B,C,D,E]))
--- where [A,B] are blocks in the end region of a chain.
--- This is cheaper then recomputing the ends multiple times.
+-- | Maps each block in the front or the end region of a chain to that region's
+-- blocks and the chain: combineNeighbourhood keeps one map for the fronts
+-- (getFronts) and one for the ends (getEnds, last block first).
+-- [A,B,C,D,E] gives entries such as (B -> ([A,B], [A,B,C,D,E])) in the fronts'
+-- map and (D -> ([E,D], [A,B,C,D,E])) in the ends' map.
+-- This is cheaper than recomputing the ends multiple times.
 type FrontierMap = LabelMap ([BlockId],BlockChain)
 
 -- | A non empty ordered sequence of basic blocks.

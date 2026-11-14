@@ -178,8 +178,6 @@ chooseSpill info graph
 --   cost =     sum         loadCost * freq (u)  +    sum        storeCost * freq (d)
 --          u <- uses (v)                         d <- defs (v)
 --
---   There are no loops in our code at the moment, so we can set the freq's to 1.
---
 --  If we don't have live range splitting then Chaitins function performs badly
 --  if we have lots of nested live ranges and very few registers.
 --
@@ -206,8 +204,7 @@ chooseSpill info graph
 --  with very long live ranges the allocator seems to try and spill from
 --  the inside out and eventually run out of stack slots.
 --
---  Without live range splitting, its's better to spill from the outside
---  in so set the cost of very long live ranges to zero
+--  Without live range splitting, it's better to spill from the outside in.
 --
 
 -- spillCost_chaitin

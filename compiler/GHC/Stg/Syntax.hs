@@ -574,9 +574,9 @@ type OutStgExpr       = StgExpr
 type OutStgRhs        = StgRhs
 type OutStgAlt        = StgAlt
 
--- | When `-fdistinct-constructor-tables` is turned on then
--- each usage of a constructor is given an unique number and
--- an info table is generated for each different constructor.
+-- | Under `-finfo-table-map` with `-fdistinct-constructor-tables`, each place
+-- that fully applies a boxed constructor is given a number, counting from 0 for
+-- each constructor, and an info table of its own.
 data ConstructorNumber =
       NoNumber | Numbered Int
 

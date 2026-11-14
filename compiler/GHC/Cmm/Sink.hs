@@ -89,8 +89,7 @@ Algorithm:
        join-point will always begin with an empty list of assignments.
 
 As a result of above algorithm, sinking deletes some dead assignments
-(transitively, even).  This isn't as good as removeDeadAssignments,
-but it's much cheaper.
+(transitively, even), though not every one.
 -}
 
 -- -----------------------------------------------------------------------------
@@ -385,11 +384,9 @@ shouldSink platform (CmmAssign (CmmLocal r) e) | no_local_regs = Just (r, e, exp
 shouldSink _ _other = Nothing
 
 --
--- discard dead assignments.  This doesn't do as good a job as
--- removeDeadAssignments, because it would need multiple passes
--- to get all the dead code, but it catches the common case of
--- superfluous reloads from the stack that the stack allocator
--- leaves behind.
+-- discard dead assignments.  This does not get all the dead code, but it
+-- catches the common case of superfluous reloads from the stack that the stack
+-- allocator leaves behind.
 --
 -- Also we catch "r = r" here.  You might think it would fall
 -- out of inlining, but the inliner will see that r is live
@@ -652,8 +649,8 @@ okToInline _ _ _ = True
 An assignment 'A' conflicts with a statement 'N' if any of the following
 conditions are satisfied:
 
-  (C1) 'A' assigns to a register mentioned in 'N'
-  (C2) 'A' mentions a register assigned by 'N'
+  (C1) 'N' defines a register 'A' mentions
+  (C2) 'N' reads the register 'A' assigns
   (C3) 'A' reads from memory written by 'N'
 
 In such a situation, it is not safe to commute 'A' past 'N'. For example,
@@ -668,7 +665,7 @@ Remarks:
 
   (C3) includes all foreign calls, as they may modify the heap/stack.
 
-  (C1) includes the following two situations:
+  (C1) includes the following three situations:
 
     (C1a) 'N' defines the LHS register in the assignment 'A', for example:
 
