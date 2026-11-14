@@ -434,8 +434,8 @@ pprFrameBlock platform (DwarfFrameBlock hasInfo uws0) =
 --
 -- We apply this offset in several places:
 --
---  * unwind information in .debug_frames
---  * the subprogram and lexical_block DIEs in .debug_info
+--  * unwind information in .debug_frame
+--  * the compile unit and subprogram DIEs in .debug_info
 --  * the ranges in .debug_aranges
 --
 -- In the latter two cases we apply the offset unconditionally.
