@@ -121,8 +121,12 @@ instance Eq LocalReg where
 instance Outputable LocalReg where
     ppr e = pprLocalReg e
 
--- This is non-deterministic but we do not currently support deterministic
--- code-generation. See Note [Unique Determinism and code generation]
+-- Since local registers are compared by their uniques, to achieve determinism
+-- when `-fobject-determinism` is on, their uniques must be deterministic.
+-- `GHC.Cmm.UniqueRenamer.detRenameCmmGroup` renames those of the registers
+-- StgToCmm makes, and the Cmm passes after it draw new ones from a
+-- deterministic supply, except `annotateTSAN` (#25273).
+-- See Note [Unique Determinism and code generation]
 -- See Note [No Ord for Unique]
 instance Ord LocalReg where
   compare (LocalReg u1 _) (LocalReg u2 _) = nonDetCmpUnique u1 u2

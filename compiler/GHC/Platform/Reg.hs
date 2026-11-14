@@ -72,8 +72,12 @@ data VirtualReg
 
 -- We can't derive Ord, because Unique doesn't have an Ord instance.
 -- Note nonDetCmpUnique in the implementation. See Note [No Ord for Unique].
--- This is non-deterministic but we do not currently support deterministic
--- code-generation. See Note [Unique Determinism and code generation]
+-- Since virtual registers are compared by their constructors and then by their
+-- uniques, to achieve determinism when `-fobject-determinism` is on, the
+-- uniques must be deterministic.  Those taken from local registers are made
+-- deterministic as `Ord LocalReg` says, and the native code generator draws new
+-- ones from a deterministic supply.
+-- See Note [Unique Determinism and code generation]
 instance Ord VirtualReg where
   compare vr1 vr2 =
     case compare (I# (dataToTag# vr1)) (I# (dataToTag# vr2)) of

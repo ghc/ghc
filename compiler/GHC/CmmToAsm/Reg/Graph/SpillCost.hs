@@ -122,9 +122,8 @@ slurpSpillCostInfo platform cfg cmm
          = do
                 -- Increment the lifetime counts for regs live on entry to this instr.
                 mapM_ incLifetime $ nonDetEltsUniqSet rsLiveEntry
-                    -- This is non-deterministic but we do not
-                    -- currently support deterministic code-generation.
-                    -- See Note [Unique Determinism and code generation]
+                    -- It's OK to use nonDetEltsUniqSet here because incLifetime
+                    -- updates only the given vreg's record.
 
                 -- Increment counts for what regs were read/written from.
                 -- See Note [Cached register usage in liveness annotations] in GHC.CmmToAsm.Reg.Liveness

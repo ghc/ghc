@@ -97,9 +97,10 @@ worst regsOfClass regAlias neighbors classN classC
  = let  regAliasS regs  = unionManyUniqSets
                         $ map regAlias
                         $ nonDetEltsUniqSet regs
-                        -- This is non-deterministic but we do not
-                        -- currently support deterministic code-generation.
-                        -- See Note [Unique Determinism and code generation]
+                        -- It's OK to use nonDetEltsUniqSet here because in the
+                        -- end we only take the /size/ of the resulting sets;
+                        -- see `sizeUniqSet` below.  Order doesn't matter for a
+                        -- size computation.
 
         -- all the regs in classes N, C
         regsN           = regsOfClass classN
