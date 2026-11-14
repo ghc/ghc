@@ -697,9 +697,10 @@ saveClobberedTemps clobbered dying
                  -> RegM freeRegs (RegMap Loc,[instr])
      maybe_spill !temp !(assig,instrs) !loc =
         case loc of
-                -- This is non-deterministic but we do not
-                -- currently support deterministic code-generation.
-                -- See Note [Unique Determinism and code generation]
+                -- The fold above visits the vregs in the order of their
+                -- uniques, which decides which clobbered vregs get the free
+                -- registers and which are spilled when none is left
+                -- (Note [Unique Determinism and code generation])
                 Loc (InReg reg) fmt
                     | any (realRegsAlias reg) clobbered
                     , temp `notElem` map getUnique dying
@@ -771,9 +772,8 @@ clobberRegs clobbered
 
         assig           <- getAssigR
         setAssigR $! clobber assig (nonDetUFMToList assig)
-          -- This is non-deterministic but we do not
-          -- currently support deterministic code-generation.
-          -- See Note [Unique Determinism and code generation]
+          -- clobber rewrites only each vreg's own entry, so the list's order
+          -- does not matter (Note [Unique Determinism and code generation])
 
    where
         -- if the temp was InReg and clobbered, then we will have
@@ -925,9 +925,9 @@ allocRegsAndSpill_spill reading keep spills alloc r@(VirtualRegWithFormat vr vrF
                       flip delListFromUFM (fmap virtualRegWithFormat_reg keep) $
                       filterUFM (inRegOrBoth . locWithFormat_loc) $
                       assig
-                      -- This is non-deterministic but we do not
-                      -- currently support deterministic code-generation.
-                      -- See Note [Unique Determinism and code generation]
+                      -- candidates is in the order of the uniques, which
+                      -- picks the vreg that result evicts when several fit
+                      -- (Note [Unique Determinism and code generation])
                 let candidates = nonDetUFMToList candidates'
 
                 -- the vregs we could kick out that are already in a slot

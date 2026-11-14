@@ -522,9 +522,9 @@ slurpReloadCoalesce live
                 = listToUFM_Directly
                 $ [ (k, r1)
                   | (k, r1) <- nonDetUFMToList map1
-                  -- This is non-deterministic but we do not
-                  -- currently support deterministic code-generation.
-                  -- See Note [Unique Determinism and code generation]
+                  -- The filter tests each entry alone and listToUFM_Directly
+                  -- rebuilds a map, so the order does not matter
+                  -- (Note [Unique Determinism and code generation])
                   , case lookupUFM_Directly map2 k of
                           Nothing -> False
                           Just r2 -> r1 == r2 ]

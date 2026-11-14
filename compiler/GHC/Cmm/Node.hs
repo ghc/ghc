@@ -894,8 +894,10 @@ instance Eq CmmTickScope where
     -- This is still deterministic because
     -- the order is the same for equal lists
 
--- This is non-deterministic but we do not currently support deterministic
--- code-generation. See Note [Unique Determinism and code generation]
+-- Scopes are compared by their uniques, which -fobject-determinism does not
+-- rename (detRenameCmmTick), so under -g this order, and with it the order
+-- of cmmDebugGen's debug blocks, can differ between builds:
+-- see Note [Unique Determinism and code generation].
 -- See Note [No Ord for Unique]
 instance Ord CmmTickScope where
   compare GlobalScope    GlobalScope     = EQ
