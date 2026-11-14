@@ -678,6 +678,15 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                 {-# SCC "shortcutBranches" #-}
                 shortcutBranches config ncgImpl tabled postRegCFG
 
+        -- BUG #28260: static prediction runs here, after register allocation,
+        -- so -fcmm-static-pred changes no allocation: the linear allocator
+        -- takes no CFG, and the graph allocators take livenessCfg, which the
+        -- prediction never reaches. 13f6c9d037, which added the flag, says that
+        -- it moves the estimate of branch weights ahead of register allocation,
+        -- so that the linear allocator is more likely to assign the hotter code
+        -- paths first. This can cost only speed and code size, not measured, on
+        -- x86 and x86-64 under -fcmm-static-pred (on at -O1 and -O2), not under
+        -- -finfo-table-map, from Haskell and from Cmm.
         let optimizedCFG :: Maybe CFG
             optimizedCFG =
                 optimizeCFG (ncgCmmStaticPred config) weights cmm <$!> postShortCFG
