@@ -277,13 +277,23 @@ import GHC.Types.Unique.DSM (UniqDSM)
     We apply a small modifier to them to ensure edges for which we can
     eliminate the overhead completely are considered first. See also #18053.
 
+    BUG TODO #27799: where buildChains skips one edge of a conditional branch
+    because it would close a cycle, as it can skip a loop latch's back edge, not
+    fusing the branch's other edge leaves an unconditional jump as well. The
+    modifier then under-prices that other edge, and an unconditional edge of
+    nearly equal weight from another predecessor can be fused with the target
+    first. This costs only speed, on x86 and x86-64 under -fblock-layout-cfg,
+    not under -finfo-table-map.
+
   * Edges constituted by a call are ignored.
 
     Considering these hardly helped with performance and ignoring
     them helps quite a bit to improve compiler performance.
+    See the BUG TODO at allEdges' relevantWeight in sequenceChain.
 
   So we perform a preprocessing step where we apply a multiplicator
   to these kinds of edges.
+  See the BUG at directEdges' relevantWeight in sequenceChain.
 
   -}
 
@@ -672,6 +682,17 @@ sequenceChain  info weights     blocks@((BasicBlock entry _):_) =
             -- Apply modifiers to turn edge frequencies into useable weights
             -- for computing code layout.
             -- See also Note [Layout relevant edge weights]
+            -- BUG #28261: w/8 and w * 0.96875 lower a positive weight but raise
+            -- a negative one towards 0, so that the edge ranks ahead of some
+            -- edges that weigh more, and the penalty of
+            -- Note [Layout relevant edge weights] becomes a bonus. A weight is
+            -- negative only without static prediction, and with the default
+            -- weights the edges are ordered as with negative weights unscaled,
+            -- so this is reached only with weights set by
+            -- -fblock-layout-weights, from Haskell and from Cmm. It changes the
+            -- layout, which costs only speed and code size, on x86 and x86-64
+            -- under -fblock-layout-cfg without -fcmm-static-pred, not under
+            -- -finfo-table-map.
             relevantWeight :: CfgEdge -> Maybe CfgEdge
             relevantWeight edge@(CfgEdge from to edgeInfo)
                 | (EdgeInfo CmmSource { trans_cmmNode = CmmCall {} } _) <- edgeInfo
@@ -726,6 +747,18 @@ sequenceChain  info weights     blocks@((BasicBlock entry _):_) =
           where
             deadEdge :: CfgEdge -> Bool
             deadEdge (CfgEdge from to _) = let e = (from,to) in Set.member e combined || Set.member e builtEdges
+            -- BUG TODO #28261: unlike directEdges' relevantWeight, which
+            -- drops calls, this one only divides a call's weight by
+            -- 64. So mergeChains merges chains along call edges, which
+            -- Note [CFG Edge Weights] and Note [Layout relevant edge weights]
+            -- say are ignored. Dividing a negative weight by 64 raises it,
+            -- which moves the call edge ahead of some edges that weigh more
+            -- and so changes the layout. A call edge's weight is negative
+            -- without static prediction under the default weights. This costs
+            -- only speed, on x86 and x86-64 under -fblock-layout-cfg without
+            -- -fcmm-static-pred, not under -finfo-table-map. The change of
+            -- layout was shown only with weights set by -fblock-layout-weights,
+            -- and is known in no program under the default weights.
             relevantWeight :: CfgEdge -> EdgeWeight
             relevantWeight (CfgEdge _ _ edgeInfo)
                 | EdgeInfo (CmmSource { trans_cmmNode = CmmCall {}}) _ <- edgeInfo
@@ -777,6 +810,10 @@ sequenceChain  info weights     blocks@((BasicBlock entry _):_) =
 {-# SCC dropJumps #-}
 -- | Remove redundant jumps between blocks when we can rely on
 -- fall through.
+--
+-- TODO: the test looks one block ahead only. A block that only jumps to the
+-- next block is left as an empty label, and a jump over it to that next block
+-- is kept.
 dropJumps :: forall a i. Instruction i => LabelMap a -> [GenBasicBlock i]
           -> [GenBasicBlock i]
 dropJumps _    [] = []

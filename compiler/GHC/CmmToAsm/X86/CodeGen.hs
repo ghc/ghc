@@ -4280,6 +4280,8 @@ genCondBranch' _ id false bool = do
         -- We can fall through the false branch. Which makes it
         -- beneficial to bias code layout towards placing the
         -- false target after the jump.
+        -- The added weight makes block layout rank the false edge above the
+        -- true one where the two edges would otherwise tie.
         increaseEdgeWeight false 3
         return (cond_code `appOL` code)
 
