@@ -27,6 +27,13 @@ pprNatCmmDecl config (CmmData section dats) =
 pprNatCmmDecl config proc@(CmmProc top_info lbl _ (ListGraph blocks)) =
   let platform = ncgPlatform config
 
+      -- BUG #28222 section 4.5: this is printed before the case, each of whose
+      -- alternatives starts with pprSectionAlign's .section, so the .balign of
+      -- -fproc-alignment pads the section the declaration before left current,
+      -- often .data, and the procedure's own section gets only its .balign 8:
+      -- for a value over 8 the flag does not align a procedure that data
+      -- precedes, nor any under -fsplit-sections. X86's pprNatCmmDecl prints
+      -- the alignment after the section directive.
       pprProcAlignment :: doc
       pprProcAlignment = maybe empty (pprAlign . mkAlignment) (ncgProcAlignment config)
    in pprProcAlignment

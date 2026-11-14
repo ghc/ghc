@@ -171,6 +171,17 @@ regUsageOfInstr platform instr = runUsage platform $ case instr of
   -- 7. Atomic Memory Access Instructions --------------------------------------
   -- In LoongArch, if the AM* atomic memory access instruction has the same register number as rd and rj,
   -- the execution will trigger an Instruction Non-defined Exception. Here should be avoided.
+  -- BUG #28222 section 3.10: dst is written only, so the linear allocator may
+  -- give it the register of src1 or src2 where that operand is a temporary
+  -- dying here, which for src2, rj, the comment above says should be avoided:
+  -- under -mla664 genXchg's fresh tmp gets it, as in amswap_db.d $a0, $a0, $a1
+  -- (rd is rk) at -O0 for atomicExchangeWordAddr# and amswap_db.d $a0, $s5,
+  -- $a0 (rd is rj) at -O for atomicSwapMutVar#, whose address is computed, and
+  -- in -ticky's counter registration, which GNU as rejects ("AMO insns require
+  -- rd != base && rd != rt when rd isn't $r0"). AMADDDB, AMANDDB, AMORDB and
+  -- AMXORDB share this usage, and nothing emits them. AMCASDB's dst, being
+  -- modified, is live into the instruction and so gets no register of another
+  -- temporary live there.
   AMSWAPDB _ dst src1 src2      -> readOp src1 <.> readOp src2 <.> writeOp dst
   AMADDDB  _ dst src1 src2      -> readOp src1 <.> readOp src2 <.> writeOp dst
   AMANDDB  _ dst src1 src2      -> readOp src1 <.> readOp src2 <.> writeOp dst

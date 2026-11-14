@@ -538,6 +538,8 @@ getRegister' config plat expr =
               addr_code `snocOL`
               LDU format (OpReg width dst) (OpAddr addr))
                               )
+        -- A vector from Haskell reaches this panic: see the BUG at the vector
+        -- arithmetic primops in GHC.StgToCmm.Prim's emitPrimOp.
         _ -> pprPanic ("Unknown width to load: " ++ show width) (pdoc plat expr)
 
     CmmStackSlot _ _  -> pprPanic "getRegister' (CmmStackSlot): " (pdoc plat expr)
@@ -547,6 +549,30 @@ getRegister' config plat expr =
                                 nilOL
                          )
 
+    -- BUG #28222 section 3.1: neither case truncates the sum to a sub-word
+    -- register's width, the first going to MO_Add's case for a literal of 12
+    -- bits, which at 8 and 16 bits sign-extends its operand in the operand's
+    -- own register and does not truncate, where intOp truncates a sub-word
+    -- MO_Add; and cmmMachOpFoldM in GHC.Cmm.Opt folds a sub-word register
+    -- plus or minus a literal into a CmmRegOff. In the first case, the bits
+    -- above the width break the invariant stated under "Signed arithmetic on
+    -- LoongArch64" above getRegister', harmlessly, each reader of a sub-word
+    -- register here that the printer accepts extending or masking it first,
+    -- or reading its low bits alone; but where the operand is also the first
+    -- operand of one of genCondJump's unsigned comparisons, which zero-extends
+    -- that register ahead of the second operand's code, the extension in place
+    -- undoes the zero extension, and the branch compares the sign-extended
+    -- value: wrong code on LoongArch, from Haskell at -O and -O2, where the
+    -- code for x < x + 5 on a Word8 gives False for x from 128 to 250. Most
+    -- other cases of an operation of 8 or 16 bits extend or mask its operand
+    -- in place too, among them those of the shifts, of MO_And, MO_Or and
+    -- MO_Xor and of the operations intOp lowers; a sign extension there undoes
+    -- genCondJump's zero extension likewise, and a zero extension the sign
+    -- extension it makes for a signed comparison, from Haskell at -O and -O2
+    -- too, where the code for x < x * 3 on a Word8 gives False for x from 129
+    -- to 170. The second case's ADD of two registers of 8 or 16 bits is a
+    -- compiler panic in GHC.CmmToAsm.LA64.Ppr, which prints such an ADD at 32
+    -- and 64 bits alone.
     CmmRegOff reg off | isNbitEncodeable 12 (fromIntegral off) -> do
       getRegister' config plat
         $ CmmMachOp (MO_Add width) [CmmReg reg, CmmLit (CmmInt (fromIntegral off) width)]
@@ -610,6 +636,20 @@ getRegister' config plat expr =
         MO_SS_Conv from to -> ss_conv from to reg code
 
         -- int -> int
+        -- BUG #28222 section 4.7: for a global register under the MO_XX_Conv,
+        -- the register returned is the global's own, a Fixed one, and
+        -- getSomeReg returns it as the operand's register, so each operation
+        -- that extends a sub-word operand in its own register writes
+        -- the global, wrong code: at -O, if (a < b) on bits16 arguments
+        -- zero-extends R1 and R2 in ubcond, and a procedure returning R2 after
+        -- it returns its low 16 bits alone, and sbcond, the == 0 and /= 0 cases
+        -- of genCondJump and the 8- and 16-bit arithmetic, bitwise, shift
+        -- and comparison cases of getRegister' write R2 likewise. MO_UU_Conv
+        -- above writes a fresh dst, as RISC-V's narrowing MO_XX_Conv does. A
+        -- global reaches an MO_XX_Conv only through copyIn, as a sub-word
+        -- argument or result whose upper bits the calling convention ignores
+        -- (Note [Width of parameters] in GHC.Cmm.Graph), so only hand-written
+        -- Cmm that uses the global after it is affected.
         MO_XX_Conv _from to -> swizzleRegisterRep (intFormat to) <$> getRegister e
 
         MO_WF_Bitcast w    -> return $ Any (floatFormat w)  (\dst -> code `snocOL` MOV (OpReg w dst) (OpReg w reg))
@@ -1329,6 +1369,11 @@ getRegister' config plat expr =
         CSET NE (OpReg W64 dst) (OpReg W64 hi)  (OpReg W64 lo)
                                  )
 
+    -- BUG #28222 section 4.1: MULW is given operands of 64 bits, which
+    -- GHC.CmmToAsm.LA64.Ppr prints at 32 bits alone, so MO_S_MulMayOflo at 32
+    -- bits is a compiler panic ("LA64.ppr: MULW error") on LoongArch, at -O0
+    -- and -O; only hand-written Cmm reaches it, StgToCmm emitting the MachOp at
+    -- the word's width.
     do_mul_may_oflo W32 x y = do
         (reg_x, _format_x, code_x) <- getSomeReg x
         (reg_y, _format_y, code_y) <- getSomeReg y
@@ -1343,6 +1388,18 @@ getRegister' config plat expr =
                                      )
 
     -- General case
+    -- BUG #28222 section 4.6: at 8 and 16 bits the operands are sign-extended,
+    -- by signExtend and extend, into the registers getSomeReg returns for
+    -- them, which for a CmmReg, or an MO_XX_Conv of one, is that register
+    -- itself, where extract writes a fresh tmp2. This breaks the invariant
+    -- stated under "Signed arithmetic on LoongArch64" above getRegister':
+    -- genCondJump's ubcond zero-extends its first operand's register before the
+    -- second operand's code runs, so if (a < %mulmayoflo(a, b) + 40000::bits16)
+    -- compares a sign-extended a, wrong code at -O0 and -O, and at -O a global
+    -- register such as R2 under an MO_XX_Conv loses its upper bits (the BUG at
+    -- MO_XX_Conv in getRegister'). Only hand-written Cmm reaches it, StgToCmm
+    -- emitting the MachOp at the word's width; #28131 is the same bug on
+    -- RISC-V.
     do_mul_may_oflo w x y = do
       -- Assert: 8bit * 8bit cannot overflow 16bit, and so on.
       (reg_x, format_x, code_x) <- getSomeReg x
@@ -1579,6 +1636,18 @@ genCondJump bid expr = do
                     code_y `snocOL`
                     BCOND1 cmp (OpReg W64 reg_x) (OpReg W64 reg_y) (TBlock bid)
 
+            -- BUG #28222 section 3.8: at 8, 16 and 32 bits the first operand
+            -- is sign-extended into the register getSomeReg returns for it,
+            -- which for a CmmReg, or an MO_XX_Conv of one, is that register
+            -- itself, before code_y runs. Where code_y zero-extends the same
+            -- register in place, as MO_U_Quot's case and intOp's unsigned case
+            -- do, the branch compares a zero-extended x with a sign-extended
+            -- y, wrong code: x < x + y on Int16 or Int32 at -O is False for a
+            -- negative x and a positive y, and a == %divu(a, b) on bits16 is
+            -- false for a 32768 and b 1, at -O0 and -O. Both extensions also
+            -- overwrite a global register such as R2 under an MO_XX_Conv (the
+            -- BUG at MO_XX_Conv in getRegister'). #28050 is the same bug on
+            -- RISC-V.
             sbcond w cmp = do
               (reg_x, format_x, code_x) <- getSomeReg x
               (reg_y, format_y, code_y) <- getSomeReg y
@@ -1987,6 +2056,24 @@ genCmpxchg w dst addr expe new = do
       let dst_reg = getRegisterReg platform (CmmLocal dst)
       return $ code_addr `appOL` code_expe `appOL` code_new `appOL` toOL
         [
+          -- BUG #28222 section 3.9: expe_reg is the register getSomeReg returns
+          -- for the expected value, for a CmmReg that register itself, and
+          -- amcas writes the memory's old value into its first register,
+          -- so after a failed swap the expected value's register holds the
+          -- value found: r ==# old after casIntArray# is 1 whatever the
+          -- memory held, and the tests h != old and h != x after %cmpxchgW
+          -- in stg_casMutVarzh, stg_casArrayzh, stg_casSmallArrayzh and the
+          -- atomicModifyMutVar procedures of rts/PrimOps.cmm are never true,
+          -- under -mla664 at -O0 and -O. For a literal 0 expe_reg is the
+          -- zero register, so the result, moved from it, is 0 whatever the
+          -- memory held. Where the expected value is the same variable as
+          -- the new value or the address, as in casIntArray# arr 0# x x and
+          -- atomicCasAddrAddr# p p new, rd is rk or rj, which GNU as rejects
+          -- ("AMO insns require rd != base && rd != rt when rd isn't $r0").
+          -- genXchg writes a fresh tmp instead, which the register allocator
+          -- can give the register of an operand dying at the AMSWAPDB, as the
+          -- BUG at AMSWAPDB's usage in GHC.CmmToAsm.LA64.Instr says.
+          --
           -- Behave like the GCC builtin CAS operation
           AMCASDB format (OpReg w expe_reg) (OpReg w new_reg) (OpReg w addr_reg),
           MOV (OpReg w dst_reg) (OpReg w expe_reg)
@@ -2220,6 +2307,18 @@ genCondFarJump cond op1 op2 far_target = do
                 $ BCOND cond op1 op2 (TBlock far_target)
                 ]
 
+-- BUG #28222 section 3.2: replace_jump rewrites BCOND1 alone, never BEQZ or
+-- BNEZ, which genCondJump also emits and which reach 4 MiB each way; instr_size
+-- counts a MOV that prints as li.d as one instruction, where the assembler
+-- expands li.d to up to four; and replace_jump advances its position by two
+-- for each BCOND1 it rewrites, where instr_size counted one, which shortens
+-- the estimate of a forward branch's distance by one for each BCOND1 rewritten
+-- before the branch, and each one rewritten between the branch and its target
+-- lengthens the distance by one that the estimate leaves out. So a conditional
+-- branch beyond its reach can be left as it is. LLVM's assembler (clang
+-- 18) then rejects the module, as it did at a beqz, and at a bltu that the
+-- undercount of many li.d, or 40 BCOND1 rewritten before it or between it and
+-- its target, left as it was; GNU as 2.42 lengthens the branch instead.
 makeFarBranches ::
   Platform ->
   LabelMap RawCmmStatics ->

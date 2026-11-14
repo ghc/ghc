@@ -162,6 +162,9 @@ pprSizeDecl platform lbl
    then line (text "\t.size" <+> pprAsmLabel platform lbl <> text ", .-" <> pprAsmLabel platform lbl)
    else empty
 
+-- TODO #27668: after the procedure's start, which pprNatCmmDecl aligns, a block
+-- is aligned only if it has an info table, by pprAlignForSection before the
+-- table. Any other block, a loop head included, gets no alignment directive.
 pprBasicBlock :: IsDoc doc => NCGConfig -> LabelMap RawCmmStatics -> NatBasicBlock Instr -> doc
 pprBasicBlock config info_env (BasicBlock blockid instrs)
   = maybe_infotable $
@@ -930,6 +933,11 @@ pprInstr platform i = case i of
    SETCC cond op
       -> pprCondInstr (text "set") cond (pprOperand platform II8 op)
 
+   -- BUG #28222 section 2.17: pprFormatOpReg prints val at the word's format,
+   -- not at the exchange's, so at 8 and 16 bits, and on x86-64 at 32, the
+   -- register does not match the suffix, and the assembler rejects the module
+   -- whatever the operands. Only hand-written Cmm reaches it, StgToCmm emitting
+   -- MO_Xchg at the word's width alone.
    XCHG format src val
       -> pprFormatOpReg (text "xchg") format src val
 
@@ -1057,6 +1065,12 @@ pprInstr platform i = case i of
      -> pprFormatOpRegReg (text "vpmull") format s1 s2 dst
    PMULUDQ format src dst
      -> pprOpReg (text "pmuludq") format src dst
+   -- BUG #28222 section 1.10: pprFormatOpReg prints dst at the word's format,
+   -- not at the vector's, so at 256 and 512 bits VPABS and VSQRT here print
+   -- a ymm or zmm source and an xmm destination, and the assembler rejects
+   -- the module, from Haskell on x86 and x86-64; so do PABS here, and
+   -- SQRT, PSUB and PCMPGT above and below, where the BUG at MO_VS_Abs in
+   -- GHC.CmmToAsm.X86.CodeGen gives them such a format.
    PABS format src dst -> pprFormatOpReg (text "pabs") format src dst
    VPABS format src dst -> pprFormatOpReg (text "vpabs") format src dst
    VSQRT format src dst -> pprFormatOpReg (text "vsqrt") format src dst

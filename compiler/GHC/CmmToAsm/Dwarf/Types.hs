@@ -189,6 +189,11 @@ pprDwarfInfoOpen platform _ (DwarfSubprogram _ name label parent) =
   $$ pprString name
   $$ pprLabelString platform label
   $$ pprFlag (externallyVisibleCLabel label)
+     -- BUG #28222 section 1.9: the low_pc is the procedure's entry minus 1,
+     -- inside its info table, and gdb puts a breakpoint set on the function
+     -- through its DIE, as by rbreak FILE:., at the low_pc, where the int3
+     -- overwrites the table's last byte: under -g the program then crashes in
+     -- the garbage collector or takes a wrong branch on a constructor's tag.
      -- Offset due to Note [Info Offset]
   $$ pprWord platform (pprAsmLabel platform label <> text "-1")
   $$ pprWord platform (pprAsmLabel platform $ mkAsmTempProcEndLabel label)
@@ -402,6 +407,15 @@ pprFrameBlock platform (DwarfFrameBlock hasInfo uws0) =
 
             changed = Map.toList $ Map.mapMaybeWithKey isChanged uws
 
+        -- BUG #28222 section 1.5: a point whose table differs from the one
+        -- before gets a DW_CFA_set_loc even where it is the procedure's
+        -- first, so where that point's table differs from the CIE's, as for a
+        -- procedure entered with arguments on the stack, the frame description
+        -- entry opens with a set_loc to its own initial location, which the
+        -- DWARF standard requires to be greater than the current one: wrong
+        -- debugging information under -g, which llvm-dwarfdump refuses to
+        -- decode into rows, shown at -O0 and -O from Haskell on x86-64 and from
+        -- Cmm on i386.
         in if oldUws == uws
              then (empty, oldUws)
              else let -- see Note [Info Offset]
@@ -439,6 +453,9 @@ pprFrameBlock platform (DwarfFrameBlock hasInfo uws0) =
 --  * the ranges in .debug_aranges
 --
 -- In the latter two cases we apply the offset unconditionally.
+--
+-- In a subprogram DIE the offset puts gdb's breakpoint, set on the function
+-- through the DIE, inside its info table: see the BUG at pprDwarfInfoOpen.
 --
 -- There's a GDB patch to address this at [1]. At the moment of writing
 -- it's not merged, so I recommend building GDB with the patch if you

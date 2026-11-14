@@ -902,6 +902,10 @@ getRegister' config plat expr
               format = cmmTypeFormat rep
           return (Any format (\dst -> imm_code `snocOL` (annExpr expr $ LDR format (OpReg (formatToWidth format) dst) op)))
 
+        -- BUG #28126: compiling a label at an offset from -2048 to -1 stops
+        -- with check_off's error. isNbitEncodeable 12 admits offsets from -2048
+        -- to 2047, but the printer adds the offset as an immediate, which
+        -- check_off in GHC.CmmToAsm.AArch64.Ppr accepts only from 0 to 4095.
         CmmLabelOff _lbl off | isNbitEncodeable 12 (fromIntegral off) -> do
           (op, imm_code) <- litToImm' lit
           let rep = cmmLitType plat lit
@@ -1298,6 +1302,9 @@ getRegister' config plat expr
             let format = case (l, scalarWidth) of
                   (4, W32) -> VecFormat 4 FmtFloat
                   (2, W64) -> VecFormat 2 FmtDouble
+                  -- A vector from Haskell reaches this panic: see the BUG
+                  -- at the vector arithmetic primops in GHC.StgToCmm.Prim's
+                  -- emitPrimOp.
                   _ -> pprPanic "floatVecOp: invalid vector format" (ppr l <+> ppr scalarWidth)
             return $ Any format (\dst -> code_x `appOL` code_y `appOL` op format (OpReg W128 dst) (OpReg W128 reg_x) (OpReg W128 reg_y))
 
@@ -2067,6 +2074,18 @@ genBranch = return . toOL . mkJumpInstr
 
 -- -----------------------------------------------------------------------------
 -- Conditional branches
+--
+-- BUG #28222 section 2.19: no case here tests its operands' type, and Cmm lint
+-- checks a MachOp's operands by width alone, so a hand-written Cmm integer
+-- comparison of two float64 or float32 values (x != 0, %lt(x, y), x > y, not
+-- %fne or %flt) reaches the integer cases. Against 0, CBZ and CBNZ are emitted
+-- on the floating-point register, which GNU as rejects. In icond, a CMP of two
+-- floating-point registers prints as fcmp, read by the integer condition: SLT,
+-- SLE, UGE and UGT (lt, le, hs, hi) are true for an unordered pair. For MO_Eq,
+-- MO_Ne and MO_S_*, signExtendRegister gives a load or a literal an integer
+-- register, so float64[p] != float64[q] compares the bits and x != 1.0 emits
+-- an fmov to an x register that GNU as rejects. No Haskell program reaches it:
+-- StgToCmm emits MO_F_* for floating-point operands.
 genCondJump
     :: BlockId
     -> CmmExpr
@@ -3016,6 +3035,15 @@ out of range jumps with the sequence of instructions described above.
 data BlockInRange = InRange | NotInRange Target
 
 -- See Note [AArch64 far jumps]
+-- BUG #28213: instr_pos counts an LDR of a label as one instruction, where it
+-- prints as two, or three with an offset (GHC.CmmToAsm.AArch64.Ppr), and the
+-- meta instructions DELTA, PUSH_STACK_FRAME, POP_STACK_FRAME and, in a DEBUG
+-- compiler, MULTILINE_COMMENT as one each, where replace_jump, which gives
+-- the branch's position, counts them as none. So the estimate of a branch's
+-- distance can fall short, that of a backward branch by at least one for each
+-- of them before its target, and a conditional branch beyond its reach is left
+-- as it is. LLVM's assembler (clang 18) and GNU as 2.42 then reject the module,
+-- as they did at a cbz and at a backward cbnz.
 makeFarBranches :: Platform -> LabelMap RawCmmStatics -> [NatBasicBlock Instr]
                 -> UniqDSM [NatBasicBlock Instr]
 makeFarBranches {- only used when debugging -} _platform statics basic_blocks = do
