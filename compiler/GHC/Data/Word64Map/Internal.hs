@@ -312,7 +312,7 @@ import GHC.Utils.Containers.Internal.StrictPair
 import Data.Coerce
 import Data.Data (Data(..), Constr, mkConstr, constrIndex, Fixity(Prefix),
                   DataType, mkDataType, gcast1)
-import GHC.Exts (build)
+import GHC.Exts (build, reallyUnsafePtrEquality#)
 import qualified GHC.Exts as GHCExts
 import Text.Read
 import qualified Control.Category as Category
@@ -1169,13 +1169,30 @@ unionWithKey f m1 m2
 {--------------------------------------------------------------------
   Difference
 --------------------------------------------------------------------}
--- | \(O(n+m)\). Difference between two maps (based on keys).
+-- | \(O(n+m)\). Difference between two maps (based on keys). The walk stops at
+-- a subtree both maps share, where 'GHC.Exts.reallyUnsafePtrEquality#' finds
+-- it: if it finds them all, two maps made from one map by /k/ insertions
+-- and deletions take \(O(k \cdot \min(n,W))\).
 --
 -- > difference (fromList [(5, "a"), (3, "b")]) (fromList [(5, "A"), (7, "C")]) == singleton 3 "b"
 
 difference :: Word64Map a -> Word64Map b -> Word64Map a
-difference m1 m2
-  = mergeWithKey (\_ _ _ -> Nothing) id (const Nil) m1 m2
+difference t1@(Bin p1 m1 l1 r1) t2@(Bin p2 m2 l2 r2)
+    | p1 == p2, m1 == m2 = bin p1 m1 (halves l1 l2) (halves r1 r2)
+    | shorter m1 m2, match p2 p1 m1
+    = if zero p2 m1 then binCheckLeft p1 m1 (difference l1 t2) r1
+                    else binCheckRight p1 m1 l1 (difference r1 t2)
+    | shorter m2 m1, match p1 p2 m2
+    = difference t1 (if zero p1 m2 then l2 else r2)
+    where
+    -- not tested at the head of difference: the copies that SpecConstr makes
+    -- of it are given a node's fields, not the node
+    halves h1 h2
+        | 1# <- reallyUnsafePtrEquality# h1 h2 = Nil
+        | otherwise                            = difference h1 h2
+difference t1@(Bin _ _ _ _) (Tip k2 _) = delete k2 t1
+difference (Tip k1 _) t2 | k1 `member` t2 = Nil
+difference t1 _ = t1
 
 -- | \(O(n+m)\). Difference with a combining function.
 --
