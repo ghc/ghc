@@ -892,8 +892,8 @@ apply_mapping ncgImpl ufm (CmmProc info lbl live (ListGraph blocks))
 -- -----------------------------------------------------------------------------
 -- Instruction selection
 
--- Native code instruction selection for a chunk of stix code.  For
--- this part of the computation, we switch from the UniqSM monad to
+-- Native code instruction selection for a chunk of Cmm.  For
+-- this part of the computation, we switch from the UniqDSM monad to
 -- the NatM monad.  The latter carries not only a Unique, but also an
 -- Int denoting the current C stack pointer offset in the generated
 -- code; this is needed for creating correct spill offsets on
@@ -907,7 +907,7 @@ apply_mapping ncgImpl ufm (CmmProc info lbl live (ListGraph blocks))
 -- should be either zero or negative.
 
 -- Along with the stack pointer offset, we also carry along a LabelMap of
--- DebugBlocks, which we read to generate .location directives.
+-- DebugBlocks, which we read to generate .loc directives.
 --
 -- Switching between the two monads whilst carrying along the same
 -- Unique supply breaks abstraction.  Is that bad?

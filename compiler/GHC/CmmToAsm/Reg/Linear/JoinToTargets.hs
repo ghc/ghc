@@ -244,8 +244,6 @@ joinToTargets_again
 
 -- | Construct a graph of register\/spill movements.
 --
---      Cyclic components seem to occur only very rarely.
---
 --      We cut some corners by not handling memory-to-memory moves.
 --      This shouldn't happen because every temporary gets its own stack slot.
 --
@@ -330,8 +328,9 @@ handleComponent delta _  (AcyclicSCC (DigraphNode vreg src dsts))
 --          (vreg1, InReg r1,    [InReg r2])
 --          (vreg2, InReg r2,    [InReg r1])
 --
---      To avoid needing temp register, we just spill all the source regs, then
---      reaload them into their destination regs.
+--      To avoid needing a temp register, we spill the first register
+--      to break the cycle, handle the now acyclic rest, and then
+--      reload the vreg into its new real reg.
 --
 --      Note that we can not have cycles that involve memory locations as
 --      sources as single destination because memory locations (stack slots)

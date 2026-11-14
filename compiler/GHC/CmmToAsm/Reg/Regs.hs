@@ -56,9 +56,10 @@ addRegMaxFmt :: Regs -> RegWithFormat -> Regs
 addRegMaxFmt = coerce $ strictAddOneToUniqSet_C maxRegWithFormat
   -- Don't build up thunks when combining with 'maxRegWithFormat'
 
--- | Remove 2nd argument registers from the 1st argument, but only
--- if the format in the second argument is at least as large as the format
--- in the first argument.
+-- | Remove the registers of the 2nd argument from the 1st, but keep those
+-- whose format in the 1st is a vector format larger than its format in
+-- the 2nd.  "Larger" is tested by the derived 'Ord' of 'Format', which is not
+-- an order of size (#27619).
 minusCoveredRegs :: Regs -> Regs -> Regs
 minusCoveredRegs = coerce $ minusUniqSet_C f
   where

@@ -274,7 +274,7 @@ data Instr
                                  -- pretty-prints as
                                  --       call 1f
                                  -- 1:    popl %reg
-                                 --       addl __GLOBAL_OFFSET_TABLE__+.-1b, %reg
+                                 --       addl $_GLOBAL_OFFSET_TABLE_+(.-1b), %reg
         | FETCHPC     Reg        -- pseudo-insn for Darwin position-independent code
                                  -- pretty-prints as
                                  --       call 1f
