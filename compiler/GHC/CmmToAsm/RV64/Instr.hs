@@ -81,6 +81,7 @@ regUsageOfInstr platform instr = runUsage platform $ case instr of
   MUL dst src1 src2         -> readOp src1 <.> readOp src2 <.> writeOp dst
   NEG dst src               -> readOp src <.> writeOp dst
   MULH dst src1 src2        -> readOp src1 <.> readOp src2 <.> writeOp dst
+  MULHU dst src1 src2       -> readOp src1 <.> readOp src2 <.> writeOp dst
   DIV dst src1 src2         -> readOp src1 <.> readOp src2 <.> writeOp dst
   REM dst src1 src2         -> readOp src1 <.> readOp src2 <.> writeOp dst
   REMU dst src1 src2        -> readOp src1 <.> readOp src2 <.> writeOp dst
@@ -194,6 +195,7 @@ patchRegsOfInstr instr env = case instr of
   MUL o1 o2 o3 -> MUL (patchOp o1) (patchOp o2) (patchOp o3)
   NEG o1 o2 -> NEG (patchOp o1) (patchOp o2)
   MULH o1 o2 o3 -> MULH (patchOp o1) (patchOp o2) (patchOp o3)
+  MULHU o1 o2 o3 -> MULHU (patchOp o1) (patchOp o2) (patchOp o3)
   DIV o1 o2 o3 -> DIV (patchOp o1) (patchOp o2) (patchOp o3)
   REM o1 o2 o3 -> REM (patchOp o1) (patchOp o2) (patchOp o3)
   REMU o1 o2 o3 -> REMU (patchOp o1) (patchOp o2) (patchOp o3)
@@ -587,6 +589,10 @@ data Instr
     --
     -- E.g. for a multiplication with 64bits width: @rd = (rs1 * rs2) >> 64@.
     MULH Operand Operand Operand
+  | -- | High part of an unsigned multiplication that doesn't fit into 64bits (integer only)
+    --
+    -- E.g. for a multiplication with 64bits width: @rd = (rs1 * rs2) >> 64@.
+    MULHU Operand Operand Operand
   | -- | Unsigned division (integer only)
     --
     -- @rd = |rn ÷ rm|@
@@ -685,6 +691,7 @@ instrCon i =
     REM {} -> "REM"
     REMU {} -> "REMU"
     MULH {} -> "MULH"
+    MULHU {} -> "MULHU"
     SUB {} -> "SUB"
     DIVU {} -> "DIVU"
     AND {} -> "AND"

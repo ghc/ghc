@@ -1781,7 +1781,37 @@ genCCall (PrimTarget mop) dest_regs arg_regs = do
     MO_UF_Conv w -> mkCCall (word2FloatLabel w)
     -- Optional MachOps
     -- These are enabled/disabled by backend flags: GHC.StgToCmm.Config
-    MO_S_Mul2 _w -> unsupported mop
+    MO_S_Mul2 w
+      | w == W64
+      , [src_a, src_b] <- arg_regs
+      , [dst_needed, dst_hi, dst_lo] <- dest_regs
+      -> do
+          platform <- getPlatform
+          (reg_a, _format_x, code_x) <- getSomeReg src_a
+          (reg_b, _format_y, code_y) <- getSomeReg src_b
+
+          let lo = getRegisterReg platform (CmmLocal dst_lo)
+              hi = getRegisterReg platform (CmmLocal dst_hi)
+              nd = getRegisterReg platform (CmmLocal dst_needed)
+
+          -- Use a fresh register for the low half.  If dst_lo coincided with
+          -- one of the sources, computing it first would clobber that source
+          -- before MULH has read it.
+          tmp_lo <- getNewRegNat II64
+
+          pure $
+            code_x `appOL` code_y
+              `snocOL` MUL (OpReg W64 tmp_lo) (OpReg W64 reg_a) (OpReg W64 reg_b)
+              `snocOL` MULH (OpReg W64 hi) (OpReg W64 reg_a) (OpReg W64 reg_b)
+              `snocOL` MOV (OpReg W64 lo) (OpReg W64 tmp_lo)
+              -- The product fits in W64 iff the high half hi is the sign
+              -- extension of the low half lo, i.e.
+              -- hi == asr(lo, widthInBits W64 - 1).
+              -- nd = (hi /= asr(lo, widthInBits W64 - 1)) ? 1 : 0.
+              `snocOL` SRA (OpReg W64 tmp_lo) (OpReg W64 tmp_lo)
+                (OpImm (ImmInt (widthInBits W64 - 1)))
+              `snocOL` CSET (OpReg W64 nd) (OpReg W64 hi) (OpReg W64 tmp_lo) NE
+    MO_S_Mul2 _ -> unsupportedMul2
     MO_S_QuotRem _w -> unsupported mop
     MO_U_QuotRem _w -> unsupported mop
     MO_U_QuotRem2 _w -> unsupported mop
@@ -1790,7 +1820,29 @@ genCCall (PrimTarget mop) dest_regs arg_regs = do
     MO_SubWordC _w -> unsupported mop
     MO_AddIntC _w -> unsupported mop
     MO_SubIntC _w -> unsupported mop
-    MO_U_Mul2 _w -> unsupported mop
+    MO_U_Mul2 w
+      | w == W64
+      , [src_a, src_b] <- arg_regs
+      , [dst_hi, dst_lo] <- dest_regs
+      -> do
+          platform <- getPlatform
+          (reg_a, _format_x, code_x) <- getSomeReg src_a
+          (reg_b, _format_y, code_y) <- getSomeReg src_b
+
+          let lo = getRegisterReg platform (CmmLocal dst_lo)
+              hi = getRegisterReg platform (CmmLocal dst_hi)
+
+          -- Use a fresh register for the low half.  If dst_lo coincided with
+          -- one of the sources, computing it first would clobber that source
+          -- before MULHU has read it.
+          tmp_lo <- getNewRegNat II64
+
+          pure $
+            code_x `appOL` code_y
+              `snocOL` MUL (OpReg W64 tmp_lo) (OpReg W64 reg_a) (OpReg W64 reg_b)
+              `snocOL` MULHU (OpReg W64 hi) (OpReg W64 reg_a) (OpReg W64 reg_b)
+              `snocOL` MOV (OpReg W64 lo) (OpReg W64 tmp_lo)
+    MO_U_Mul2 _ -> unsupportedMul2
     MO_VS_Quot {} -> unsupported mop
     MO_VS_Rem {} -> unsupported mop
     MO_VU_Quot {} -> unsupported mop
@@ -1900,6 +1952,15 @@ genCCall (PrimTarget mop) dest_regs arg_regs = do
             ++ show mop
             ++ " not supported here"
         )
+
+    unsupportedMul2 :: b
+    unsupportedMul2 =
+      panic
+        ( "outOfLineCmmOp: " ++ show mop
+            ++ " with " ++ show (length arg_regs) ++ " arguments and "
+            ++ show (length dest_regs) ++ " results is not supported on RISC-V"
+        )
+
     mkCCall :: FastString -> NatM InstrBlock
     mkCCall name = do
       config <- getConfig
@@ -2119,6 +2180,7 @@ makeFarBranches {- only used when debugging -} _platform statics basic_blocks = 
       ADD {} -> 1
       MUL {} -> 1
       MULH {} -> 1
+      MULHU {} -> 1
       NEG {} -> 1
       DIV {} -> 1
       REM {} -> 1

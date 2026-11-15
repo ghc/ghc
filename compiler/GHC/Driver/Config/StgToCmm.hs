@@ -80,8 +80,8 @@ initStgToCmmConfig dflags mod = StgToCmmConfig
         | otherwise
         -> const True
 
-  , stgToCmmAllowIntMul2Instr         = (ncg && (x86ish || aarch64)) || llvm
-  , stgToCmmAllowWordMul2Instr        = (ncg && (x86ish || ppc || aarch64)) || llvm
+  , stgToCmmAllowIntMul2Instr         = (ncg && (x86ish || aarch64 || riscv64)) || llvm
+  , stgToCmmAllowWordMul2Instr        = (ncg && (x86ish || ppc || aarch64 || riscv64)) || llvm
   , stgToCmmAllowIntWord64X2MinMax    = (ncg && (sse4_2 || aarch64)) || llvm
   -- SIMD flags
   , stgToCmmVecInstrsErr  = vec_err
@@ -101,6 +101,9 @@ initStgToCmmConfig dflags mod = StgToCmmConfig
                           LlvmPrimitives    -> (False, True)
           aarch64 = case platformArch platform of
                       ArchAArch64  -> True
+                      _            -> False
+          riscv64 = case platformArch platform of
+                      ArchRISCV64  -> True
                       _            -> False
           x86ish  = case platformArch platform of
                       ArchX86    -> True
