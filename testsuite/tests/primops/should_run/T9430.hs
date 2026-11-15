@@ -23,6 +23,21 @@ checkI (expX, expY) op (I# a) (I# b) =
               Just $
                   "Expected " ++ show expX ++ " and " ++ show expY
                       ++ " but got " ++ show (I# x) ++ " and " ++ show (I# y)
+checkI2
+    :: (Int, Int, Int)                           -- ^ expected results
+    -> (Int# -> Int# -> (# Int#, Int#, Int# #))  -- ^ primop
+    -> Int                                       -- ^ first argument
+    -> Int                                       -- ^ second argument
+    -> Maybe String                              -- ^ maybe error
+checkI2 (expN, expH, expL) op (I# a) (I# b) =
+  case op a b of
+      (# n, h, l #)
+          | I# n == expN && I# h == expH && I# l == expL -> Nothing
+          | otherwise ->
+              Just $
+                  "Expected " ++ show (expN, expH, expL)
+                      ++ " but got " ++ show (I# n, I# h, I# l)
+
 checkW
     :: (Word, Word)                            -- ^ expected results
     -> (Word# -> Word# -> (# Word#, Word# #))  -- ^ primop
@@ -58,6 +73,18 @@ checkW2 (expX, expY) op (W# a) (W# b) (W# c) =
 check :: String -> Maybe String -> IO ()
 check s (Just err) = error $ "Error for " ++ s ++ ": " ++ err
 check _ Nothing    = return ()
+
+expectedTimesInt2 :: Int -> Int -> (Int, Int, Int)
+expectedTimesInt2 x y =
+    let p = toInteger x * toInteger y
+        radix = (2 :: Integer) ^ wordWidth
+        hi = p `div` radix
+        lo = p - hi * radix
+        needed
+          | p < toInteger (minBound :: Int) = 1
+          | p > toInteger (maxBound :: Int) = 1
+          | otherwise = 0
+    in (needed, fromInteger hi, fromInteger lo)
 
 main :: IO ()
 main = do
@@ -112,6 +139,33 @@ main = do
       checkW (2, maxBound - 2) timesWord2# maxBound 3
     check "timesWord2# 3 maxBound" $
       checkW (2, maxBound - 2) timesWord2# 3 maxBound
+    check "timesWord2# maxBound maxBound" $
+      checkW (maxBound - 1, 1) timesWord2# maxBound maxBound
+    check "timesWord2# (2^(N-1)) (2^(N-1))" $
+      checkW (2 ^ (wordWidth-2), 0) timesWord2# (2 ^ (wordWidth-1)) (2 ^ (wordWidth-1))
+
+    -- timesInt2#
+    let checkMul2 x y =
+          check ("timesInt2# " ++ show x ++ " " ++ show y) $
+            checkI2 (expectedTimesInt2 x y) timesInt2# x y
+    checkMul2 0 0
+    checkMul2 0 maxBound
+    checkMul2 1 (-1)
+    checkMul2 (-1) 1
+    checkMul2 (-1) (-1)
+    checkMul2 3 5
+    checkMul2 (-3) 5
+    checkMul2 3 (-5)
+    checkMul2 (-3) (-5)
+    checkMul2 minBound 1
+    checkMul2 1 minBound
+    checkMul2 minBound (-1)
+    checkMul2 (-1) minBound
+    checkMul2 maxBound 1
+    checkMul2 maxBound (-1)
+    checkMul2 (-1) maxBound
+    checkMul2 maxBound maxBound
+    checkMul2 minBound minBound
 
     check "quotRemWord2# 0 0 1" $ checkW2 (0, 0) quotRemWord2# 0 0 1
     check "quotRemWord2# 0 4 2" $ checkW2 (2, 0) quotRemWord2# 0 4 2

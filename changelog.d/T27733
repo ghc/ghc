@@ -1,0 +1,13 @@
+section: codegen
+synopsis: RISC-V NCG: support 64-bit MO_S_Mul2 and MO_U_Mul2
+issues: #27733
+mrs: !17067
+
+description: {
+  The RISC-V NCG now lowers the 64-bit Cmm operations ``MO_S_Mul2 W64``
+  (``%mul2_64``) and ``MO_U_Mul2 W64`` (``%mul2u_64``) to ``MUL``/``MULH`` and
+  ``MUL``/``MULHU``, respectively.  Sub-word widths remain unsupported as they
+  aren't emitted for Haskell code.
+
+  ``timesInt2#`` and ``timesWord2#`` now use these native instructions.
+}
