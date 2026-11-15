@@ -358,7 +358,7 @@ splitAtProcPoints platform entry_label callPPs procPoints procMap cmmProc = do
       -- References to procpoint IDs can now be replaced with the
       -- infotable's label
       replacePPIds g = {-# SCC "replacePPIds" #-}
-                       mapGraphNodes (id, mapExp repl, mapExp repl) g
+                       mapGraphNodes1 (mapExp repl) g
         where repl e@(CmmLit (CmmBlock bid)) =
                 case mapLookup bid procLabels of
                   Just (_, Just info_lbl)  -> CmmLit (CmmLabel info_lbl)

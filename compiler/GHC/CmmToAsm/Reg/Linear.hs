@@ -78,13 +78,13 @@ import GHC.CmmToAsm.CFG (BlockFreqs)
 {-# NOINLINE [0] regAlloc #-}
 regAlloc
         :: Instruction instr
-        => NcgImpl statics instr jumpDest
+        => NcgImpl statics instr
         -> BlockFreqs
         -> LiveCmmDecl statics instr
         -> UniqDSM ( NatCmmDecl statics instr
                    , Maybe RegAllocStats )
 {-# SPECIALISE regAlloc
-      :: NcgImpl statics X86.Instr jumpDest -> BlockFreqs
+      :: NcgImpl statics X86.Instr -> BlockFreqs
       -> LiveCmmDecl statics X86.Instr
       -> UniqDSM ( NatCmmDecl statics X86.Instr, Maybe RegAllocStats )
   #-}
@@ -106,7 +106,7 @@ regAlloc ncgImpl freqs (CmmProc info lbl live sccs)
                     extra_stack = stack_use - maxSpillSlots ncgImpl
 
                 proc' <- if extra_stack > 0
-                    then fst <$> ncgAllocMoreStack ncgImpl extra_stack proc
+                    then ncgAllocMoreStack ncgImpl extra_stack proc
                     else return proc
 
                 return (proc', Just stats)

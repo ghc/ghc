@@ -14,7 +14,7 @@ module GHC.Data.OrdList (
         OrdList, pattern NilOL, pattern ConsOL, pattern SnocOL,
         nilOL, isNilOL, unitOL, appOL, consOL, snocOL, concatOL,
         mapOL, mapOL', fromOL, toOL, foldrOL, foldlOL,
-        partitionOL, reverseOL, strictlyEqOL, strictlyOrdOL
+        partitionOL, reverseOL
 ) where
 
 import GHC.Prelude
@@ -219,31 +219,3 @@ reverseOL (Cons a b) = Snoc (reverseOL b) a
 reverseOL (Snoc a b) = Cons b (reverseOL a)
 reverseOL (Two a b)  = Two (reverseOL b) (reverseOL a)
 reverseOL (Many xs)  = Many (NE.reverse xs)
-
--- | Compare not only the values but also the structure of two lists
-strictlyEqOL :: Eq a => OrdList a   -> OrdList a -> Bool
-strictlyEqOL None         None       = True
-strictlyEqOL (One x)     (One y)     = x == y
-strictlyEqOL (Cons a as) (Cons b bs) = a == b && as `strictlyEqOL` bs
-strictlyEqOL (Snoc as a) (Snoc bs b) = a == b && as `strictlyEqOL` bs
-strictlyEqOL (Two a1 a2) (Two b1 b2) = a1 `strictlyEqOL` b1 && a2 `strictlyEqOL` b2
-strictlyEqOL (Many as)   (Many bs)   = as == bs
-strictlyEqOL _            _          = False
-
--- | Compare not only the values but also the structure of two lists
-strictlyOrdOL :: Ord a => OrdList a   -> OrdList a -> Ordering
-strictlyOrdOL None         None       = EQ
-strictlyOrdOL None         _          = LT
-strictlyOrdOL (One x)     (One y)     = compare x y
-strictlyOrdOL (One _)      _          = LT
-strictlyOrdOL (Cons a as) (Cons b bs) =
-  compare a b `mappend` strictlyOrdOL as bs
-strictlyOrdOL (Cons _ _)   _          = LT
-strictlyOrdOL (Snoc as a) (Snoc bs b) =
-  compare a b `mappend` strictlyOrdOL as bs
-strictlyOrdOL (Snoc _ _)   _          = LT
-strictlyOrdOL (Two a1 a2) (Two b1 b2) =
-  (strictlyOrdOL a1 b1) `mappend` (strictlyOrdOL a2 b2)
-strictlyOrdOL (Two _ _)    _          = LT
-strictlyOrdOL (Many as)   (Many bs)   = compare as bs
-strictlyOrdOL (Many _ )   _           = GT

@@ -1,10 +1,8 @@
-{-# LANGUAGE TypeFamilies #-}
 module GHC.Cmm.Dataflow.Block
     ( Extensibility (..)
     , O
     , C
     , MaybeO(..)
-    , IndexedCO
     , Block(..)
     , blockAppend
     , blockConcat
@@ -20,14 +18,10 @@ module GHC.Cmm.Dataflow.Block
     , blockToList
     , emptyBlock
     , firstNode
-    , foldBlockNodesB
-    , foldBlockNodesB3
     , foldBlockNodesF
     , isEmptyBlock
     , lastNode
     , mapBlock
-    , mapBlock'
-    , mapBlock3'
     , replaceFirstNode
     , replaceLastNode
     ) where
@@ -49,11 +43,6 @@ data Extensibility
 
 type O = 'Open
 type C = 'Closed
-
--- | Either type indexed by closed/open using type families
-type family IndexedCO (ex :: Extensibility) (a :: k) (b :: k) :: k
-type instance IndexedCO C a _b = a
-type instance IndexedCO O _a b = b
 
 -- | Maybe type indexed by open/closed
 data MaybeO ex t where
@@ -230,90 +219,35 @@ cat x y = case x of
 -- -----------------------------------------------------------------------------
 -- Mapping
 
--- | map a function over the nodes of a 'Block'
-mapBlock :: (forall e x. n e x -> n' e x) -> Block n e x -> Block n' e x
-mapBlock f (BlockCO n b  ) = BlockCO (f n) (mapBlock f b)
-mapBlock f (BlockOC   b n) = BlockOC       (mapBlock f b) (f n)
-mapBlock f (BlockCC n b m) = BlockCC (f n) (mapBlock f b) (f m)
-mapBlock _  BNil           = BNil
-mapBlock f (BMiddle n)     = BMiddle (f n)
-mapBlock f (BCat b1 b2)    = BCat    (mapBlock f b1) (mapBlock f b2)
-mapBlock f (BSnoc b n)     = BSnoc   (mapBlock f b)  (f n)
-mapBlock f (BCons n b)     = BCons   (f n)  (mapBlock f b)
-
--- | A strict 'mapBlock'
-mapBlock' :: (forall e x. n e x -> n' e x) -> (Block n e x -> Block n' e x)
-mapBlock' f = mapBlock3' (f, f, f)
-
--- | map over a block, with different functions to apply to first nodes,
--- middle nodes and last nodes respectively.  The map is strict.
---
-mapBlock3' :: forall n n' e x .
-             ( n C O -> n' C O
-             , n O O -> n' O O,
-               n O C -> n' O C)
-          -> Block n e x -> Block n' e x
-mapBlock3' (f, m, l) b = go b
+-- | map a function over the nodes of a 'Block'.  The map is strict.
+mapBlock :: forall n n' e x .
+            (forall e x. n e x -> n' e x) -> Block n e x -> Block n' e x
+mapBlock f = go
   where go :: forall e x . Block n e x -> Block n' e x
-        go (BlockOC b y)   = (BlockOC $! go b) $! l y
+        go (BlockOC b y)   = (BlockOC $! go b) $! f y
         go (BlockCO x b)   = (BlockCO $! f x) $! (go b)
-        go (BlockCC x b y) = ((BlockCC $! f x) $! go b) $! (l y)
+        go (BlockCC x b y) = ((BlockCC $! f x) $! go b) $! (f y)
         go BNil            = BNil
-        go (BMiddle n)     = BMiddle $! m n
+        go (BMiddle n)     = BMiddle $! f n
         go (BCat x y)      = (BCat $! go x) $! (go y)
-        go (BSnoc x n)     = (BSnoc $! go x) $! (m n)
-        go (BCons n x)     = (BCons $! m n) $! (go x)
+        go (BSnoc x n)     = (BSnoc $! go x) $! (f n)
+        go (BCons n x)     = (BCons $! f n) $! (go x)
 
 -- -----------------------------------------------------------------------------
 -- Folding
 
-
--- | Fold a function over every node in a block, forward or backward.
+-- | Fold a function over every node in a block, forward, strictly.
 -- The fold function must be polymorphic in the shape of the nodes.
-foldBlockNodesF3 :: forall n a b c .
-                   ( n C O       -> a -> b
-                   , n O O       -> b -> b
-                   , n O C       -> b -> c)
-                 -> (forall e x . Block n e x -> IndexedCO e a b -> IndexedCO x c b)
-foldBlockNodesF  :: forall n a .
-                    (forall e x . n e x       -> a -> a)
-                 -> (forall e x . Block n e x -> IndexedCO e a a -> IndexedCO x a a)
-foldBlockNodesB3 :: forall n a b c .
-                   ( n C O       -> b -> c
-                   , n O O       -> b -> b
-                   , n O C       -> a -> b)
-                 -> (forall e x . Block n e x -> IndexedCO x a b -> IndexedCO e c b)
-foldBlockNodesB  :: forall n a .
-                    (forall e x . n e x       -> a -> a)
-                 -> (forall e x . Block n e x -> IndexedCO x a a -> IndexedCO e a a)
-
-foldBlockNodesF3 (ff, fm, fl) = block
-  where block :: forall e x . Block n e x -> IndexedCO e a b -> IndexedCO x c b
-        block (BlockCO f b  )   = ff f `cat` block b
-        block (BlockCC f b l)   = ff f `cat` block b `cat` fl l
-        block (BlockOC   b l)   =            block b `cat` fl l
-        block BNil              = id
-        block (BMiddle node)    = fm node
-        block (b1 `BCat`    b2) = block b1 `cat` block b2
-        block (b1 `BSnoc` n)    = block b1 `cat` fm n
-        block (n `BCons` b2)    = fm n `cat` block b2
-        cat :: forall a b c. (a -> b) -> (b -> c) -> a -> c
-        cat f f' = f' . f
-
-foldBlockNodesF f = foldBlockNodesF3 (f, f, f)
-
-foldBlockNodesB3 (ff, fm, fl) = block
-  where block :: forall e x . Block n e x -> IndexedCO x a b -> IndexedCO e c b
-        block (BlockCO f b  )   = ff f `cat` block b
-        block (BlockCC f b l)   = ff f `cat` block b `cat` fl l
-        block (BlockOC   b l)   =            block b `cat` fl l
-        block BNil              = id
-        block (BMiddle node)    = fm node
-        block (b1 `BCat`    b2) = block b1 `cat` block b2
-        block (b1 `BSnoc` n)    = block b1 `cat` fm n
-        block (n `BCons` b2)    = fm n `cat` block b2
-        cat :: forall a b c. (b -> c) -> (a -> b) -> a -> c
-        cat f f' = f . f'
-
-foldBlockNodesB f = foldBlockNodesB3 (f, f, f)
-
+-- 'GHC.Cmm.Dataflow.foldNodesBwdOO' goes backward.
+foldBlockNodesF :: forall n a e x .
+                   (forall e x . n e x -> a -> a) -> Block n e x -> a -> a
+foldBlockNodesF f = go
+  where go :: forall e x . Block n e x -> a -> a
+        go (BlockOC b y)   z = f y $! go b z
+        go (BlockCO x b)   z = go b $! f x z
+        go (BlockCC x b y) z = f y $! go b $! f x z
+        go BNil            z = z
+        go (BMiddle n)     z = f n z
+        go (BCat x y)      z = go y $! go x z
+        go (BSnoc x n)     z = f n $! go x z
+        go (BCons n x)     z = go x $! f n z

@@ -264,7 +264,6 @@ Library
         GHC.CmmToAsm.AArch64.Cond
         GHC.CmmToAsm.AArch64.Instr
         GHC.CmmToAsm.AArch64.Ppr
-        GHC.CmmToAsm.AArch64.RegInfo
         GHC.CmmToAsm.AArch64.Regs
         GHC.CmmToAsm.BlockLayout
         GHC.CmmToAsm.CFG
@@ -282,7 +281,6 @@ Library
         GHC.CmmToAsm.LA64.Cond
         GHC.CmmToAsm.LA64.Instr
         GHC.CmmToAsm.LA64.Ppr
-        GHC.CmmToAsm.LA64.RegInfo
         GHC.CmmToAsm.LA64.Regs
         GHC.CmmToAsm.Monad
         GHC.CmmToAsm.PIC
@@ -291,7 +289,6 @@ Library
         GHC.CmmToAsm.PPC.Cond
         GHC.CmmToAsm.PPC.Instr
         GHC.CmmToAsm.PPC.Ppr
-        GHC.CmmToAsm.PPC.RegInfo
         GHC.CmmToAsm.PPC.Regs
         GHC.CmmToAsm.Ppr
         GHC.CmmToAsm.Reg.Graph
@@ -315,7 +312,6 @@ Library
         GHC.CmmToAsm.RV64.Cond
         GHC.CmmToAsm.RV64.Instr
         GHC.CmmToAsm.RV64.Ppr
-        GHC.CmmToAsm.RV64.RegInfo
         GHC.CmmToAsm.RV64.Regs
         GHC.CmmToAsm.Types
         GHC.CmmToAsm.Utils

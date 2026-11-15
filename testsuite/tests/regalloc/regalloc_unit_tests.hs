@@ -120,7 +120,7 @@ compileCmmForRegAllocStats
   -> DynFlags
   -> FilePath
   -> (NCGConfig ->
-        NcgImpl (Alignment, RawCmmStatics) X86.Instr.Instr X86.Instr.JumpDest)
+        NcgImpl (Alignment, RawCmmStatics) X86.Instr.Instr)
   -> UniqSupply
   -> IO [[Color.RegAllocStats (Alignment, RawCmmStatics) X86.Instr.Instr]]
 compileCmmForRegAllocStats logger home_unit dflags cmmFile ncgImplF us = do

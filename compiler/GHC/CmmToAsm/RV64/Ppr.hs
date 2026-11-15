@@ -529,10 +529,10 @@ pprInstr platform instr = case instr of
     | not (isFloatOp o1) && isFloatOp o2 && isDoubleOp o2 -> op2 (text "\tfmv.x.d") o1 o2
     | (OpImm (ImmInteger i)) <- o2,
       fitsIn12bitImm i ->
-        lines_ [text "\taddi" <+> pprOp platform o1 <> comma <+> pprOp platform x0 <> comma <+> pprOp platform o2]
+        lines_ [text "\taddi" <+> pprOp platform o1 <> comma <+> pprOp platform zero <> comma <+> pprOp platform o2]
     | (OpImm (ImmInt i)) <- o2,
       fitsIn12bitImm i ->
-        lines_ [text "\taddi" <+> pprOp platform o1 <> comma <+> pprOp platform x0 <> comma <+> pprOp platform o2]
+        lines_ [text "\taddi" <+> pprOp platform o1 <> comma <+> pprOp platform zero <> comma <+> pprOp platform o2]
     | (OpImm (ImmInteger i)) <- o2,
       fitsIn32bits i ->
         lines_
@@ -551,10 +551,9 @@ pprInstr platform instr = case instr of
     | otherwise -> op3 (text "\taddi") o1 o2 (OpImm (ImmInt 0))
   ORI o1 o2 o3 -> op3 (text "\tori") o1 o2 o3
   XORI o1 o2 o3 -> op3 (text "\txori") o1 o2 o3
-  J o1 -> pprInstr platform (B o1)
   J_TBL _ _ r -> pprInstr platform (B (TReg r))
-  B l | isLabel l -> line $ text "\tjal" <+> pprOp platform x0 <> comma <+> getLabel platform l
-  B (TReg r) -> line $ text "\tjalr" <+> pprOp platform x0 <> comma <+> pprReg W64 r <> comma <+> text "0"
+  B l | isLabel l -> line $ text "\tjal" <+> pprOp platform zero <> comma <+> getLabel platform l
+  B (TReg r) -> line $ text "\tjalr" <+> pprOp platform zero <> comma <+> pprReg W64 r <> comma <+> text "0"
   BL r _ -> line $ text "\tjalr" <+> text "x1" <> comma <+> pprReg W64 r <> comma <+> text "0"
   BCOND c l r t
     | isLabel t ->

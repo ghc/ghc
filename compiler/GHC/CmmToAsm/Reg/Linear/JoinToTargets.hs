@@ -65,7 +65,7 @@ joinToTargets' new_blocks id instr (dest:dests) = do
           fixup_block_id <- mkBlockId <$> getUniqueR
           recordFixupBlock id fixup_block_id dest
           let block  = BasicBlock fixup_block_id
-                         $ fixUpInstrs ++ mkJumpInstr dest
+                         $ fixUpInstrs ++ [mkJumpInstr dest]
               instr' = patchJumpInstr instr $ \bid ->
                          if bid == dest then fixup_block_id else bid
           joinToTargets' (block : new_blocks) id instr' (filter (/= dest) dests)

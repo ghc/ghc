@@ -21,7 +21,6 @@ module GHC.Cmm.Dataflow.Label
     , setDifference
     , setIntersection
     , setIsSubsetOf
-    , setFilter
     , setFoldl
     , setFoldr
     , setFromList
@@ -147,9 +146,6 @@ setIntersection (LS x) (LS y) = LS (S.intersection x y)
 
 setIsSubsetOf :: LabelSet -> LabelSet -> Bool
 setIsSubsetOf (LS x) (LS y) = S.isSubsetOf x y
-
-setFilter :: (Label -> Bool) -> LabelSet -> LabelSet
-setFilter f (LS s) = LS (S.filter (f . mkHooplLabel) s)
 
 {-# INLINE setFoldl #-}
 setFoldl :: (t -> Label -> t) -> t -> LabelSet -> t

@@ -964,7 +964,7 @@ which were the result of things like:
 
     case isJumpishInstr @X86.Instr $dInstruction_s7f8 eta3_a78C of { ...
 
-where isJumpishInstr is part of the Instruction class and defined like
+where isJumpishInstr was part of the Instruction class and defined like
 this:
 
     class Instruction instr where

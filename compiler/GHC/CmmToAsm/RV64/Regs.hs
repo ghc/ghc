@@ -89,9 +89,8 @@ fa7RegNo = d17RegNo
 -- X31 is a caller-saved register. I.e. there are no guarantees about what the
 -- callee does with it. That's exactly what we want here.
 
-zeroReg, raReg, spMachReg, tmpReg :: Reg
+zeroReg, spMachReg, tmpReg :: Reg
 zeroReg = regSingle x0RegNo
-raReg = regSingle 1
 
 -- | Not to be confused with the `CmmReg` `spReg`
 spMachReg = regSingle 2

@@ -292,13 +292,13 @@ as such you shouldn't need to set any of them explicitly. A flag
 
     This enables shortcutting at the assembly stage of the code generator.
     In simpler terms shortcutting means if a block of instructions A only consists
-    of a unconditionally jump, we replace all jumps to A by jumps to the successor
-    of A.
+    of an unconditional jump to a block, we replace all jumps to A by jumps to the
+    successor of A.
 
     This is mostly done during Cmm passes. However this can miss corner cases.
     So at ``-O2`` this flag runs the pass again at the assembly stage to catch
-    these. Note that due to platform limitations (:ghc-ticket:`21972`) this flag
-    does nothing on macOS.
+    these. This flag does nothing on macOS, nor on architectures other than x86
+    and x86-64.
 
 .. ghc-flag:: -fblock-layout-cfg
     :shortdesc: Has no effect. Implied by :ghc-flag:`-O`.

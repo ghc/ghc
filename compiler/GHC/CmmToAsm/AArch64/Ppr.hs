@@ -539,7 +539,6 @@ pprInstr platform instr = case instr of
   ORR fmt o1 o2 o3  -> op3fmt (text "\torr") fmt o1 o2 o3
 
   -- 4. Branch Instructions ----------------------------------------------------
-  J t            -> pprInstr platform (B t)
   J_TBL _ _ r    -> pprInstr platform (B (TReg r))
   B (TBlock bid) -> line $ text "\tb" <+> pprAsmLabel platform (mkLocalBlockLabel (getUnique bid))
   B (TLabel lbl) -> line $ text "\tb" <+> pprAsmLabel platform lbl

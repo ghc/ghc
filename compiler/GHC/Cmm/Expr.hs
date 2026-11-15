@@ -17,9 +17,9 @@ module GHC.Cmm.Expr
     , foldRegsDefd, foldRegsUsed
     , foldLocalRegsDefd, foldLocalRegsUsed
 
-    , RegSet, LocalRegSet, GlobalRegSet
+    , RegSet, GlobalRegSet
     , emptyRegSet, elemRegSet, extendRegSet, deleteFromRegSet, mkRegSet
-    , plusRegSet, minusRegSet, timesRegSet, sizeRegSet, nullRegSet
+    , plusRegSet, minusRegSet, timesRegSet, sizeRegSet
     , regSetToList
 
     , isTrivialCmmExpr
@@ -339,11 +339,9 @@ isComparisonExpr _                = False
 -- Sets.
 
 type RegSet r     = Set r
-type LocalRegSet  = RegSet LocalReg
 type GlobalRegSet = RegSet GlobalReg
 
 emptyRegSet             :: RegSet r
-nullRegSet              :: RegSet r -> Bool
 elemRegSet              :: Ord r => r -> RegSet r -> Bool
 extendRegSet            :: Ord r => RegSet r -> r -> RegSet r
 deleteFromRegSet        :: Ord r => RegSet r -> r -> RegSet r
@@ -353,7 +351,6 @@ sizeRegSet              :: RegSet r -> Int
 regSetToList            :: RegSet r -> [r]
 
 emptyRegSet      = Set.empty
-nullRegSet       = Set.null
 elemRegSet       = Set.member
 extendRegSet     = flip Set.insert
 deleteFromRegSet = flip Set.delete

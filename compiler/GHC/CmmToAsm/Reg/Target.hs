@@ -51,7 +51,7 @@ targetClassOfReg platform reg
 -- | A word or a double, by the class of the register.
 --      SIMD NCG TODO: the format is used for register spilling/unspilling.
 --      This simple logic is OK for a target whose NCG does not currently
---      support SIMD registers.
+--      support SIMD registers, and for those that an x86 call clobbers.
 targetFormatOfReg :: Platform -> Reg -> Format
 targetFormatOfReg platform reg
  = case targetClassOfReg platform reg of

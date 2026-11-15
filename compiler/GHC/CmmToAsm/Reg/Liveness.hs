@@ -122,17 +122,6 @@ instance Instruction instr => Instruction (InstrSR instr) where
           where
             updReg g (RegWithFormat reg fmt) = RegWithFormat (g reg) fmt
 
-        isJumpishInstr :: Instruction instr => InstrSR instr -> Bool
-        isJumpishInstr i
-         = case i of
-                Instr instr     -> isJumpishInstr instr
-                _               -> False
-
-        canFallthroughTo i bid
-         = case i of
-                Instr instr     -> canFallthroughTo instr bid
-                _               -> False
-
         jumpDestsOfInstr i
          = case i of
                 Instr instr     -> jumpDestsOfInstr instr
@@ -164,17 +153,9 @@ instance Instruction instr => Instruction (InstrSR instr) where
                 Instr instr     -> takeRegRegMoveInstr instr
                 _               -> Nothing
 
-        mkJumpInstr target      = map Instr (mkJumpInstr target)
-
-        mkStackAllocInstr platform amount =
-             Instr <$> mkStackAllocInstr platform amount
-
-        mkStackDeallocInstr platform amount =
-             Instr <$> mkStackDeallocInstr platform amount
+        mkJumpInstr target      = Instr (mkJumpInstr target)
 
         pprInstr platform i = ppr (fmap (pprInstr platform) i)
-
-        mkComment               = fmap Instr . mkComment
 
 
 -- | An instruction with liveness information.

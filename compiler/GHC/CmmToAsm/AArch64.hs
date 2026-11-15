@@ -12,28 +12,23 @@ import GHC.CmmToAsm.Monad
 import GHC.CmmToAsm.Config
 import GHC.CmmToAsm.Reg.Target (targetAllocatableRegs)
 import GHC.CmmToAsm.Types
-import GHC.Utils.Outputable (ftext)
+import GHC.CmmToAsm.Utils
 
 import qualified GHC.CmmToAsm.AArch64.Instr   as AArch64
 import qualified GHC.CmmToAsm.AArch64.Ppr     as AArch64
 import qualified GHC.CmmToAsm.AArch64.CodeGen as AArch64
-import qualified GHC.CmmToAsm.AArch64.RegInfo as AArch64
 
-ncgAArch64 :: NCGConfig -> NcgImpl RawCmmStatics AArch64.Instr AArch64.JumpDest
+ncgAArch64 :: NCGConfig -> NcgImpl RawCmmStatics AArch64.Instr
 ncgAArch64 config
  = NcgImpl {
         ncgConfig                 = config
        ,cmmTopCodeGen             = AArch64.cmmTopCodeGen
        ,generateJumpTableForInstr = AArch64.generateJumpTableForInstr config
-       ,getJumpDestBlockId        = AArch64.getJumpDestBlockId
-       ,canShortcut               = AArch64.canShortcut
-       ,shortcutStatics           = AArch64.shortcutStatics
-       ,shortcutJump              = AArch64.shortcutJump
        ,pprNatCmmDeclS            = AArch64.pprNatCmmDecl config
        ,pprNatCmmDeclH            = AArch64.pprNatCmmDecl config
        ,maxSpillSlots             = AArch64.maxSpillSlots config
        ,allocatableRegs           = targetAllocatableRegs platform
-       ,ncgAllocMoreStack         = AArch64.allocMoreStack platform
+       ,ncgAllocMoreStack         = allocMoreStack AArch64.moveSp AArch64.spillSlotSize
        ,ncgMakeFarBranches        = AArch64.makeFarBranches
        ,extractUnwindPoints       = const []
   }
@@ -44,9 +39,7 @@ ncgAArch64 config
 instance Instruction AArch64.Instr where
         regUsageOfInstr         = AArch64.regUsageOfInstr
         patchRegsOfInstr        = AArch64.patchRegsOfInstr
-        isJumpishInstr          = AArch64.isJumpishInstr
         jumpDestsOfInstr        = AArch64.jumpDestsOfInstr
-        canFallthroughTo        = AArch64.canFallthroughTo
         patchJumpInstr          = AArch64.patchJumpInstr
         mkSpillInstr            = AArch64.mkSpillInstr
         mkLoadInstr             = AArch64.mkLoadInstr
@@ -55,7 +48,4 @@ instance Instruction AArch64.Instr where
         mkRegRegMoveInstr _     = AArch64.mkRegRegMoveInstr
         takeRegRegMoveInstr     = AArch64.takeRegRegMoveInstr
         mkJumpInstr             = AArch64.mkJumpInstr
-        mkStackAllocInstr       = AArch64.mkStackAllocInstr
-        mkStackDeallocInstr     = AArch64.mkStackDeallocInstr
-        mkComment               = pure . AArch64.COMMENT . ftext
         pprInstr                = AArch64.pprInstr

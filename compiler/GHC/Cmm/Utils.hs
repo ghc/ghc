@@ -55,7 +55,7 @@ module GHC.Cmm.Utils(
         ofBlockMap, toBlockMap,
         ofBlockList, toBlockList,
         toBlockListEntryFirst, toBlockListEntryFirstFalseFallthrough,
-        foldlGraphBlocks, mapGraphNodes, mapGraphNodes1,
+        foldlGraphBlocks, mapGraphNodes1,
 
         -- * Ticks
         blockTicks
@@ -548,14 +548,6 @@ ofBlockList entry blocks = CmmGraph { g_entry = entry
                                     , g_graph = GMany NothingO body NothingO }
   where body = foldr addBlock emptyBody blocks
 
-mapGraphNodes :: ( CmmNode C O -> CmmNode C O
-                 , CmmNode O O -> CmmNode O O
-                 , CmmNode O C -> CmmNode O C)
-              -> CmmGraph -> CmmGraph
-mapGraphNodes funs@(mf,_,_) g =
-  ofBlockMap (entryLabel $ mf $ CmmEntry (g_entry g) GlobalScope) $
-  mapMap (mapBlock3' funs) $ toBlockMap g
-
 mapGraphNodes1 :: (forall e x. CmmNode e x -> CmmNode e x) -> CmmGraph -> CmmGraph
 mapGraphNodes1 f = modifyGraph (mapGraph f)
 
@@ -568,10 +560,7 @@ foldlGraphBlocks k z g = mapFoldl k z $ toBlockMap g
 
 -- | Extract all tick annotations from the given block
 blockTicks :: Block CmmNode C C -> [CmmTickish]
-blockTicks b = reverse $ foldBlockNodesF goStmt b []
-  where goStmt :: CmmNode e x -> [CmmTickish] -> [CmmTickish]
-        goStmt  (CmmTick t) ts = t:ts
-        goStmt  _other      ts = ts
+blockTicks (BlockCC _ middle _) = [ t | CmmTick t <- blockToList middle ]
 
 
 -- -----------------------------------------------------------------------------

@@ -20,11 +20,9 @@ import GHC.CmmToAsm.Dwarf.Constants
 import GHC.CmmToAsm.Dwarf.Types
 import GHC.CmmToAsm.Config
 
-import Control.Arrow    ( first )
 import Control.Monad    ( mfilter )
 import Data.Maybe
-import Data.List        ( sortBy )
-import Data.Ord         ( comparing )
+import Data.List        ( sortOn )
 import qualified Data.Map as Map
 import System.FilePath
 
@@ -55,8 +53,7 @@ dwarfGen compPath config modLoc us blocks =
       -- Check whether we have any source code information, so we do not
       -- end up writing a pointer to an empty .debug_line section
       -- (dsymutil on Mac Os gets confused by this).
-      haveSrcIn blk = isJust (dblSourceTick blk) && isJust (dblPosition blk)
-                      || any haveSrcIn (dblBlocks blk)
+      haveSrcIn blk = isJust (dblSourceTick blk) || any haveSrcIn (dblBlocks blk)
       haveSrc = any haveSrcIn procs
 
   -- .debug_abbrev section: Declare the format we're using
@@ -136,13 +133,7 @@ debugSplitProcs b = concat $ H.mapElems $ mergeMaps $ map (split Nothing) b
                            , dblParent = parent
                            }
                 own_blks = fromMaybe [] $ H.mapLookup prc nested
-                nested = mergeMaps $ map (split parent') $ dblBlocks blk
-                -- Figure out who should be the parent of nested blocks.
-                -- If @blk@ is optimized out then it isn't a good choice
-                -- and we just use its parent.
-                parent'
-                  | Nothing <- dblPosition blk = parent
-                  | otherwise                  = Just blk
+                nested = mergeMaps $ map (split (Just blk)) $ dblBlocks blk
 
 {-
 Note [Splitting DebugBlocks]
@@ -198,16 +189,11 @@ blockToDwarf :: NCGConfig -> DebugBlock -> DwarfInfo
 blockToDwarf config blk
   = DwarfBlock { dwChildren = map (blockToDwarf config) (dblBlocks blk) ++ srcNotes
                , dwLabel    = dblCLabel blk
-               , dwMarker   = marker
                }
   where
     srcNotes
       | ncgDwarfSourceNotes config = concatMap tickToDwarf (dblTicks blk)
       | otherwise                  = []
-
-    marker
-      | Just _ <- dblPosition blk = Just $ mkAsmTempLabel $ dblLabel blk
-      | otherwise                 = Nothing   -- block was optimized out
 
 tickToDwarf :: CmmTickish -> [DwarfInfo]
 tickToDwarf  (SourceNote ss _) = [DwarfSrcNote ss]
@@ -230,39 +216,19 @@ procToFrame :: UnwindTable -> DebugBlock -> DwarfFrameProc
 procToFrame initUws blk
   = DwarfFrameProc { dwFdeProc    = dblCLabel blk
                    , dwFdeHasInfo = dblHasInfoTbl blk
-                   , dwFdeBlocks  = map (uncurry blockToFrame)
-                                        (setHasInfo blockUws)
+                   , dwFdeBlocks  = map blockToFrame (sortOn dblPosition (flatten blk))
                    }
-  where blockUws :: [(DebugBlock, [UnwindPoint])]
-        blockUws = map snd $ sortBy (comparing fst) $ flatten blk
+  where flatten b = b : concatMap flatten (dblBlocks b)
 
-        flatten :: DebugBlock
-                -> [(Int, (DebugBlock, [UnwindPoint]))]
-        flatten b@DebugBlock{ dblPosition=pos, dblUnwind=uws, dblBlocks=blocks }
-          | Just p <- pos  = (p, (b, uws')):nested
-          | otherwise      = nested -- block was optimized out
-          where uws'   = addDefaultUnwindings initUws uws
-                nested = concatMap flatten blocks
+        blockToFrame b
+          = DwarfFrameBlock { dwFdeBlkHasInfo = dblHasInfoTbl b
+                            , dwFdeUnwind     = addDefaultUnwindings initUws (dblUnwind b)
+                            }
 
-        -- If the current procedure has an info table, then we also say that
-        -- its first block has one to ensure that it gets the necessary -1
-        -- offset applied to its start address.
-        -- See Note [Info Offset] in "GHC.CmmToAsm.Dwarf.Types".
-        setHasInfo :: [(DebugBlock, [UnwindPoint])]
-                   -> [(DebugBlock, [UnwindPoint])]
-        setHasInfo [] = []
-        setHasInfo (c0:cs) = first setIt c0 : cs
-          where
-            setIt child =
-              child { dblHasInfoTbl = dblHasInfoTbl child
-                                      || dblHasInfoTbl blk }
-
-blockToFrame :: DebugBlock -> [UnwindPoint] -> DwarfFrameBlock
-blockToFrame blk uws
-  = DwarfFrameBlock { dwFdeBlkHasInfo = dblHasInfoTbl blk
-                    , dwFdeUnwind     = uws
-                    }
-
+-- BUG: a point that states no rule for Sp, as those of a C call do not
+-- (addSpUnwindings in GHC.CmmToAsm.X86.CodeGen), leaves the rule before it in
+-- force, but is given the one at the procedure's entry here, by which the rest
+-- of its block is then unwound.
 addDefaultUnwindings :: UnwindTable -> [UnwindPoint] -> [UnwindPoint]
 addDefaultUnwindings tbl pts =
     [ UnwindPoint lbl (tbl' `mappend` tbl)

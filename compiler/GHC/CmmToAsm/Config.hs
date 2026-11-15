@@ -42,7 +42,7 @@ data NCGConfig = NCGConfig
    , ncgExposeInternalSymbols :: !Bool            -- ^ Expose symbol table entries for internal symbols
    , ncgDwarfSourceNotes      :: !Bool            -- ^ Enable GHC-specific source note DIEs
    , ncgCmmStaticPred         :: !Bool            -- ^ Enable static control-flow prediction
-   , ncgEnableShortcutting    :: !Bool            -- ^ Enable shortcutting (don't jump to blocks only containing a jump)
+   , ncgEnableShortcutting    :: !Bool            -- ^ Enable shortcutting (don't jump to blocks that only jump to another)
    , ncgEnableInterModuleFarJumps:: !Bool            -- ^ Use far-jumps for cross-module jumps.
    , ncgLa664Enabled          :: !Bool            -- ^ la664 is equal to isav1.1
    }

@@ -1,4 +1,3 @@
-{-# LANGUAGE TypeFamilies #-}
 module GHC.Cmm.Dataflow.Graph
     ( Body
     , Graph
@@ -6,7 +5,6 @@ module GHC.Cmm.Dataflow.Graph
     , NonLocal(..)
     , addBlock
     , bodyList
-    , bodyToBlockList
     , emptyBody
     , labelsDefined
     , mapGraph
@@ -50,9 +48,6 @@ emptyBody = mapEmpty
 bodyList :: Body' LabelMap block n -> [(Label,block n C C)]
 bodyList body = mapToList body
 
-bodyToBlockList :: Body LabelMap n -> [Block n C C]
-bodyToBlockList body = mapElems body
-
 addBlock
     :: (NonLocal block, HasDebugCallStack)
     => block C C -> LabelMap (block C C) -> LabelMap (block C C)
@@ -89,22 +84,21 @@ data Graph' s block (n :: Extensibility -> Extensibility -> Type) e x where
 
 -- | Maps over all nodes in a graph.
 mapGraph :: (forall e x. n e x -> n' e x) -> Graph n e x -> Graph n' e x
-mapGraph f = mapGraphBlocks mapMap (mapBlock f)
+mapGraph f = mapGraphBlocks (mapBlock f)
 
 -- | Function 'mapGraphBlocks' enables a change of representation of blocks,
 -- nodes, or both.  It lifts a polymorphic block transform into a polymorphic
 -- graph transform.  When the block representation stabilizes, a similar
 -- function should be provided for blocks.
-mapGraphBlocks :: forall s block n block' n' e x .
-                  (forall a b . (a -> b) -> s a -> s b)
-               -> (forall e x . block n e x -> block' n' e x)
-               -> (Graph' s block n e x -> Graph' s block' n' e x)
+mapGraphBlocks :: forall block n block' n' e x .
+                  (forall e x . block n e x -> block' n' e x)
+               -> (Graph' LabelMap block n e x -> Graph' LabelMap block' n' e x)
 
-mapGraphBlocks f g = map
-  where map :: Graph' s block n e x -> Graph' s block' n' e x
+mapGraphBlocks g = map
+  where map :: Graph' LabelMap block n e x -> Graph' LabelMap block' n' e x
         map GNil = GNil
         map (GUnit b) = GUnit (g b)
-        map (GMany e b x) = GMany (fmap g e) (f g b) (fmap g x)
+        map (GMany e b x) = GMany (fmap g e) (mapMap g b) (fmap g x)
 
 -- -----------------------------------------------------------------------------
 -- Extracting Labels from graphs

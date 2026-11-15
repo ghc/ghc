@@ -190,9 +190,7 @@ jumpWeights estimate split =
 -- falls through to that block.
 lastTarget :: Instruction instr => [instr] -> Maybe BlockId
 lastTarget ins
-  | Just jump <- lastMaybe ins, [to] <- jumpDestsOfInstr jump
-  -- not a jump table with one block among entries that shortcutting changed
-  , canFallthroughTo jump to = Just to
+  | Just jump <- lastMaybe ins, [to] <- jumpDestsOfInstr jump = Just to
   | otherwise = Nothing
 
 {-# SCC endBlocks #-}
@@ -255,7 +253,7 @@ endBlocks info taken blocks = go blocks
 
 sequenceTop
     :: Instruction instr
-    => NcgImpl statics instr jumpDest
+    => NcgImpl statics instr
     -> (BlockId -> (Double, Double))
        -- ^ 'jumpWeights', with those of the allocator's fixup blocks
     -> NatCmmDecl statics instr -- ^ Function to serialize

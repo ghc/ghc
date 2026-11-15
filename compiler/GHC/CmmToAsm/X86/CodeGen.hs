@@ -253,7 +253,7 @@ stmtToInstrs bid stmt = do
           where ty = cmmExprType platform src
                 format = cmmTypeFormat ty
 
-      CmmBranch id          -> return $ genBranch id
+      CmmBranch id          -> return $ unitOL (mkJumpInstr id)
 
       --We try to arrange blocks such that the likely branch is the fallthrough
       --in GHC.Cmm.ContFlowOpt. So we can assume the condition is likely false here.
@@ -3852,13 +3852,6 @@ genJump expr regs = do
 
 
 -- -----------------------------------------------------------------------------
---  Unconditional branches
-
-genBranch :: BlockId -> InstrBlock
-genBranch = toOL . mkJumpInstr
-
-
--- -----------------------------------------------------------------------------
 --  Conditional jumps/branches
 
 {-
@@ -3882,7 +3875,7 @@ genCondBranch id false bool = do
         CmmMachOp MO_F_Eq{} _ -> [JXX PARITY false, JXX cond id]
         CmmMachOp MO_F_Ne{} _ -> [JXX cond id, JXX PARITY id]
         _                     -> [JXX cond id]
-  return (cond_code `appOL` toOL jumps `appOL` genBranch false)
+  return (cond_code `appOL` toOL jumps `snocOL` mkJumpInstr false)
 
 -- -----------------------------------------------------------------------------
 --  Generating C calls
@@ -5097,16 +5090,13 @@ genSwitch expr targets bid = do
         then (cmmAddWord platform (ref bid_lbl) entry, Just bid_lbl)
         else (entry, Nothing)
   (target, code) <- getNonClobberedOperand dest
-  pure $ code `snocOL` JMP_TBL target (map (fmap DestBlockId) blockIds)
+  pure $ code `snocOL` JMP_TBL target blockIds
                          (Section ReadOnlyData table_lbl) table_lbl base_lbl
 
 generateJumpTableForInstr :: NCGConfig -> Instr -> Maybe (NatCmmDecl (Alignment, RawCmmStatics) Instr)
 generateJumpTableForInstr config = \case
   JMP_TBL _ ids section table_lbl mrel_lbl ->
-    let getBlockId (DestBlockId id) = id
-        getBlockId _ = panic "Non-Label target in Jump Table"
-        block_ids = map (fmap getBlockId) ids
-    in Just (CmmData section (mkAlignment 1, CmmStaticsRaw table_lbl (jumpTable config mrel_lbl block_ids)))
+    Just (CmmData section (mkAlignment 1, CmmStaticsRaw table_lbl (jumpTable config mrel_lbl ids)))
 
   _ -> Nothing
 

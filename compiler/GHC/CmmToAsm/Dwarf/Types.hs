@@ -1,5 +1,3 @@
-{-# LANGUAGE UndecidableInstances #-}
-
 module GHC.CmmToAsm.Dwarf.Types
   ( -- * Dwarf information
     DwarfInfo(..)
@@ -12,14 +10,7 @@ module GHC.CmmToAsm.Dwarf.Types
   , DwarfFrame(..), DwarfFrameProc(..), DwarfFrameBlock(..)
   , pprDwarfFrame
     -- * Utilities
-  , pprByte
   , pprHalf
-  , pprData4'
-  , pprDwWord
-  , pprWord
-  , pprLEBWord
-  , pprLEBInt
-  , wordAlign
   , sectionOffset
   )
   where
@@ -66,7 +57,6 @@ data DwarfInfo
                     }
   | DwarfBlock { dwChildren :: [DwarfInfo]
                , dwLabel :: CLabel
-               , dwMarker :: Maybe CLabel
                }
   | DwarfSrcNote { dwSrcSpan :: RealSrcSpan
                  }
@@ -78,7 +68,6 @@ data DwarfAbbrev
   | DwAbbrCompileUnit
   | DwAbbrSubprogram
   | DwAbbrSubprogramWithParent
-  | DwAbbrBlockWithoutCode
   | DwAbbrBlock
   | DwAbbrGhcSrcNote
   deriving (Eq, Enum)
@@ -124,9 +113,6 @@ pprAbbrevDecls platform haveDebugLine =
        subprogramAttrs $$
      mkAbbrev DwAbbrSubprogramWithParent dW_TAG_subprogram dW_CHILDREN_yes
        (subprogramAttrs ++ [(dW_AT_ghc_tick_parent, dW_FORM_ref_addr)]) $$
-     mkAbbrev DwAbbrBlockWithoutCode dW_TAG_lexical_block dW_CHILDREN_yes
-       [ (dW_AT_name, dW_FORM_string)
-       ] $$
      mkAbbrev DwAbbrBlock dW_TAG_lexical_block dW_CHILDREN_yes
        [ (dW_AT_name, dW_FORM_string)
        , (dW_AT_low_pc, dW_FORM_addr)
@@ -200,16 +186,12 @@ pprDwarfInfoOpen platform _ (DwarfSubprogram _ name label parent) =
                             Just _  -> DwAbbrSubprogramWithParent
     parentValue = maybe empty pprParentDie parent
     pprParentDie sym = sectionOffset platform (pprAsmLabel platform sym) dwarfInfoLabel
-pprDwarfInfoOpen platform _ (DwarfBlock _ label Nothing) =
-  line (pprAsmLabel platform (mkAsmTempDieLabel label) <> colon)
-  $$ pprAbbrev DwAbbrBlockWithoutCode
-  $$ pprLabelString platform label
-pprDwarfInfoOpen platform _ (DwarfBlock _ label (Just marker)) =
+pprDwarfInfoOpen platform _ (DwarfBlock _ label) =
   line (pprAsmLabel platform (mkAsmTempDieLabel label) <> colon)
   $$ pprAbbrev DwAbbrBlock
   $$ pprLabelString platform label
-  $$ pprWord platform (pprAsmLabel platform marker)
-  $$ pprWord platform (pprAsmLabel platform $ mkAsmTempEndLabel marker)
+  $$ pprWord platform (pprAsmLabel platform label)
+  $$ pprWord platform (pprAsmLabel platform $ mkAsmTempEndLabel label)
 pprDwarfInfoOpen _ _ (DwarfSrcNote ss) =
   pprAbbrev DwAbbrGhcSrcNote
   $$ pprString' (ftext $ srcSpanFile ss)
@@ -243,7 +225,7 @@ pprDwarfARanges platform arngs unitU =
       pad n = vcat $ replicate n $ pprByte 0
       -- Fix for #17428
       initialLength = 8 + paddingSize + (1 + length arngs) * 2 * wordSize
-  in pprDwWord (int initialLength)
+  in pprData4' (int initialLength)
      $$ pprHalf 2
      $$ sectionOffset platform (pprAsmLabel platform $ mkAsmTempLabel $ unitU) dwarfInfoLabel
      $$ pprByte (fromIntegral wordSize)
@@ -294,9 +276,6 @@ data DwarfFrameBlock
       -- ^ these unwind points must occur in the same order as they occur
       -- in the block
     }
-
-instance OutputableP Platform DwarfFrameBlock where
-  pdoc env (DwarfFrameBlock hasInfo unwinds) = braces $ ppr hasInfo <+> pdoc env unwinds
 
 -- | Header for the @.debug_frame@ section. Here we emit the "Common
 -- Information Entry" record that establishes general call frame
@@ -573,13 +552,6 @@ pprData4' x = line (text "\t.long " <> x)
 pprData4 :: IsDoc doc => Word -> doc
 pprData4 = pprData4' . integer . fromIntegral
 
--- | Assembly for a DWARF word of dynamic data. This means 32 bit, as
--- we are generating 32 bit DWARF.
-pprDwWord :: IsDoc doc => Line doc -> doc
-pprDwWord = pprData4'
-{-# SPECIALIZE pprDwWord :: SDoc -> SDoc #-}
-{-# SPECIALIZE pprDwWord :: HLine -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
-
 -- | Assembly for a machine word of dynamic data. Depends on the
 -- architecture we are currently generating code for.
 pprWord :: IsDoc doc => Platform -> Line doc -> doc
@@ -646,8 +618,8 @@ escapeChar c
 sectionOffset :: IsDoc doc => Platform -> Line doc -> Line doc -> doc
 sectionOffset plat target section =
   case platformOS plat of
-    OSDarwin  -> pprDwWord (target <> char '-' <> section)
+    OSDarwin  -> pprData4' (target <> char '-' <> section)
     OSMinGW32 -> line (text "\t.secrel32 " <> target)
-    _other    -> pprDwWord target
+    _other    -> pprData4' target
 {-# SPECIALIZE sectionOffset :: Platform -> SDoc -> SDoc -> SDoc #-}
 {-# SPECIALIZE sectionOffset :: Platform -> HLine -> HLine -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable

@@ -1,0 +1,18 @@
+#include "Cmm.h"
+
+// A jump table whose entries are blocks that only jump to a function of
+// another module, n and x being in the registers that it takes them in. With
+// -fPIC such an entry is the difference of the block's label and a label of
+// this procedure. It can't name the function instead of the block, since
+// the assembler rejects such a difference (#28138; shortcutBranches in
+// GHC.CmmToAsm).
+f (W_ n, W_ x)
+{
+    switch [0 .. 9] (n) {
+        case 0: { jump g0(n, x); } case 1: { jump g1(n, x); }
+        case 2: { jump g2(n, x); } case 3: { jump g3(n, x); }
+        case 4: { jump g4(n, x); } case 5: { jump g5(n, x); }
+        case 6: { jump g6(n, x); } case 7: { jump g7(n, x); }
+        case 8: { jump g8(n, x); } case 9: { jump g9(n, x); }
+    }
+}

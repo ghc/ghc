@@ -46,5 +46,11 @@ initNCGConfig dflags this_mod = NCGConfig
    , ncgExposeInternalSymbols = gopt Opt_ExposeInternalSymbols dflags
    , ncgCmmStaticPred       = gopt Opt_CmmStaticPred dflags
    , ncgEnableShortcutting  = gopt Opt_AsmShortcutting dflags
+                              && platformArch (targetPlatform dflags) `elem` [ArchX86, ArchX86_64]
+                              -- Not tried on the others, on some of which
+                              -- isMetaInstr holds of instructions that emit code
+                              && not (osMachOTarget $ platformOS $ targetPlatform dflags)
+                              -- Nor tried on Darwin since #21972, which
+                              -- shortcutBranches no longer causes
    , ncgEnableInterModuleFarJumps = gopt Opt_InterModuleFarJumps dflags
    }

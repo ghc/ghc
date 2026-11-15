@@ -1000,14 +1000,6 @@ pprInstr platform instr = case instr of
              pprReg reg
          ]
 
-   MFLR reg
-      -> line $ hcat [
-           char '\t',
-           text "mflr",
-           char '\t',
-           pprReg reg
-         ]
-
    FETCHPC reg
       -> lines_ [
              text "\tbcl\t20,31,1f",

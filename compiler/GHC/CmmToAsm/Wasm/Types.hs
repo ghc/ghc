@@ -39,7 +39,6 @@ module GHC.CmmToAsm.Wasm.Types
     wasmStateM,
     wasmModifyM,
     wasmExecM,
-    wasmRunM,
     WasmAsmConfig (..),
     defaultWasmAsmConfig
   )
@@ -474,9 +473,6 @@ wasmModifyM = coerce . modify
 
 wasmExecM :: WasmCodeGenM w a -> WasmCodeGenState w -> WasmCodeGenState w
 wasmExecM (WasmCodeGenM s) = execState s
-
-wasmRunM :: WasmCodeGenM w a -> WasmCodeGenState w -> (a, WasmCodeGenState w)
-wasmRunM (WasmCodeGenM s) = runState s
 
 instance MonadGetUnique (WasmCodeGenM w) where
   getUniqueM = wasmStateM $

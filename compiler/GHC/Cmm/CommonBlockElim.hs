@@ -12,6 +12,7 @@ import GHC.Cmm.Utils
 import GHC.Cmm.Switch (eqSwitchTargetWith)
 import GHC.Cmm.ContFlowOpt
 
+import GHC.Cmm.Dataflow (foldNodesBwdOO)
 import GHC.Cmm.Dataflow.Block
 import GHC.Cmm.Dataflow.Graph
 import GHC.Cmm.Dataflow.Label
@@ -167,12 +168,10 @@ mergeBlockList subst (b:|bs) = go mapEmpty b bs
 type HashCode = Int
 
 hash_block :: CmmBlock -> HashCode
-hash_block block =
-  fromIntegral (foldBlockNodesB3 (hash_fst, hash_mid, hash_lst) block (0 :: Word32) .&. (0x7fffffff :: Word32))
+hash_block (BlockCC _ middle last) =
+  fromIntegral (foldNodesBwdOO hash_mid middle (hash_node last) .&. (0x7fffffff :: Word32))
   -- UniqFM doesn't like negative Ints
-  where hash_fst _ h = h
-        hash_mid m h = hash_node m + h `shiftL` 1
-        hash_lst m h = hash_node m + h `shiftL` 1
+  where hash_mid m h = hash_node m + h `shiftL` 1
 
         hash_node :: CmmNode O x -> Word32
         hash_node n | dont_care n = 0 -- don't care

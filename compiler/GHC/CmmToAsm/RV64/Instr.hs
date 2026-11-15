@@ -1,7 +1,6 @@
 -- All instructions will be rendered eventually. Thus, there's no benefit in
 -- being lazy in data types.
 {-# LANGUAGE StrictData #-}
-{-# OPTIONS_GHC -fno-warn-orphans #-}
 
 module GHC.CmmToAsm.RV64.Instr where
 
@@ -9,21 +8,17 @@ import Data.Maybe
 import GHC.Cmm
 import GHC.Cmm.BlockId
 import GHC.Cmm.CLabel
-import GHC.Cmm.Dataflow.Label
 import GHC.CmmToAsm.Config
 import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Instr (RegUsage (..), mkRegUsage)
 import GHC.CmmToAsm.Reg.Target (targetFormatOfReg)
 import GHC.CmmToAsm.RV64.Cond
 import GHC.CmmToAsm.RV64.Regs
-import GHC.CmmToAsm.Types
-import GHC.CmmToAsm.Utils
 import GHC.Data.FastString (LexicalFastString)
 import GHC.Platform
 import GHC.Platform.Reg
 import GHC.Prelude
 import GHC.Stack
-import GHC.Types.Unique.DSM
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 
@@ -40,10 +35,6 @@ stackFrameHeaderSize = 2 * spillSlotSize
 spillSlotSize :: Int
 spillSlotSize = 8
 
--- | The number of bytes that the stack pointer should be aligned to.
-stackAlign :: Int
-stackAlign = 16
-
 -- | The number of spill slots available without allocating more.
 maxSpillSlots :: NCGConfig -> Int
 maxSpillSlots config =
@@ -56,9 +47,6 @@ maxSpillSlots config =
 spillSlotToOffset :: Int -> Int
 spillSlotToOffset slot =
   stackFrameHeaderSize + spillSlotSize * slot
-
-instance Outputable RegUsage where
-  ppr (RU reads writes) = text "RegUsage(reads:" <+> ppr reads <> comma <+> text "writes:" <+> ppr writes <> char ')'
 
 regUsageOfInstr :: Platform -> Instr -> RegUsage
 regUsageOfInstr platform instr = case instr of
@@ -89,7 +77,6 @@ regUsageOfInstr platform instr = case instr of
   ORI dst src1 _ -> usage (regOp src1, regOp dst)
   XORI dst src1 _ -> usage (regOp src1, regOp dst)
   J_TBL _ _ t -> usage ([t], [])
-  J t -> usage (regTarget t, [])
   B t -> usage (regTarget t, [])
   BCOND _ l r t -> usage (regTarget t ++ regOp l ++ regOp r, [])
   BL t ps -> usage (t : ps, callerSavedRegisters)
@@ -167,7 +154,6 @@ patchRegsOfInstr instr env = case instr of
   ORI o1 o2 o3 -> ORI (patchOp o1) (patchOp o2) (patchOp o3)
   XORI o1 o2 o3 -> XORI (patchOp o1) (patchOp o2) (patchOp o3)
   J_TBL ids mbLbl t -> J_TBL ids mbLbl (env t)
-  J t -> J (patchTarget t)
   B t -> B (patchTarget t)
   BL t ps -> BL (patchReg t) ps
   BCOND c o1 o2 t -> BCOND c (patchOp o1) (patchOp o2) (patchTarget t)
@@ -200,38 +186,10 @@ patchRegsOfInstr instr env = case instr of
     patchReg :: Reg -> Reg
     patchReg = env
 
--- | Checks whether this instruction is a jump/branch instruction.
---
--- One that can change the flow of control in a way that the
--- register allocator needs to worry about.
-isJumpishInstr :: Instr -> Bool
-isJumpishInstr instr = case instr of
-  ANN _ i -> isJumpishInstr i
-  J_TBL {} -> True
-  J {} -> True
-  B {} -> True
-  BL {} -> True
-  BCOND {} -> True
-  _ -> False
-
-canFallthroughTo :: Instr -> BlockId -> Bool
-canFallthroughTo insn bid =
-  case insn of
-    J (TBlock target) -> bid == target
-    B (TBlock target) -> bid == target
-    BCOND _ _ _ (TBlock target) -> bid == target
-    J_TBL targets _ _ -> all isTargetBid targets
-    _ -> False
-  where
-    isTargetBid target = case target of
-      Nothing -> True
-      Just target -> target == bid
-
 -- | Get the `BlockId`s of the jump destinations (if any)
 jumpDestsOfInstr :: Instr -> [BlockId]
 jumpDestsOfInstr (ANN _ i) = jumpDestsOfInstr i
 jumpDestsOfInstr (J_TBL ids _mbLbl _r) = catMaybes ids
-jumpDestsOfInstr (J t) = [id | TBlock id <- [t]]
 jumpDestsOfInstr (B t) = [id | TBlock id <- [t]]
 jumpDestsOfInstr (BCOND _ _ _ t) = [id | TBlock id <- [t]]
 jumpDestsOfInstr _ = []
@@ -245,10 +203,9 @@ patchJumpInstr instr patchF =
   case instr of
     ANN d i -> ANN d (patchJumpInstr i patchF)
     J_TBL ids mbLbl r -> J_TBL (map (fmap patchF) ids) mbLbl r
-    J (TBlock bid) -> J (TBlock (patchF bid))
     B (TBlock bid) -> B (TBlock (patchF bid))
     BCOND c o1 o2 (TBlock bid) -> BCOND c o1 o2 (TBlock (patchF bid))
-    _ -> panic $ "patchJumpInstr: " ++ instrCon instr
+    _ -> instr
 
 -- -----------------------------------------------------------------------------
 -- Note [RISCV64 Spills and Reloads]
@@ -382,29 +339,14 @@ takeRegRegMoveInstr (MOV (OpReg width dst) (OpReg width' src))
 takeRegRegMoveInstr _ = Nothing
 
 -- | Make an unconditional jump instruction.
-mkJumpInstr :: BlockId -> [Instr]
-mkJumpInstr = pure . B . TBlock
+mkJumpInstr :: BlockId -> Instr
+mkJumpInstr = B . TBlock
 
--- | Decrement @sp@ to allocate stack space.
---
--- The stack grows downwards, so we decrement the stack pointer by @n@ (bytes).
--- This is dual to `mkStackDeallocInstr`. @sp@ is the RISCV stack pointer, not
--- to be confused with the STG stack pointer.
-mkStackAllocInstr :: Platform -> Int -> [Instr]
-mkStackAllocInstr _platform = moveSp . negate
-
--- | Increment SP to deallocate stack space.
---
--- The stack grows downwards, so we increment the stack pointer by @n@ (bytes).
--- This is dual to `mkStackAllocInstr`. @sp@ is the RISCV stack pointer, not to
--- be confused with the STG stack pointer.
-mkStackDeallocInstr :: Platform -> Int -> [Instr]
-mkStackDeallocInstr _platform = moveSp
-
+-- | Move the C stack pointer by some bytes, down to allocate. @sp@ is the RISCV
+-- stack pointer, not to be confused with the STG stack pointer.
 moveSp :: Int -> [Instr]
 moveSp n
-  | n == 0 = []
-  | n /= 0 && fitsIn12bitImm n = pure . ANN desc $ ADD sp sp (OpImm (ImmInt n))
+  | fitsIn12bitImm n = pure . ANN desc $ ADD sp sp (OpImm (ImmInt n))
   | otherwise =
       -- This ends up in three effective instructions. We could get away with
       -- two for intMax12bit < n < 3 * intMax12bit by recursing once. However,
@@ -414,52 +356,6 @@ moveSp n
       ]
   where
     desc = text "Move SP:" <+> int n
-
---
--- See Note [extra spill slots] in X86/Instr.hs
---
-allocMoreStack ::
-  Platform ->
-  Int ->
-  NatCmmDecl statics GHC.CmmToAsm.RV64.Instr.Instr ->
-  UniqDSM (NatCmmDecl statics GHC.CmmToAsm.RV64.Instr.Instr, [(BlockId, BlockId)])
-allocMoreStack _ _ top@(CmmData _ _) = return (top, [])
-allocMoreStack platform slots proc@(CmmProc info lbl live (ListGraph code)) = do
-  let entries = entryBlocks proc
-
-  retargetList <- mapM (\e -> (e,) <$> newBlockId) entries
-
-  let delta = ((x + stackAlign - 1) `quot` stackAlign) * stackAlign -- round up
-        where
-          x = slots * spillSlotSize -- sp delta
-      alloc = mkStackAllocInstr platform delta
-      dealloc = mkStackDeallocInstr platform delta
-
-      new_blockmap :: LabelMap BlockId
-      new_blockmap = mapFromList retargetList
-
-      insert_stack_insn (BasicBlock id insns)
-        | Just new_blockid <- mapLookup id new_blockmap =
-            [ BasicBlock id $ alloc ++ [B (TBlock new_blockid)],
-              BasicBlock new_blockid block'
-            ]
-        | otherwise =
-            [BasicBlock id block']
-        where
-          block' = foldr insert_dealloc [] insns
-
-      insert_dealloc insn r = case insn of
-        J {} -> dealloc ++ (insn : r)
-        ANN _ e -> insert_dealloc e r
-        _other
-          | jumpDestsOfInstr insn /= [] ->
-              patchJumpInstr insn retarget : r
-        _other -> insn : r
-        where
-          retarget b = fromMaybe b (mapLookup b new_blockmap)
-
-      new_code = concatMap insert_stack_insn code
-  return (CmmProc info lbl live (ListGraph new_code), retargetList)
 
 data Instr
   = -- | Comment pseudo-op
@@ -565,8 +461,6 @@ data Instr
     --
     -- @if(o2 cond o3) op <- 1 else op <- 0@
     CSET Operand Operand Operand Cond
-    -- | Like B, but only used for non-local jumps. Used to distinguish genJumps from others.
-  | J Target
   | -- | A jump instruction with data for switch/jump tables
     J_TBL [Maybe BlockId] (Maybe CLabel) Reg
   | -- | Unconditional jump (no linking)
@@ -654,7 +548,6 @@ instrCon i =
     LDRU {} -> "LDRU"
     CSET {} -> "CSET"
     J_TBL {} -> "J_TBL"
-    J {} -> "J"
     B {} -> "B"
     BL {} -> "BL"
     BCOND {} -> "BCOND"
@@ -686,139 +579,10 @@ data Operand
 operandFromReg :: Reg -> Operand
 operandFromReg = OpReg W64
 
-operandFromRegNo :: RegNo -> Operand
-operandFromRegNo = operandFromReg . regSingle
-
-zero, ra, sp, gp, tp, fp, tmp :: Operand
+zero, sp, tmp :: Operand
 zero = operandFromReg zeroReg
-ra = operandFromReg raReg
 sp = operandFromReg spMachReg
-gp = operandFromRegNo 3
-tp = operandFromRegNo 4
-fp = operandFromRegNo 8
 tmp = operandFromReg tmpReg
-
-x0, x1, x2, x3, x4, x5, x6, x7 :: Operand
-x8, x9, x10, x11, x12, x13, x14, x15 :: Operand
-x16, x17, x18, x19, x20, x21, x22, x23 :: Operand
-x24, x25, x26, x27, x28, x29, x30, x31 :: Operand
-x0 = operandFromRegNo x0RegNo
-x1 = operandFromRegNo 1
-x2 = operandFromRegNo 2
-x3 = operandFromRegNo 3
-x4 = operandFromRegNo 4
-x5 = operandFromRegNo x5RegNo
-x6 = operandFromRegNo 6
-x7 = operandFromRegNo x7RegNo
-
-x8 = operandFromRegNo 8
-
-x9 = operandFromRegNo 9
-
-x10 = operandFromRegNo x10RegNo
-
-x11 = operandFromRegNo 11
-
-x12 = operandFromRegNo 12
-
-x13 = operandFromRegNo 13
-
-x14 = operandFromRegNo 14
-
-x15 = operandFromRegNo 15
-
-x16 = operandFromRegNo 16
-
-x17 = operandFromRegNo x17RegNo
-
-x18 = operandFromRegNo 18
-
-x19 = operandFromRegNo 19
-
-x20 = operandFromRegNo 20
-
-x21 = operandFromRegNo 21
-
-x22 = operandFromRegNo 22
-
-x23 = operandFromRegNo 23
-
-x24 = operandFromRegNo 24
-
-x25 = operandFromRegNo 25
-
-x26 = operandFromRegNo 26
-
-x27 = operandFromRegNo 27
-
-x28 = operandFromRegNo x28RegNo
-
-x29 = operandFromRegNo 29
-
-x30 = operandFromRegNo 30
-
-x31 = operandFromRegNo x31RegNo
-
-d0, d1, d2, d3, d4, d5, d6, d7 :: Operand
-d8, d9, d10, d11, d12, d13, d14, d15 :: Operand
-d16, d17, d18, d19, d20, d21, d22, d23 :: Operand
-d24, d25, d26, d27, d28, d29, d30, d31 :: Operand
-d0 = operandFromRegNo d0RegNo
-d1 = operandFromRegNo 33
-d2 = operandFromRegNo 34
-d3 = operandFromRegNo 35
-d4 = operandFromRegNo 36
-d5 = operandFromRegNo 37
-d6 = operandFromRegNo 38
-d7 = operandFromRegNo d7RegNo
-
-d8 = operandFromRegNo 40
-
-d9 = operandFromRegNo 41
-
-d10 = operandFromRegNo d10RegNo
-
-d11 = operandFromRegNo 43
-
-d12 = operandFromRegNo 44
-
-d13 = operandFromRegNo 45
-
-d14 = operandFromRegNo 46
-
-d15 = operandFromRegNo 47
-
-d16 = operandFromRegNo 48
-
-d17 = operandFromRegNo d17RegNo
-
-d18 = operandFromRegNo 50
-
-d19 = operandFromRegNo 51
-
-d20 = operandFromRegNo 52
-
-d21 = operandFromRegNo 53
-
-d22 = operandFromRegNo 54
-
-d23 = operandFromRegNo 55
-
-d24 = operandFromRegNo 56
-
-d25 = operandFromRegNo 57
-
-d26 = operandFromRegNo 58
-
-d27 = operandFromRegNo 59
-
-d28 = operandFromRegNo 60
-
-d29 = operandFromRegNo 61
-
-d30 = operandFromRegNo 62
-
-d31 = operandFromRegNo d31RegNo
 
 fitsIn12bitImm :: (Num a, Ord a) => a -> Bool
 fitsIn12bitImm off = off >= intMin12bit && off <= intMax12bit
@@ -834,9 +598,6 @@ fitsIn32bits i = (-1 `shiftL` 31) <= i && i <= (1 `shiftL` 31 - 1)
 
 isNbitEncodeable :: Int -> Integer -> Bool
 isNbitEncodeable n i = let shift = n - 1 in (-1 `shiftL` shift) <= i && i < (1 `shiftL` shift)
-
-isEncodeableInWidth :: Width -> Integer -> Bool
-isEncodeableInWidth = isNbitEncodeable . widthInBits
 
 isIntOp :: Operand -> Bool
 isIntOp = not . isFloatOp

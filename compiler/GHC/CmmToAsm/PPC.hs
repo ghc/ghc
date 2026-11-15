@@ -13,26 +13,22 @@ import GHC.CmmToAsm.Monad
 import GHC.CmmToAsm.Config
 import GHC.CmmToAsm.Reg.Target (targetAllocatableRegs)
 import GHC.CmmToAsm.Types
+import GHC.CmmToAsm.Utils
 
 import qualified GHC.CmmToAsm.PPC.Instr   as PPC
 import qualified GHC.CmmToAsm.PPC.Ppr     as PPC
 import qualified GHC.CmmToAsm.PPC.CodeGen as PPC
-import qualified GHC.CmmToAsm.PPC.RegInfo as PPC
 
-ncgPPC :: NCGConfig -> NcgImpl RawCmmStatics PPC.Instr PPC.JumpDest
+ncgPPC :: NCGConfig -> NcgImpl RawCmmStatics PPC.Instr
 ncgPPC config = NcgImpl
    { ncgConfig                 = config
    , cmmTopCodeGen             = PPC.cmmTopCodeGen
    , generateJumpTableForInstr = PPC.generateJumpTableForInstr config
-   , getJumpDestBlockId        = PPC.getJumpDestBlockId
-   , canShortcut               = PPC.canShortcut
-   , shortcutStatics           = PPC.shortcutStatics
-   , shortcutJump              = PPC.shortcutJump
    , pprNatCmmDeclH            = PPC.pprNatCmmDecl config
    , pprNatCmmDeclS            = PPC.pprNatCmmDecl config
    , maxSpillSlots             = PPC.maxSpillSlots config
    , allocatableRegs           = targetAllocatableRegs platform
-   , ncgAllocMoreStack         = PPC.allocMoreStack platform
+   , ncgAllocMoreStack         = allocMoreStack (PPC.moveSp platform) PPC.spillSlotSize
    , ncgMakeFarBranches        = PPC.makeFarBranches
    , extractUnwindPoints       = const []
    }
@@ -43,9 +39,7 @@ ncgPPC config = NcgImpl
 instance Instruction PPC.Instr where
    regUsageOfInstr     = PPC.regUsageOfInstr
    patchRegsOfInstr    = PPC.patchRegsOfInstr
-   isJumpishInstr      = PPC.isJumpishInstr
    jumpDestsOfInstr    = PPC.jumpDestsOfInstr
-   canFallthroughTo    = PPC.canFallthroughTo
    patchJumpInstr      = PPC.patchJumpInstr
    mkSpillInstr        = PPC.mkSpillInstr
    mkLoadInstr         = PPC.mkLoadInstr
@@ -54,8 +48,5 @@ instance Instruction PPC.Instr where
    mkRegRegMoveInstr _ = PPC.mkRegRegMoveInstr
    takeRegRegMoveInstr = PPC.takeRegRegMoveInstr
    mkJumpInstr         = PPC.mkJumpInstr
-   mkStackAllocInstr   = PPC.mkStackAllocInstr
-   mkStackDeallocInstr = PPC.mkStackDeallocInstr
    pprInstr            = PPC.pprInstr
    symbolPtrsOf        = PPC.symbolPtrsOf
-   mkComment           = pure . PPC.COMMENT

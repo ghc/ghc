@@ -453,12 +453,6 @@ pprInstr platform instr = case instr of
     | OpReg W32 _ <- o2, isImmOp o3 -> op3 (text "\taddi.w") o1 o2 (negOp o3)
     | OpReg W64 _ <- o2, isImmOp o3 -> op3 (text "\taddi.d") o1 o2 (negOp o3)
     | otherwise -> pprPanic "LA64.ppr: SUB error: " ((ppr (widthFromOpReg o1)) <+> pprOp platform o1 <+> (ppr (widthFromOpReg o2)) <+> pprOp platform o2 <+> (ppr (widthFromOpReg o3)) <+> pprOp platform o3)
-    -- ALSL.{W[U]/D}
-  ALSL  o1 o2 o3 o4
-    | OpReg W32 _ <- o2, OpReg W32 _ <- o3, isImmOp o4 -> op4 (text "\talsl.w") o1 o2 o3 o4
-    | OpReg W64 _ <- o2, OpReg W64 _ <- o3, isImmOp o4 -> op4 (text "\talsl.d") o1 o2 o3 o4
-    | otherwise -> pprPanic "LA64.ppr: ALSL error: " ((ppr (widthFromOpReg o1)) <+> pprOp platform o1 <+> (ppr (widthFromOpReg o2)) <+> pprOp platform o2 <+> (ppr (widthFromOpReg o3)) <+> pprOp platform o3)
-  ALSLU  o1 o2 o3 o4 -> op4 (text "\talsl.wu") o1 o2 o3 o4
     -- LoongArch-Assembler should implement following pesudo instructions, here we can directly use them.
     -- li.w rd, s32
     -- li.w rd, u32
@@ -478,10 +472,6 @@ pprInstr platform instr = case instr of
     -- lu32i.d dst, imm[51:32]
     -- lu52i.d dst, dst, imm[63:52]
 
-  --  -- LU12I.W, LU32I.D, LU52I.D
-  LU12I  o1 o2 -> op2 (text "\tlu12i.w") o1 o2
-  LU32I  o1 o2 -> op2 (text "\tlu32i.d") o1 o2
-  LU52I  o1 o2 o3 -> op3 (text "\tlu52i.d") o1 o2 o3
     -- SSLT[U]
     -- SSLT[U]I
   SSLT  o1 o2 o3
@@ -492,15 +482,7 @@ pprInstr platform instr = case instr of
     | isImmOp o3 -> op3 (text "\tsltui") o1 o2 o3
     | OpReg W64 _ <- o2, OpReg W64 _ <- o3 -> op3 (text "\tsltu") o1 o2 o3
     | otherwise -> pprPanic "LA64.ppr: SSLTU error: " ((ppr (widthFromOpReg o1)) <+> pprOp platform o1 <+> (ppr (widthFromOpReg o2)) <+> pprOp platform o2 <+> (ppr (widthFromOpReg o3)) <+> pprOp platform o3)
-    -- PCADDI, PCADDU121, PCADDU18l, PCALAU12I
-  PCADDI  o1 o2     -> op2 (text "\tpcaddi") o1 o2
-  PCADDU12I  o1 o2  -> op2 (text "\tpcaddu12i") o1 o2
-  PCADDU18I  o1 (OpImm (ImmCLbl lbl))  ->
-    lines_ [
-      text "\tpcaddu18i" <+> pprOp platform o1 <> comma <+> text "%call36(" <+> pprAsmLabel platform lbl <+> text ")"
-           ]
-  PCALAU12I  o1 o2  -> op2 (text "\tpcalau12i") o1 o2
-    -- AND, OR, NOR, XOR, ANDN, ORN
+    -- AND, OR, NOR, XOR
     -- ANDI, ORI, XORI: zero-extention
   AND  o1 o2 o3
     | OpReg W64 _ <- o2, OpReg W64 _ <- o3 -> op3 (text "\tand") o1 o2 o3
@@ -515,13 +497,9 @@ pprInstr platform instr = case instr of
     | OpReg W64 _ <- o2, isImmOp o3 -> op3 (text "\txori") o1 o2 o3
     | otherwise -> pprPanic "LA64.ppr: XOR error: " ((ppr (widthFromOpReg o1)) <+> pprOp platform o1 <+> (ppr (widthFromOpReg o2)) <+> pprOp platform o2 <+> (ppr (widthFromOpReg o3)) <+> pprOp platform o3)
   NOR  o1 o2 o3   -> op3 (text "\tnor") o1 o2 o3
-  ANDN  o1 o2 o3  -> op3 (text "\tandn") o1 o2 o3
-  ORN  o1 o2 o3   -> op3 (text "\torn") o1 o2 o3
 
   -----------------------------------------------------------------------------
   -- Pseudo instructions
-  -- NOP, alias for "andi r0, r0, r0"
-  NOP -> line $ text "\tnop"
   -- NEG o1 o2, alias for "sub o1, r0, o2"
   NEG o1 o2
     | isFloatOp o2 && isSingleOp o2 -> op2 (text "\tfneg.s") o1 o2
@@ -542,9 +520,9 @@ pprInstr platform instr = case instr of
     | not (isFloatOp o1) && isFloatOp o2 && isSingleOp o2 -> op2 (text "\tmovfr2gr.s") o1 o2
     | not (isFloatOp o1) && isFloatOp o2 && isDoubleOp o2 -> op2 (text "\tmovfr2gr.d") o1 o2
     | isImmOp o2, (OpImm (ImmInt i)) <- o2, fitsInNbits 12 (fromIntegral i) ->
-      lines_ [text "\taddi.d" <+> pprOp platform o1 <> comma <+> pprOp platform x0 <+> comma <> pprOp platform o2]
+      lines_ [text "\taddi.d" <+> pprOp platform o1 <> comma <+> pprOp platform zero <+> comma <> pprOp platform o2]
     | isImmOp o2, (OpImm (ImmInteger i)) <- o2, fitsInNbits 12 (fromIntegral i) ->
-      lines_ [text "\taddi.d" <+> pprOp platform o1 <> comma <+> pprOp platform x0 <+> comma <> pprOp platform o2]
+      lines_ [text "\taddi.d" <+> pprOp platform o1 <> comma <+> pprOp platform zero <+> comma <> pprOp platform o2]
     | OpReg W64 _ <- o2 -> op2 (text "\tmove") o1 o2
     | OpReg _ _ <- o2  ->
       lines_ [
@@ -683,8 +661,8 @@ pprInstr platform instr = case instr of
                     | (OpReg W64 _) <- dst, (OpReg W64 _) <- o2 = text "\tsltu"
                     | otherwise = pprPanic "LA64.ppr: unknown sltuFor format: " ((ppr (widthFromOpReg dst)) <+> pprOp platform dst <+> (ppr (widthFromOpReg o1)) <+> pprOp platform o1 <+> (ppr (widthFromOpReg o2)) <+> pprOp platform o2)
 
-    -- MUL.{W/D}, MULH, {W[U]/D[U]}, 'h' means high 32bit.
-    -- MULW.D.W[U]
+    -- MUL.{W/D}, MULH.{W/D}, 'h' means high half.
+    -- MULW.D.W
   MUL  o1 o2 o3
     | isFloatOp o1 && isFloatOp o2 && isFloatOp o3 && isSingleOp o1 && isSingleOp o2 && isSingleOp o3 -> op3 (text "\tfmul.s") o1 o2 o3
     | isFloatOp o1 && isFloatOp o2 && isFloatOp o3 && isDoubleOp o1 && isDoubleOp o2 && isDoubleOp o3 -> op3 (text "\tfmul.d") o1 o2 o3
@@ -694,17 +672,10 @@ pprInstr platform instr = case instr of
   MULW   o1 o2 o3
     | OpReg W32 _ <- o2, OpReg W32 _ <- o3 -> op3 (text "\tmulw.d.w") o1 o2 o3
     | otherwise -> pprPanic "LA64.ppr: MULW error: " ((ppr (widthFromOpReg o1)) <+> pprOp platform o1 <+> (ppr (widthFromOpReg o2)) <+> pprOp platform o2 <+> (ppr (widthFromOpReg o3)) <+> pprOp platform o3)
-  MULWU  o1 o2 o3
-    | OpReg W32 _ <- o2, OpReg W32 _ <- o3 -> op3 (text "\tmulw.d.wu") o1 o2 o3
-    | otherwise -> pprPanic "LA64.ppr: MULWU error: " ((ppr (widthFromOpReg o1)) <+> pprOp platform o1 <+> (ppr (widthFromOpReg o2)) <+> pprOp platform o2 <+> (ppr (widthFromOpReg o3)) <+> pprOp platform o3)
   MULH  o1 o2 o3
     | OpReg W32 _ <- o2, OpReg W32 _ <- o3 -> op3 (text "\tmulh.w") o1 o2 o3
     | OpReg W64 _ <- o2, OpReg W64 _ <- o2 -> op3 (text "\tmulh.d") o1 o2 o3
     | otherwise -> pprPanic "LA64.ppr: MULH error: " ((ppr (widthFromOpReg o1)) <+> pprOp platform o1 <+> (ppr (widthFromOpReg o2)) <+> pprOp platform o2 <+> (ppr (widthFromOpReg o3)) <+> pprOp platform o3)
-  MULHU  o1 o2 o3
-    | OpReg W32 _ <- o2, OpReg W32 _ <- o3 -> op3 (text "\tmulh.wu") o1 o2 o3
-    | OpReg W64 _ <- o2, OpReg W64 _ <- o3 -> op3 (text "\tmulh.du") o1 o2 o3
-    | otherwise -> pprPanic "LA64.ppr: MULHU error: " ((ppr (widthFromOpReg o1)) <+> pprOp platform o1 <+> (ppr (widthFromOpReg o2)) <+> pprOp platform o2 <+> (ppr (widthFromOpReg o3)) <+> pprOp platform o3)
     -- DIV.{W[U]/D[U]}, MOD.{W[U]/D[U]}
   DIV  o1 o2 o3
     | isFloatOp o1 && isFloatOp o2 && isFloatOp o3 && isSingleOp o1 && isSingleOp o2 && isSingleOp o3 -> op3 (text "\tfdiv.s") o1 o2 o3
@@ -725,10 +696,10 @@ pprInstr platform instr = case instr of
     | OpReg W64 _ <- o2, OpReg W64 _ <- o3 -> op3 (text "\tmod.du") o1 o2 o3
     | otherwise -> pprPanic "LA64.ppr: MODU error: " ((ppr (widthFromOpReg o1)) <+> pprOp platform o1 <+> (ppr (widthFromOpReg o2)) <+> pprOp platform o2 <+> (ppr (widthFromOpReg o3)) <+> pprOp platform o3)
   -- 2. Bit-shift Instuctions --------------------------------------------------
-    -- SLL.W, SRL.W, SRA.W, ROTR.W
-    -- SLL.D, SRL.D, SRA.D, ROTR.D
-    -- SLLI.W, SRLI.W, SRAI.W, ROTRI.W
-    -- SLLI.D, SRLI.D, SRAI.D, ROTRI.D
+    -- SLL.W, SRL.W, SRA.W
+    -- SLL.D, SRL.D, SRA.D
+    -- SLLI.W, SRLI.W, SRAI.W
+    -- SLLI.D, SRLI.D, SRAI.D
   SLL  o1 o2 o3
     | OpReg W32 _ <- o2, OpReg W32 _ <- o3 -> op3 (text "\tsll.w") o1 o2 o3
     | OpReg W64 _ <- o2, OpReg W64 _ <- o3 -> op3 (text "\tsll.d") o1 o2 o3
@@ -753,92 +724,49 @@ pprInstr platform instr = case instr of
     | OpReg W64 _ <- o2, isImmOp o3 ->
         lines_ [text "\tsrai.d" <+> pprOp platform o1 <> comma <+> pprOp platform o2 <> comma <+> pprOp platform o3]
     | otherwise -> pprPanic "LA64.ppr: SRA error: " ((ppr (widthFromOpReg o1)) <+> pprOp platform o1 <+> (ppr (widthFromOpReg o2)) <+> pprOp platform o2 <+> (ppr (widthFromOpReg o3)) <+> pprOp platform o3)
-  ROTR  o1 o2 o3
-    | OpReg W32 _ <- o2, OpReg W32 _ <- o3 -> op3 (text "\trotr.w") o1 o2 o3
-    | OpReg W64 _ <- o2, OpReg W64 _ <- o3 -> op3 (text "\trotr.d") o1 o2 o3
-    | OpReg W32 _ <- o2, isImmOp o3 ->
-        lines_ [text "\trotri.w" <+> pprOp platform o1 <> comma <+> pprOp platform o2 <> comma <+> pprOp platform o3]
-    | OpReg W64 _ <- o2, isImmOp o3 ->
-        lines_ [text "\trotri.d" <+> pprOp platform o1 <> comma <+> pprOp platform o2 <> comma <+> pprOp platform o3]
-    | otherwise -> pprPanic "LA64.ppr: ROTR error: " ((ppr (widthFromOpReg o1)) <+> pprOp platform o1 <+> (ppr (widthFromOpReg o2)) <+> pprOp platform o2 <+> (ppr (widthFromOpReg o3)) <+> pprOp platform o3)
   -- 3. Bit-manupulation Instructions ------------------------------------------
     -- EXT.W{B/H}
   EXT o1 o2
     | OpReg W8 _ <- o2  -> op2 (text "\text.w.b") o1 o2
     | OpReg W16 _ <- o2 -> op2 (text "\text.w.h") o1 o2
     | otherwise -> pprPanic "LA64.ppr: EXT error: " ((ppr (widthFromOpReg o1)) <+> pprOp platform o1 <+> (ppr (widthFromOpReg o2)) <+> pprOp platform o2)
-    -- CL{O/Z}.{W/D}, CT{O/Z}.{W/D}
-  CLO o1 o2
-    | OpReg W32 _ <- o2 -> op2 (text "\tclo.w") o1 o2
-    | OpReg W64 _ <- o2 -> op2 (text "\tclo.d") o1 o2
-    | otherwise -> pprPanic "LA64.ppr: CLO error" (pprOp platform o1 <+> pprOp platform o2)
+    -- CLZ.{W/D}, CTZ.{W/D}
   CLZ o1 o2
     | OpReg W32 _ <- o2 -> op2 (text "\tclz.w") o1 o2
     | OpReg W64 _ <- o2 -> op2 (text "\tclz.d") o1 o2
     | otherwise -> pprPanic "LA64.ppr: CLZ error" (pprOp platform o1 <+> pprOp platform o2)
-  CTO o1 o2
-    | OpReg W32 _ <- o2 -> op2 (text "\tcto.w") o1 o2
-    | OpReg W64 _ <- o2 -> op2 (text "\tcto.d") o1 o2
-    | otherwise -> pprPanic "LA64.ppr: CTO error" (pprOp platform o1 <+> pprOp platform o2)
   CTZ o1 o2
     | OpReg W32 _ <- o2 -> op2 (text "\tctz.w") o1 o2
     | OpReg W64 _ <- o2 -> op2 (text "\tctz.d") o1 o2
     | otherwise -> pprPanic "LA64.ppr: CTZ error" (pprOp platform o1 <+> pprOp platform o2)
-    -- BYTEPICK.{W/D} rd, rj, rk, sa2/sa3
-  BYTEPICK o1 o2 o3 o4
-    | OpReg W32 _ <- o2 -> op4 (text "\tbytepick.w") o1 o2 o3 o4
-    | OpReg W64 _ <- o2 -> op4 (text "\tbytepick.d") o1 o2 o3 o4
-    | otherwise -> pprPanic "LA64.ppr: BYTEPICK error" (pprOp platform o1 <+> pprOp platform o2 <+> pprOp platform o3 <+> pprOp platform o4)
-    -- REVB.{2H/4H/2W/D}
+    -- REVB.{2H/2W/D}
   REVB2H o1 o2 -> op2 (text "\trevb.2h") o1 o2
-  REVB4H o1 o2 -> op2 (text "\trevb.4h") o1 o2
   REVB2W o1 o2 -> op2 (text "\trevb.2w") o1 o2
   REVBD  o1 o2 -> op2 (text "\trevb.d") o1 o2
-    -- REVH.{2W/D}
-  REVH2W o1 o2 -> op2 (text "\trevh.2w") o1 o2
-  REVHD o1 o2 -> op2 (text "\trevh.d") o1 o2
-    -- BITREV.{4B/8B}
-    -- BITREV.{W/D}
+    -- BITREV.{4B/W/D}
   BITREV4B o1 o2 -> op2 (text "\tbitrev.4b") o1 o2
-  BITREV8B o1 o2 -> op2 (text "\tbitrev.8b") o1 o2
   BITREV o1 o2
     | OpReg W32 _ <- o2 -> op2 (text "\tbitrev.w") o1 o2
     | OpReg W64 _ <- o2 -> op2 (text "\tbitrev.d") o1 o2
-    -- BSTRINS.{W/D}
-  BSTRINS II64 o1 o2 o3 o4 -> op4 (text "\tbstrins.d") o1 o2 o3 o4
-  BSTRINS II32 o1 o2 o3 o4 -> op4 (text "\tbstrins.w") o1 o2 o3 o4
     -- BSTRPICK.{W/D}
   BSTRPICK II64 o1 o2 o3 o4 -> op4 (text "\tbstrpick.d") o1 o2 o3 o4
   BSTRPICK II32 o1 o2 o3 o4 -> op4 (text "\tbstrpick.w") o1 o2 o3 o4
-    -- MASKEQZ rd, rj, rk:  if rk == 0 ? rd = 0 : rd = rj
-  MASKEQZ o1 o2 o3 -> op3 (text "\tmaskeqz") o1 o2 o3
-    -- MASKNEZ:  if rk == 0 ? rd = 0 : rd = rj
-  MASKNEZ o1 o2 o3 -> op3 (text "\tmasknez") o1 o2 o3
   -- 4. Branch Instructions ----------------------------------------------------
     -- BEQ, BNE, BLT[U], BGE[U]   rj, rd, off16
     -- BEQZ, BNEZ   rj, off21
     -- B
-    -- BL
     -- JIRL
     -- jr rd = jirl $zero, rd, 0: Commonly used for subroutine return.
-  J (TReg r) -> line $ text "\tjirl" <+> text "$r0" <> comma <+> pprReg W64 r <> comma <+> text " 0"
   J_TBL _ _ r    -> pprInstr platform (B (TReg r))
 
   B (TBlock bid) -> line $ text "\tb" <+> pprAsmLabel platform (mkLocalBlockLabel (getUnique bid))
   B (TLabel lbl) -> line $ text "\tb" <+> pprAsmLabel platform lbl
   B (TReg r)     -> line $ text "\tjr" <+> pprReg W64 r
 
-  BL (TBlock bid) _ -> line $ text "\tbl" <+> pprAsmLabel platform (mkLocalBlockLabel (getUnique bid))
-  BL (TLabel lbl) _ -> line $ text "\tbl" <+> pprAsmLabel platform lbl
-  BL (TReg r) _    -> line $ text "\tjirl" <+> text "$r1" <> comma <+> pprReg W64 r <> comma <+> text " 0"
-
   CALL (TBlock bid) _ -> line $ text "\tcall36" <+> pprAsmLabel platform (mkLocalBlockLabel (getUnique bid))
   CALL (TLabel lbl) _ -> line $ text "\tcall36" <+> pprAsmLabel platform lbl
   CALL (TReg r) _ -> line $ text "\tjirl" <+> text "$r1" <> comma <+> pprReg W64 r <> comma <+> text " 0"
 
-  CALL36 (TBlock bid) -> line $ text "\tcall36" <+> pprAsmLabel platform (mkLocalBlockLabel (getUnique bid))
-  CALL36 (TLabel lbl) -> line $ text "\tcall36" <+> pprAsmLabel platform lbl
-  CALL36 _ -> panic "LA64.ppr: CALL36: Not to registers!"
   TAIL36 r (TBlock bid) -> line $ text "\ttail36" <+> pprOp platform r <> comma <+> pprAsmLabel platform (mkLocalBlockLabel (getUnique bid))
   TAIL36 r (TLabel lbl) -> line $ text "\ttail36" <+> pprOp platform r <> comma <+> pprAsmLabel platform lbl
   TAIL36 _ _ -> panic "LA64.ppr: TAIL36: Not to registers!"
@@ -917,7 +845,6 @@ pprInstr platform instr = case instr of
 
   BCOND _ _ _ (TReg _) -> panic "LA64.ppr: BCOND: No conditional branching to registers!"
 
-  BEQZ1 o1 o2 | isImmOp o2 -> op2 (text "\tbeqz") o1 o2
   BEQZ j (TBlock bid) ->
     line $ text "\tbeqz" <+> pprOp platform j <> comma <+> pprAsmLabel platform (mkLocalBlockLabel (getUnique bid))
   BEQZ j (TLabel lbl) ->
@@ -988,69 +915,21 @@ pprInstr platform instr = case instr of
   ST FF32 o1 o2 -> op2 (text "\tfst.s") o1 o2
   ST FF64 o1 o2 -> op2 (text "\tfst.d") o1 o2
 
-    -- LDPTR.{W/D}, STPTR.{W/D}: AddrRegImm: AddrRegImm
-  LDPTR II32 o1 o2 -> op2 (text "\tldptr.w") o1 o2
-  LDPTR II64 o1 o2 -> op2 (text "\tldptr.d") o1 o2
-  STPTR II32 o1 o2 -> op2 (text "\tstptr.w") o1 o2
-  STPTR II64 o1 o2 -> op2 (text "\tstptr.d") o1 o2
-
-    -- LDX.{B[U]/H[U]/W[U]/D}, STX.{B/H/W/D}: AddrRegReg
-  LDX II8   o1 o2 -> op2 (text "\tldx.b")  o1 o2
-  LDX II16  o1 o2 -> op2 (text "\tldx.h")  o1 o2
-  LDX II32  o1 o2 -> op2 (text "\tldx.w")  o1 o2
-  LDX II64  o1 o2 -> op2 (text "\tldx.d")  o1 o2
-  LDX FF32  o1 o2 -> op2 (text "\tfldx.s") o1 o2
-  LDX FF64  o1 o2 -> op2 (text "\tfldx.d") o1 o2
-  LDXU II8  o1 o2 -> op2 (text "\tldx.bu") o1 o2
-  LDXU II16 o1 o2 -> op2 (text "\tldx.hu") o1 o2
-  LDXU II32 o1 o2 -> op2 (text "\tldx.wu") o1 o2
-  LDXU II64 o1 o2 -> op2 (text "\tldx.d")  o1 o2
-  STX II8   o1 o2 -> op2 (text "\tstx.b")  o1 o2
-  STX II16  o1 o2 -> op2 (text "\tstx.h")  o1 o2
-  STX II32  o1 o2 -> op2 (text "\tstx.w")  o1 o2
-  STX II64  o1 o2 -> op2 (text "\tstx.d")  o1 o2
-  STX FF32  o1 o2 -> op2 (text "\tfstx.s") o1 o2
-  STX FF64  o1 o2 -> op2 (text "\tfstx.d") o1 o2
-
-  PRELD h o1@(OpAddr (AddrRegImm _ _)) -> op2 (text "\tpreld") h o1
   -- 6. Bound Check Memory Access Instructions ---------------------------------
     -- LD{GT/LE}.{B/H/W/D}, ST{GT/LE}.{B/H/W/D}
   -- 7. Atomic Memory Access Instructions --------------------------------------
-    -- AM{SWAP/ADD/AND/OR/XOR/MAX/MIN}[DB].{W/D}, AM{MAX/MIN}[_DB].{WU/DU}
+    -- AMSWAP_DB.{B/H/W/D}
   AMSWAPDB II8 o1 o2 o3 -> op3 (text "\tamswap_db.b") o1 o2 o3
   AMSWAPDB II16 o1 o2 o3 -> op3 (text "\tamswap_db.h") o1 o2 o3
   AMSWAPDB II32 o1 o2 o3 -> op3 (text "\tamswap_db.w") o1 o2 o3
   AMSWAPDB II64 o1 o2 o3 -> op3 (text "\tamswap_db.d") o1 o2 o3
-    -- AM.{SWAP/ADD}[_DB].{B/H}
-  AMADDDB II8  o1 o2 o3 -> op3 (text "\tamadd_db.b") o1 o2 o3
-  AMADDDB II16 o1 o2 o3 -> op3 (text "\tamadd_db.h") o1 o2 o3
-  AMADDDB II32 o1 o2 o3 -> op3 (text "\tamadd_db.w") o1 o2 o3
-  AMADDDB II64 o1 o2 o3 -> op3 (text "\tamadd_db.d") o1 o2 o3
-
-  AMANDDB II32 o1 o2 o3 -> op3 (text "\tamand_db.w") o1 o2 o3
-  AMANDDB II64 o1 o2 o3 -> op3 (text "\tamand_db.d") o1 o2 o3
-
-  AMORDB II32 o1 o2 o3 -> op3 (text "\tamor_db.w") o1 o2 o3
-  AMORDB II64 o1 o2 o3 -> op3 (text "\tamor_db.d") o1 o2 o3
-
-  AMXORDB II32 o1 o2 o3 -> op3 (text "\tamxor_db.w") o1 o2 o3
-  AMXORDB II64 o1 o2 o3 -> op3 (text "\tamxor_db.d") o1 o2 o3
-    -- AMCAS[_DB].{B/H/W/D}
+    -- AMCAS_DB.{B/H/W/D}
   AMCASDB II8  o1 o2 o3 -> op3 (text "\tamcas_db.b") o1 o2 o3
   AMCASDB II16 o1 o2 o3 -> op3 (text "\tamcas_db.h") o1 o2 o3
   AMCASDB II32 o1 o2 o3 -> op3 (text "\tamcas_db.w") o1 o2 o3
   AMCASDB II64 o1 o2 o3 -> op3 (text "\tamcas_db.d") o1 o2 o3
-    -- LL.{W/D}, SC.{W/D}
-  LL II32 o1 o2 o3 -> op3 (text "\tll.w") o1 o2 o3
-  SC II32 o1 o2 o3 -> op3 (text "\tsc.w") o1 o2 o3
-  LL II64 o1 o2 o3 -> op3 (text "\tll.d") o1 o2 o3
-  SC II64 o1 o2 o3 -> op3 (text "\tsc.d") o1 o2 o3
-    -- SC.Q
-    -- LL.ACQ.{W/D}, SC.REL.{W/D}
   -- 8. Barrier Instructions ---------------------------------------------------
-    -- DBAR, IBAR
   DBAR h -> line $ text "\tdbar" <+> pprBarrierType h
-  IBAR h -> line $ text "\tibar" <+> pprBarrierType h
 
     -- Floating-point convert precision
   FCVT o1@(OpReg W32 _) o2@(OpReg W64 _) -> op2 (text "\tfcvt.s.d") o1 o2
@@ -1120,9 +999,7 @@ pprInstr platform instr = case instr of
                    line (pprOp platform o3 <> text "->" <+> pprOp platform o1 <+> text "tmpReg:" <+> pprOp platform o2)
 
   FMIN o1 o2 o3  -> op3 (text "fmin." <> if isSingleOp o2 then text "s" else text "d") o1 o2 o3
-  FMINA o1 o2 o3 -> op3 (text "fmina." <> if isSingleOp o2 then text "s" else text "d") o1 o2 o3
   FMAX o1 o2 o3  -> op3 (text "fmax." <> if isSingleOp o2 then text "s" else text "d") o1 o2 o3
-  FMAXA o1 o2 o3 -> op3 (text "fmaxa." <> if isSingleOp o2 then text "s" else text "d") o1 o2 o3
   FABS o1 o2 -> op2 (text "fabs." <> if isSingleOp o2 then text "s" else text "d") o1 o2
   FNEG o1 o2 -> op2 (text "fneg." <> if isSingleOp o2 then text "s" else text "d") o1 o2
   FSQRT o1 o2 -> op2 (text "fsqrt." <> if isSingleOp o2 then text "s" else text "d") o1 o2

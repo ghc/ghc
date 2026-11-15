@@ -148,7 +148,7 @@ basicBlockCodeGen block = do
             let line = srcSpanStartLine span; col = srcSpanStartCol span
             return $ unitOL $ LOCATION fileId line col (unpackFS name)
     _ -> return nilOL
-  mid_instrs <- stmtsToInstrs stmts
+  mid_instrs <- concatOL <$> mapM stmtToInstrs stmts
   (!tail_instrs) <- stmtToInstrs tail
   let instrs = header_comment_instr `appOL` loc_instrs `appOL` mid_instrs `appOL` tail_instrs
   -- TODO: Then x86 backend run @verifyBasicBlock@ here and inserts
@@ -233,16 +233,6 @@ generateJumpTableForInstr _ _ = Nothing
 -- -----------------------------------------------------------------------------
 -- Top-level of the instruction selector
 
-stmtsToInstrs :: [CmmNode O O] -- ^ Cmm Statements
-              -> NatM InstrBlock -- ^ Resulting instructions
-stmtsToInstrs stmts =
-    go stmts nilOL
-  where
-    go []        instrs = return instrs
-    go (s:stmts) instrs = do
-      instrs' <- stmtToInstrs s
-      go stmts (instrs `appOL` instrs')
-
 stmtToInstrs :: CmmNode e x -- ^ Cmm Statement
              -> NatM InstrBlock -- ^ Resulting Instructions
 stmtToInstrs stmt = do
@@ -264,12 +254,12 @@ stmtToInstrs stmt = do
           where ty = cmmExprType platform src
                 format = cmmTypeFormat ty
 
-      CmmBranch id          -> genBranch id
+      CmmBranch id          -> pure $ unitOL (mkJumpInstr id)
 
       --We try to arrange blocks such that the likely branch is the fallthrough
       --in GHC.Cmm.ContFlowOpt. So we can assume the condition is likely false here.
       CmmCondBranch arg true false _prediction ->
-          genCondBranch true false arg
+          (`snocOL` mkJumpInstr false) <$> genCondJump true arg
 
       CmmSwitch arg ids -> genSwitch config arg ids
 
@@ -1959,19 +1949,14 @@ genJump expr@(CmmLit (CmmLabel lbl)) = do
   -- with a range (+/-128MB). But if the target is outside the current module
   -- we might have to account for large code offsets. (#24648)
   if not useFarJumps || is_local
-    then return $ unitOL (annExpr expr (J (TLabel lbl)))
+    then return $ unitOL (annExpr expr (B (TLabel lbl)))
     else do
       (target, _format, code) <- getSomeReg expr
-      return (code `appOL` unitOL (annExpr expr (J (TReg target))))
+      return (code `appOL` unitOL (annExpr expr (B (TReg target))))
 
 genJump expr = do
     (target, _format, code) <- getSomeReg expr
-    return (code `appOL` unitOL (annExpr expr (J (TReg target))))
-
--- -----------------------------------------------------------------------------
---  Unconditional branches
-genBranch :: BlockId -> NatM InstrBlock
-genBranch = return . toOL . mkJumpInstr
+    return (code `appOL` unitOL (annExpr expr (B (TReg target))))
 
 -- -----------------------------------------------------------------------------
 -- Conditional branches
@@ -2058,16 +2043,6 @@ genCondFarJump cond far_target = do
                 , NEWBLOCK jmp_lbl_id
                 , B far_target
                 , NEWBLOCK skip_lbl_id]
-
-genCondBranch :: BlockId      -- the true branch target
-    -> BlockId      -- the false branch target
-    -> CmmExpr      -- the condition on which to branch
-    -> NatM InstrBlock -- Instructions
-
-genCondBranch true false expr = do
-  b1 <- genCondJump true expr
-  b2 <- genBranch false
-  return (b1 `appOL` b2)
 
 -- -----------------------------------------------------------------------------
 --  Generating C calls

@@ -26,3 +26,5 @@ cmm_test('cmm_frames', 64, extra_ways(['optasm']),
          when(have_llvm(), extra_ways(['optasm', 'optllvm'])))
 cmm_test('cmm_unreached_call', 64, extra_ways(['optasm']))
 cmm_test('cmm_slots', 64, extra_ways(['optasm']))
+cmm_test('cmm_rules', 64, extra_ways(['optasm']),
+         extra_hc_opts('-fasm-shortcutting'))

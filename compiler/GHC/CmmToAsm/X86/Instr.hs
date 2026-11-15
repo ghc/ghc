@@ -1,5 +1,7 @@
+-- Nearly all instructions will be rendered eventually. Thus, there's little
+-- benefit in being lazy in data types.
+{-# LANGUAGE StrictData #-}
 {-# LANGUAGE MultiWayIf #-}
-{-# LANGUAGE TypeFamilies #-}
 
 -----------------------------------------------------------------------------
 --
@@ -14,12 +16,8 @@ module GHC.CmmToAsm.X86.Instr
    , Operand(..)
    , PrefetchVariant(..)
    , FMAPermutation(..)
-   , JumpDest(..)
-   , getJumpDestBlockId
-   , canShortcut
-   , shortcutStatics
-   , shortcutJump
-   , allocMoreStack
+   , moveSp
+   , spillSlotSize
    , maxSpillSlots
    , archWordFormat
    , takeRegRegMoveInstr
@@ -27,14 +25,11 @@ module GHC.CmmToAsm.X86.Instr
    , takeDeltaInstr
    , mkLoadInstr
    , mkJumpInstr
-   , mkStackAllocInstr
-   , mkStackDeallocInstr
    , mkSpillInstr
    , mkRegRegMoveInstr
    , mkRegRegSwapInstr
    , movInstr
    , jumpDestsOfInstr
-   , canFallthroughTo
    , patchRegsOfInstr
    , patchJumpInstr
    , isMetaInstr
@@ -50,17 +45,13 @@ import GHC.Data.FastString
 import GHC.CmmToAsm.X86.Cond
 import GHC.CmmToAsm.X86.Regs
 import GHC.CmmToAsm.Format
-import GHC.CmmToAsm.Reg.Target (targetClassOfReg, targetFormatOfReg)
-import GHC.CmmToAsm.Types
-import GHC.CmmToAsm.Utils
+import GHC.CmmToAsm.Reg.Target (targetFormatOfReg)
 import GHC.CmmToAsm.Instr (RegUsage(..), noUsage, interesting)
 import GHC.Platform.Reg
-import GHC.Platform.Reg.Class.Unified
 
 import GHC.CmmToAsm.Config
 
 import GHC.Cmm.BlockId
-import GHC.Cmm.Dataflow.Label
 import GHC.Cmm
 import GHC.Utils.Constants ( debugIsOn )
 import GHC.Utils.Misc ( dropTail, last2 )
@@ -70,14 +61,11 @@ import GHC.Platform
 import GHC.Platform.CpuFeatures
 
 import GHC.Cmm.CLabel
-import GHC.Types.Unique.Set
-import GHC.Types.Unique (getUnique)
-import GHC.Types.Unique.DSM
 import GHC.Types.Basic (Alignment)
 import GHC.Cmm.DebugBlock (UnwindTable)
 import GHC.Utils.Misc ( HasDebugCallStack )
 
-import GHC.Data.Maybe
+import Data.Maybe ( catMaybes )
 
 -- Format of an x86/x86_64 memory address, in bytes.
 --
@@ -195,14 +183,12 @@ data Instr
         | SHRD        Format Operand{-amount-} Operand Operand
         | SHLD        Format Operand{-amount-} Operand Operand
 
-        | BT          Format Imm Operand
         -- | Bit test-and-reset
         | BTR         Format Operand{- ^ bit offset (imm/reg) -} Operand
         -- | Bit set
         | BTS         Format Operand{- ^ bit offset (imm/reg) -} Operand
         -- | Bit complement
         | BTC         Format Operand{- ^ bit offset (imm/reg) -} Operand
-        | NOP
 
 
         -- We need to support the FSTP (x87 store and pop) instruction
@@ -249,7 +235,6 @@ data Instr
 
         -- Stack Operations.
         | PUSH          Format Operand
-        | POP           Format Operand
         -- both unused (SDM):
         --  | PUSHA
         --  | POPA
@@ -260,7 +245,7 @@ data Instr
         | JXX_GBL     Cond Imm      -- non-local version of JXX
         -- Table jump
         | JMP_TBL     Operand   -- Address to jump to
-                      [Maybe JumpDest] -- Targets of the jump table
+                      [Maybe BlockId] -- Targets of the jump table
                       Section   -- Data section jump table should be put in
                       CLabel    -- Label of jump table
                       !(Maybe CLabel) -- Label used to compute relative offsets. Otherwise we store absolute addresses.
@@ -301,9 +286,7 @@ data Instr
         -- Vector Instructions --
         -- NOTE: Instructions follow the AT&T syntax
         -- Constructors and deconstructors
-        | VBROADCAST  Format Operand Reg
         | VPBROADCAST Format Format Operand Reg -- scalar format, vector format, source, destination
-        | VEXTRACT    Format Imm Reg Operand
         | INSERTPS    Format Imm Operand Reg
         | VINSERTPS   Format Imm Operand Reg Reg
         | PINSR       Format Format Imm Operand Reg -- scalar format, vector format, offset, scalar src, vector
@@ -315,10 +298,6 @@ data Instr
         | MOVU        Format Operand Operand
         -- | AVX unaligned move of floating-point vectors
         | VMOVU       Format Operand Operand
-        -- | SSE2 move between memory and low-part of an xmm register
-        | MOVL        Format Operand Operand
-        -- | SSE move between memory and high-part of an xmm register
-        | MOVH        Format Operand Operand
         -- | SSE2 unaligned move of integer vectors
         | MOVDQU      Format Operand Operand
         -- | AVX unaligned move of integer vectors
@@ -500,7 +479,6 @@ regUsageOfInstr platform instr
     SHR    fmt imm dst    -> usageRM fmt imm dst
     SHLD   fmt imm dst1 dst2 -> usageRMM fmt imm dst1 dst2
     SHRD   fmt imm dst1 dst2 -> usageRMM fmt imm dst1 dst2
-    BT     fmt _   src    -> mkRU (use_R fmt src []) []
     BTR    fmt off dst    -> usageRM fmt off dst
     BTS    fmt off dst    -> usageRM fmt off dst
     BTC    fmt off dst    -> usageRM fmt off dst
@@ -508,7 +486,6 @@ regUsageOfInstr platform instr
     PUSH   fmt op         -> mkRU (use_R fmt op []) []
     TEST   fmt src dst    -> mkRU (use_R fmt src $! use_R fmt dst []) []
     CMP    fmt src dst    -> mkRU (use_R fmt src $! use_R fmt dst []) []
-    POP    fmt op         -> mkRU [] (def_W fmt op)
     SETCC  _ op         -> mkRU [] (def_W II8 op)
     JXX    _ _          -> mkRU [] []
     JXX_GBL _ _         -> mkRU [] []
@@ -517,7 +494,6 @@ regUsageOfInstr platform instr
     CALL (Left _)  params   -> mkRU params (map mkFmt $ callClobberedRegs platform)
     CALL (Right reg) params -> mkRU (mk addrFmt reg:params) (map mkFmt $ callClobberedRegs platform)
     CLTD   fmt          -> mkRU [mk fmt eax] [mk fmt edx]
-    NOP                 -> mkRU [] []
 
     X87Store _fmt  dst -> mkRU (useAddr platform dst []) []
 
@@ -560,9 +536,7 @@ regUsageOfInstr platform instr
     MFENCE -> noUsage
 
     -- vector instructions
-    VBROADCAST fmt src dst   -> mkRU (use_R fmt src []) [mk fmt dst]
     VPBROADCAST sFmt vFmt src dst -> mkRU (use_R sFmt src []) [mk vFmt dst]
-    VEXTRACT     fmt _off src dst -> usageRW fmt (OpReg src) dst
     INSERTPS     fmt (ImmInt off) src dst
       -> mkRU (use_R fmt src [mk fmt dst | not doesNotReadDst]) [mk fmt dst]
         where
@@ -583,8 +557,6 @@ regUsageOfInstr platform instr
 
     VMOVU        fmt src dst   -> usageRW fmt src dst
     MOVU         fmt src dst   -> usageRW fmt src dst
-    MOVL         fmt src dst   -> usageRM fmt src dst
-    MOVH         fmt src dst   -> usageRM fmt src dst
     MOVDQU       fmt src dst   -> usageRW fmt src dst
     VMOVDQU      fmt src dst   -> usageRW fmt src dst
     VMOV_MERGE   fmt src2 src1 dst -> mkRU [mk fmt src1, mk fmt src2] [mk fmt dst]
@@ -760,14 +732,12 @@ regUsageOfInstr platform instr
           | all (interesting platform . regWithFormat_reg) rs = rs
           | otherwise = filter (interesting platform . regWithFormat_reg) rs
 
-    addrFmt = archWordFormat (target32Bit platform)
+    !addrFmt = archWordFormat (target32Bit platform)
     mk :: Format -> Reg -> RegWithFormat
     mk fmt r = RegWithFormat r fmt
 
     mkFmt :: Reg -> RegWithFormat
-    mkFmt r = RegWithFormat r $ case targetClassOfReg platform r of
-      RcInteger -> addrFmt
-      RcFloatOrVector -> FF64
+    mkFmt r = RegWithFormat r (targetFormatOfReg platform r)
 
 -- Add the registers of an address to those an instruction reads. The ones mkRU
 -- would drop, as Sp and Hp, are left out here to spare it a copy of the list.
@@ -819,14 +789,12 @@ patchRegsOfInstr instr env
     SHR  fmt imm dst     -> patch1 (SHR fmt imm) dst
     SHLD fmt imm dst1 dst2 -> patch2 (SHLD fmt imm) dst1 dst2
     SHRD fmt imm dst1 dst2 -> patch2 (SHRD fmt imm) dst1 dst2
-    BT   fmt imm src     -> patch1 (BT  fmt imm) src
     BTR  fmt off dst     -> patch2 (BTR fmt) off dst
     BTS  fmt off dst     -> patch2 (BTS fmt) off dst
     BTC  fmt off dst     -> patch2 (BTC fmt) off dst
     TEST fmt src dst     -> patch2 (TEST fmt) src dst
     CMP  fmt src dst     -> patch2 (CMP  fmt) src dst
     PUSH fmt op          -> patch1 (PUSH fmt) op
-    POP  fmt op          -> patch1 (POP  fmt) op
     SETCC cond op        -> patch1 (SETCC cond) op
     JMP op regs          -> JMP (patchOp op) regs
     JMP_TBL op ids s tl jl -> JMP_TBL (patchOp op) ids s tl jl
@@ -850,7 +818,6 @@ patchRegsOfInstr instr env
 
     FETCHGOT reg        -> FETCHGOT (env reg)
 
-    NOP                 -> instr
     COMMENT _           -> instr
     LOCATION {}         -> instr
     UNWIND {}           -> instr
@@ -879,11 +846,8 @@ patchRegsOfInstr instr env
     MFENCE               -> instr
 
     -- vector instructions
-    VBROADCAST   fmt src dst   -> VBROADCAST fmt (patchOp src) (env dst)
     VPBROADCAST  fmt1 fmt2 src dst
       -> VPBROADCAST fmt1 fmt2 (patchOp src) (env dst)
-    VEXTRACT     fmt off src dst
-      -> VEXTRACT fmt off (env src) (patchOp dst)
     INSERTPS    fmt off src dst
       -> INSERTPS fmt off (patchOp src) (env dst)
     VINSERTPS   fmt off src2 src1 dst
@@ -895,8 +859,6 @@ patchRegsOfInstr instr env
 
     VMOVU      fmt src dst   -> VMOVU fmt (patchOp src) (patchOp dst)
     MOVU       fmt src dst   -> MOVU  fmt (patchOp src) (patchOp dst)
-    MOVL       fmt src dst   -> MOVL  fmt (patchOp src) (patchOp dst)
-    MOVH       fmt src dst   -> MOVH  fmt (patchOp src) (patchOp dst)
     MOVDQU     fmt src dst   -> MOVDQU  fmt (patchOp src) (patchOp dst)
     VMOVDQU    fmt src dst   -> VMOVDQU fmt (patchOp src) (patchOp dst)
     VMOV_MERGE fmt src2 src1 dst -> VMOV_MERGE fmt (env src2) (env src1) (env dst)
@@ -1038,18 +1000,6 @@ isJumpishInstr instr
         CALL{}          -> True
         _               -> False
 
-canFallthroughTo :: Instr -> BlockId -> Bool
-canFallthroughTo insn bid
-  = case insn of
-    JXX _ target            -> bid == target
-    JMP_TBL _ targets _ _ _ -> all isTargetBid targets
-    _                       -> False
-  where
-    isTargetBid target = case target of
-      Nothing                      -> True
-      Just (DestBlockId target) -> target == bid
-      _                  -> False
-
 jumpDestsOfInstr
         :: Instr
         -> [BlockId]
@@ -1057,7 +1007,7 @@ jumpDestsOfInstr
 jumpDestsOfInstr insn
   = case insn of
         JXX _ id            -> [id]
-        JMP_TBL _ ids _ _ _ -> [id | Just (DestBlockId id) <- ids]
+        JMP_TBL _ ids _ _ _ -> catMaybes ids
         _                   -> []
 
 
@@ -1068,11 +1018,8 @@ patchJumpInstr insn patchF
   = case insn of
         JXX cc id       -> JXX cc (patchF id)
         JMP_TBL op ids section table_lbl rel_lbl
-          -> JMP_TBL op (map (fmap (patchJumpDest patchF)) ids) section table_lbl rel_lbl
+          -> JMP_TBL op (map (fmap patchF) ids) section table_lbl rel_lbl
         _               -> insn
-    where
-        patchJumpDest f (DestBlockId id) = DestBlockId (f id)
-        patchJumpDest _ dest             = dest
 
 
 
@@ -1193,10 +1140,6 @@ maxSpillSlots :: NCGConfig -> Int
 maxSpillSlots config
     = ((ncgSpillPreallocSize config - 64) `div` spillSlotSize (ncgPlatform config)) - 1
 --  = 0 -- useful for testing allocMoreStack
-
--- number of bytes that the stack pointer should be aligned to
-stackAlign :: Int
-stackAlign = 16
 
 -- convert a spill slot number to a *byte* offset, with no sign:
 -- decide on a per arch basis whether you are spilling above or below
@@ -1319,25 +1262,20 @@ takeRegRegMoveInstr = \case
   _ -> Nothing
 
 -- | Make an unconditional branch instruction.
-mkJumpInstr
-        :: BlockId
-        -> [Instr]
-
-mkJumpInstr id
-        = [JXX ALWAYS id]
+mkJumpInstr :: BlockId -> Instr
+mkJumpInstr = JXX ALWAYS
 
 -- Note [Windows stack layout]
 -- ~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
--- | On most OSes the kernel will place a guard page after the current stack
+--   On most OSes the kernel will place a guard page after the current stack
 --   page.  If you allocate larger than a page worth you may jump over this
 --   guard page.  Not only is this a security issue, but on certain OSes such
 --   as Windows a new page won't be allocated if you don't hit the guard.  This
 --   will cause a segfault or access fault.
 --
---   This function defines if the current allocation amount requires a probe.
---   On Windows (for now) we emit a call to _chkstk for this.  For other OSes
---   this is not yet implemented.
+--   On Windows (for now) 'moveSp' emits a call to _chkstk for this.  For other
+--   OSes this is not yet implemented.
 --   See https://docs.microsoft.com/en-us/windows/desktop/DevNotes/-win32-chkstk
 --   The Windows stack looks like this:
 --
@@ -1359,223 +1297,36 @@ mkJumpInstr id
 --   a probe emitted after each page allocation.  You have to hit the guard
 --   page so the kernel can map in the next page, otherwise you'll segfault.
 --   See Note [Windows stack allocations].
---
-needs_probe_call :: Platform -> Int -> Bool
-needs_probe_call platform amount
-  = case platformOS platform of
-     OSMinGW32 -> case platformArch platform of
-                    ArchX86_64 -> amount > (4 * 1024)
-                    _          -> False
-     _         -> False
 
-mkStackAllocInstr
-        :: Platform
-        -> Int
-        -> [Instr]
-mkStackAllocInstr platform amount
-  = case platformOS platform of
-      OSMinGW32 ->
-        -- These will clobber AX but this should be ok because
-        --
-        -- 1. It is the first thing we do when entering the closure and AX is
-        --    a caller saved registers on Windows both on x86_64 and x86.
-        --
-        -- 2. The closures are only entered via a call or longjmp in which case
-        --    there are no expectations for volatile registers.
-        --
-        -- 3. When the target is a local branch point it is re-targeted
-        --    after the dealloc, preserving #2.  See Note [extra spill slots].
-        --
-        -- We emit a call because the stack probes are quite involved and
-        -- would bloat code size a lot.  GHC doesn't really have an -Os.
-        -- ___chkstk is guaranteed to leave all nonvolatile registers and AX
-        -- untouched.  It's part of the standard prologue code for any Windows
-        -- function dropping the stack more than a page.
-        -- See Note [Windows stack layout]
-        case platformArch platform of
-            ArchX86_64 | needs_probe_call platform amount ->
-                           [ MOV II64 (OpImm (ImmInt amount)) (OpReg rax)
-                           , CALL (Left $ strImmLit (fsLit "___chkstk_ms")) [RegWithFormat rax II64]
-                           , SUB II64 (OpReg rax) (OpReg rsp)
-                           ]
-                       | otherwise ->
-                           [ SUB II64 (OpImm (ImmInt amount)) (OpReg rsp)
-                           , TEST II64 (OpReg rsp) (OpReg rsp)
-                           ]
-            _ -> panic "X86.mkStackAllocInstr"
-      _       ->
-        case platformArch platform of
-          ArchX86    -> [ SUB II32 (OpImm (ImmInt amount)) (OpReg esp) ]
-          ArchX86_64 -> [ SUB II64 (OpImm (ImmInt amount)) (OpReg rsp) ]
-          _ -> panic "X86.mkStackAllocInstr"
-
-mkStackDeallocInstr
-        :: Platform
-        -> Int
-        -> [Instr]
-mkStackDeallocInstr platform amount
-  = case platformArch platform of
-      ArchX86    -> [ADD II32 (OpImm (ImmInt amount)) (OpReg esp)]
-      ArchX86_64 -> [ADD II64 (OpImm (ImmInt amount)) (OpReg rsp)]
-      _ -> panic "X86.mkStackDeallocInstr"
-
-
--- Note [extra spill slots]
--- ~~~~~~~~~~~~~~~~~~~~~~~~
--- If the register allocator used more spill slots than we have
--- pre-allocated (rESERVED_C_STACK_BYTES), then we must allocate more
--- C stack space on entry and exit from this proc.  Therefore we
--- insert a "sub $N, %rsp" at every entry point, and an "add $N, %rsp"
--- before every non-local jump.
---
--- This became necessary when the new codegen started bundling entire
--- functions together into one proc, because the register allocator
--- assigns a different stack slot to each virtual reg within a proc.
--- To avoid using so many slots we could also:
---
---   - split up the proc into connected components before code generator
---
---   - rename the virtual regs, so that we re-use vreg names and hence
---     stack slots for non-overlapping vregs.
---
--- Note that when a block is both a non-local entry point (with an
--- info table) and a local branch target, we have to split it into
--- two, like so:
---
---    <info table>
---    L:
---       <code>
---
--- becomes
---
---    <info table>
---    L:
---       subl $rsp, N
---       jmp Lnew
---    Lnew:
---       <code>
---
--- and all branches pointing to L are retargetted to point to Lnew.
--- Otherwise, we would repeat the $rsp adjustment for each branch to
--- L.
---
--- Returns a list of (L,Lnew) pairs.
---
-allocMoreStack
-  :: Platform
-  -> Int
-  -> NatCmmDecl statics GHC.CmmToAsm.X86.Instr.Instr
-  -> UniqDSM (NatCmmDecl statics GHC.CmmToAsm.X86.Instr.Instr, [(BlockId,BlockId)])
-
-allocMoreStack _ _ top@(CmmData _ _) = return (top,[])
-allocMoreStack platform slots proc@(CmmProc info lbl live (ListGraph code)) = do
-    let entries = entryBlocks proc
-
-    retargetList <- mapM (\e -> (e,) <$> newBlockId) entries
-
-    let
-      delta = ((x + stackAlign - 1) `quot` stackAlign) * stackAlign -- round up
-        where x = slots * spillSlotSize platform -- sp delta
-
-      alloc   = mkStackAllocInstr   platform delta
-      dealloc = mkStackDeallocInstr platform delta
-
-      new_blockmap :: LabelMap BlockId
-      new_blockmap = mapFromList retargetList
-
-      insert_stack_insns (BasicBlock id insns)
-         | Just new_blockid <- mapLookup id new_blockmap
-         = [ BasicBlock id $ alloc ++ [JXX ALWAYS new_blockid]
-           , BasicBlock new_blockid block' ]
-         | otherwise
-         = [ BasicBlock id block' ]
-         where
-           block' = foldr insert_dealloc [] insns
-
-      insert_dealloc insn r = case insn of
-         JMP _ _     -> dealloc ++ (insn : r)
-         JXX_GBL _ _ -> panic "insert_dealloc: cannot handle JXX_GBL"
-         _other      -> patchJumpInstr insn retarget : r
-           where retarget b = fromMaybe b (mapLookup b new_blockmap)
-
-      new_code = concatMap insert_stack_insns code
-    -- in
-    return (CmmProc info lbl live (ListGraph new_code), retargetList)
-
-data JumpDest = DestBlockId BlockId | DestImm Imm
-
--- Debug Instance
-instance Outputable JumpDest where
-  ppr (DestBlockId bid) = text "jd<blk>:" <> ppr bid
-  ppr (DestImm _imm)    = text "jd<imm>:noShow"
-
--- Implementations of the methods of 'NgcImpl'
-
-getJumpDestBlockId :: JumpDest -> Maybe BlockId
-getJumpDestBlockId (DestBlockId bid) = Just bid
-getJumpDestBlockId _                 = Nothing
-
-canShortcut :: Instr -> Maybe JumpDest
-canShortcut (JXX ALWAYS id)      = Just (DestBlockId id)
-canShortcut (JMP (OpImm imm) _)  = Just (DestImm imm)
-canShortcut _                    = Nothing
-
--- This helper shortcuts a sequence of branches.
--- The blockset helps avoid following cycles.
-shortcutJump :: (BlockId -> Maybe JumpDest) -> Instr -> Instr
-shortcutJump fn insn = shortcutJump' fn (setEmpty :: LabelSet) insn
+-- | Move the C stack pointer by some bytes, down to allocate.
+moveSp :: Platform -> Int -> [Instr]
+moveSp platform n
+  | n > 0 = [ADD fmt (OpImm (ImmInt n)) sp]
+  | platformOS platform /= OSMinGW32 = [SUB fmt amount sp]
+  | n >= -4096 = [SUB fmt amount sp, TEST fmt sp sp]
+  -- This will clobber AX but this should be ok because
+  --
+  -- 1. It is the first thing we do when entering the closure and AX is
+  --    a caller saved registers on Windows both on x86_64 and x86.
+  --
+  -- 2. The closures are only entered via a call or longjmp in which case
+  --    there are no expectations for volatile registers.
+  --
+  -- 3. When the target is a local branch point it is re-targeted
+  --    after the dealloc, preserving #2.  See Note [extra spill slots]
+  --    in GHC.CmmToAsm.Utils.
+  --
+  -- We emit a call because the stack probes are quite involved and
+  -- would bloat code size a lot.  GHC doesn't really have an -Os.
+  -- ___chkstk is guaranteed to leave all nonvolatile registers and AX
+  -- untouched.  It's part of the standard prologue code for any Windows
+  -- function dropping the stack more than a page.
+  -- See Note [Windows stack layout]
+  | otherwise
+  = [ MOV fmt amount (OpReg rax)
+    , CALL (Left $ strImmLit (fsLit "___chkstk_ms")) [RegWithFormat rax fmt]
+    , SUB fmt (OpReg rax) sp ]
   where
-    shortcutJump' :: (BlockId -> Maybe JumpDest) -> LabelSet -> Instr -> Instr
-    shortcutJump' fn seen insn@(JXX cc id) =
-        if setMember id seen then insn
-        else case fn id of
-            Nothing                -> insn
-            Just (DestBlockId id') -> shortcutJump' fn seen' (JXX cc id')
-            Just (DestImm imm)     -> shortcutJump' fn seen' (JXX_GBL cc imm)
-        where seen' = setInsert id seen
-    shortcutJump' fn _ (JMP_TBL addr blocks section table_lbl rel_lbl) =
-        let updateBlock (Just (DestBlockId bid))  =
-                case fn bid of
-                    Nothing   -> Just (DestBlockId bid )
-                    Just dest -> Just dest
-            updateBlock dest = dest
-            blocks' = map updateBlock blocks
-        in  JMP_TBL addr blocks' section table_lbl rel_lbl
-    shortcutJump' _ _ other = other
-
--- Here because it knows about JumpDest
-shortcutStatics :: (BlockId -> Maybe JumpDest) -> (Alignment, RawCmmStatics) -> (Alignment, RawCmmStatics)
-shortcutStatics fn (align, CmmStaticsRaw lbl statics)
-  = (align, CmmStaticsRaw lbl $ map (shortcutStatic fn) statics)
-  -- we need to get the jump tables, so apply the mapping to the entries
-  -- of a CmmData too.
-
-shortcutLabel :: (BlockId -> Maybe JumpDest) -> CLabel -> CLabel
-shortcutLabel fn lab
-  | Just blkId <- maybeLocalBlockLabel lab = shortBlockId fn emptyUniqueSet blkId
-  | otherwise                              = lab
-
-shortcutStatic :: (BlockId -> Maybe JumpDest) -> CmmStatic -> CmmStatic
-shortcutStatic fn (CmmStaticLit (CmmLabel lab))
-  = CmmStaticLit (CmmLabel (shortcutLabel fn lab))
-shortcutStatic fn (CmmStaticLit (CmmLabelDiffOff lbl1 lbl2 off w))
-  = CmmStaticLit (CmmLabelDiffOff (shortcutLabel fn lbl1) lbl2 off w)
-        -- slightly dodgy, we're ignoring the second label, but this
-        -- works with the way we use CmmLabelDiffOff for jump tables now.
-shortcutStatic _ other_static
-        = other_static
-
-shortBlockId
-        :: (BlockId -> Maybe JumpDest)
-        -> UniqueSet
-        -> BlockId
-        -> CLabel
-
-shortBlockId fn seen blockid =
-  case (memberUniqueSet uq seen, fn blockid) of
-    (True, _)    -> blockLbl blockid
-    (_, Nothing) -> blockLbl blockid
-    (_, Just (DestBlockId blockid'))  -> shortBlockId fn (insertUniqueSet uq seen) blockid'
-    (_, Just (DestImm (ImmCLbl lbl))) -> lbl
-    (_, _other) -> panic "shortBlockId"
-  where uq = getUnique blockid
+    fmt    = archWordFormat (target32Bit platform)
+    amount = OpImm (ImmInt (negate n))
+    sp     = OpReg rsp  -- on i386, esp is the same register

@@ -22,12 +22,9 @@ import GHC.Prelude
 import GHC.Platform.Regs
 import GHC.Platform
 import GHC.Cmm
-import GHC.Cmm.Dataflow.Block
-import GHC.Cmm.Dataflow.Graph
 import GHC.Cmm.Utils
 import GHC.Cmm.CLabel
 import GHC.Utils.Panic
-import GHC.Cmm.Dataflow.Label
 
 import GHC.Data.Stream (Stream)
 import GHC.Types.Unique.DSM (UniqDSMT)
@@ -149,11 +146,7 @@ fixStgRegisters :: Platform -> GenCmmDecl d h (GenCmmGraph CmmNode) -> GenCmmDec
 fixStgRegisters _ top@(CmmData _ _) = top
 
 fixStgRegisters platform (CmmProc info lbl live graph) =
-  let graph' = modifyGraph (mapGraphBlocks mapMap (fixStgRegBlock platform)) graph
-  in CmmProc info lbl live graph'
-
-fixStgRegBlock :: Platform -> Block CmmNode e x -> Block CmmNode e x
-fixStgRegBlock platform block = mapBlock (fixStgRegStmt platform) block
+  CmmProc info lbl live $ mapGraphNodes1 (fixStgRegStmt platform) graph
 
 fixStgRegStmt :: Platform -> CmmNode e x -> CmmNode e x
 fixStgRegStmt platform stmt = fixAssign $ mapExpDeep fixExpr stmt

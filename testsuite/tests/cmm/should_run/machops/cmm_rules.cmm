@@ -1,0 +1,40 @@
+#include "Cmm.h"
+
+section "data" { cr_turns: bits64 3; }
+
+// The procedure's first block is a loop's head and stays first, though the jump
+// back to it runs as often as the way on (GHC.CmmToAsm.BlockLayout).
+cr_entry () {
+again:
+    if (bits64[cr_turns] >= 3) { return (bits64[cr_turns]); }
+    bits64[cr_turns] = bits64[cr_turns] + 1;
+    goto again;
+}
+
+// The result has the register of the second operand, and a subtraction does not
+// commute (genTrivialCode in GHC.CmmToAsm.X86.CodeGen).
+cr_minus (W_ a, W_ b) {
+    b = a - b;
+    return (b);
+}
+
+// A widened byte equals no literal beyond a byte's range, nor the same byte
+// widened by its sign, if that is set (cmmMachOpFoldM in GHC.Cmm.Opt).
+cr_bytes (W_ a) {
+    W_ r;
+    r = 0;
+    if (%zx64(%lobits8(a)) == 300) { r = 1; }
+    if (%zx64(%lobits8(a)) == %sx64(%lobits8(a))) { r = r + 2; }
+    return (r);
+}
+
+test (bits64 buffer) {
+    // never run: with -fasm-shortcutting, a block that jumps to itself stays
+    // (shortcutBranches in GHC.CmmToAsm)
+    if (buffer == 0) { spin: goto spin; }
+    (W_ p) = call cr_entry();        // 3
+    (W_ q) = call cr_minus(9, 5);    // 4
+    (W_ s) = call cr_bytes(44);      // 2, the lowest byte of 300 being 44
+    (W_ t) = call cr_bytes(200);     // 0
+    return (p + 10 * (q + 10 * (s + 10 * t)));
+}

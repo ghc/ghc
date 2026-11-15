@@ -849,9 +849,6 @@ pprInstr platform i = case i of
    SHRD format src dst1 dst2
       -> pprShift2 (text "shrd") format src dst1 dst2
 
-   BT format imm src
-      -> pprFormatImmOp (text "bt") format imm src
-
    BTR format off dst
       -> pprFormatOpOp (text "btr") format off dst
 
@@ -891,15 +888,9 @@ pprInstr platform i = case i of
    PUSH format op
       -> pprFormatOp (text "push") format op
 
-   POP format op
-      -> pprFormatOp (text "pop") format op
-
 -- both unused (SDM):
 -- PUSHA -> text "\tpushal"
 -- POPA  -> text "\tpopal"
-
-   NOP
-      -> line $ text "\tnop"
 
    CLTD II8
       -> line $ text "\tcbtw"
@@ -1042,20 +1033,12 @@ pprInstr platform i = case i of
    VSQRT format src dst -> pprFormatOpReg (text "vsqrt") format src dst
    PCMPGT format src dst
      -> pprFormatOpReg (text "pcmpgt") format src dst
-   VBROADCAST format@(VecFormat _ sFmt) from to
-     -> pprBroadcast (text "vbroadcast") (scalarFormatFormat sFmt) format from to
-   VBROADCAST format _ _
-     -> pprPanic "VBROADCAST: expected vector format" (ppr format)
    VPBROADCAST scalarFormat format from to
      -> pprBroadcast (text "vpbroadcast") scalarFormat format from to
    VMOVU format from to
      -> pprFormatOpOp (text "vmovu") format from to
    MOVU format from to
      -> pprFormatOpOp (text "movu") format from to
-   MOVL format from to
-     -> pprFormatOpOp (text "movl") format from to
-   MOVH format from to
-     -> pprFormatOpOp (text "movh") format from to
 
    MOVDQU  format from to
      -> pprOpOp (text "movdqu") format from to
@@ -1089,8 +1072,6 @@ pprInstr platform i = case i of
      -> pprOpReg (text "por") format src dst
    VPOR format s1 s2 dst
      -> pprOpRegReg (text "vpor") format s1 s2 dst
-   VEXTRACT format offset from to
-     -> pprFormatImmRegOp (text "vextract") format offset from to
    INSERTPS format offset addr dst
      -> pprInsert (text "insertps") format offset addr dst
    VINSERTPS format offset src2 src1 dst
@@ -1231,16 +1212,6 @@ pprInstr platform i = case i of
          FmtInt64  -> text "q"
    pprBroadcastFormat _ = panic "Scalar Format invading vector operation"
 
-   pprFormatImmOp :: Line doc -> Format -> Imm -> Operand -> doc
-   pprFormatImmOp name format imm op1
-     = line $ hcat [
-           pprMnemonic name format,
-           char '$',
-           pprImm platform imm,
-           comma,
-           pprOperand platform format op1
-       ]
-
    pprFormatOp_ :: Line doc -> Format -> Operand -> doc
    pprFormatOp_ name format op1
      = line $ hcat [
@@ -1281,17 +1252,6 @@ pprInstr platform i = case i of
            comma,
            pprOperand platform format2 op2
            ]
-
-   pprFormatImmRegOp :: Line doc -> Format -> Imm -> Reg -> Operand -> doc
-   pprFormatImmRegOp name format off reg1 op2
-     = line $ hcat [
-           pprMnemonic name format,
-           pprDollImm off,
-           comma,
-           pprReg platform format reg1,
-           comma,
-           pprOperand platform format op2
-       ]
 
    pprFormatOpRegReg :: Line doc -> Format -> Operand -> Reg -> Reg -> doc
    pprFormatOpRegReg name format op1 reg2 reg3

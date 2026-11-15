@@ -10,14 +10,12 @@ import GHC.Prelude
 
 import GHC.Cmm.BlockId
 import GHC.Cmm as Cmm
+
 import GHC.Cmm.Dataflow.Label
 import GHC.Cmm.Dataflow.Block
 import qualified GHC.Cmm.Dataflow.Graph as G
-import GHC.Data.Maybe
 
-import qualified Data.IntMap.Strict as IM
-import qualified GHC.Data.Word64Map.Strict as WM
-import Data.Array.Unboxed (UArray)
+import GHC.Data.Maybe
 
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
@@ -27,14 +25,15 @@ import GHC.Utils.Panic
 --import GHC.Cmm.DebugBlock.Trace
 
 import Data.List (sort)
-import Data.STRef.Strict
 import Control.Monad.ST
 
-import Data.Array.MArray
 import Data.Array.ST
 import Data.Array.IArray
-import Data.Array.Unsafe (unsafeFreeze)
-import Data.Array.Base (unsafeRead, unsafeWrite, unsafeAt)
+import Data.Array.Base (unsafeRead, unsafeWrite, unsafeAt, unsafeFreeze)
+import Data.STRef
+import qualified Data.IntMap.Strict as IM
+import qualified GHC.Data.Word64Map.Strict as WM
+import Data.Array.Unboxed (UArray)
 
 import Control.Monad
 

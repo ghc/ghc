@@ -297,39 +297,10 @@ pprNode platform node = pp_node <+> pp_debug
     commafy xs = hsep $ punctuate comma xs
 
 instance OutputableP Platform (Block CmmNode C C) where
-    pdoc = pprBlock
-instance OutputableP Platform (Block CmmNode C O) where
-    pdoc = pprBlock
-instance OutputableP Platform (Block CmmNode O C) where
-    pdoc = pprBlock
-instance OutputableP Platform (Block CmmNode O O) where
-    pdoc = pprBlock
-
-instance OutputableP Platform (Graph CmmNode e x) where
-    pdoc = pprGraph
-
-pprBlock :: IndexedCO x SDoc SDoc ~ SDoc
-         => Platform -> Block CmmNode e x -> IndexedCO e SDoc SDoc
-pprBlock platform block
-    = foldBlockNodesB3 ( ($$) . pdoc platform
-                       , ($$) . (nest 4) . pdoc platform
-                       , ($$) . (nest 4) . pdoc platform
-                       )
-                       block
-                       empty
-
-pprGraph :: Platform -> Graph CmmNode e x -> SDoc
-pprGraph platform = \case
-   GNil                  -> empty
-   GUnit block           -> pdoc platform block
-   GMany entry body exit ->
-         text "{"
-      $$ nest 2 (pprMaybeO entry $$ (vcat $ map (pdoc platform) $ bodyToBlockList body) $$ pprMaybeO exit)
-      $$ text "}"
-      where pprMaybeO :: OutputableP Platform (Block CmmNode e x)
-                      => MaybeO ex (Block CmmNode e x) -> SDoc
-            pprMaybeO NothingO = empty
-            pprMaybeO (JustO block) = pdoc platform block
+    pdoc platform (BlockCC entry middle last)
+      = pdoc platform entry
+        $$ nest 4 (vcat (map (pdoc platform) (blockToList middle))
+                   $$ pdoc platform last)
 
 {- Note [Foreign calls]
 ~~~~~~~~~~~~~~~~~~~~~~~

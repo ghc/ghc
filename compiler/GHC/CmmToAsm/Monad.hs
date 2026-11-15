@@ -1,7 +1,3 @@
-{-# LANGUAGE DerivingVia #-}
-{-# LANGUAGE PatternSynonyms #-}
-{-# LANGUAGE ViewPatterns #-}
-
 -- -----------------------------------------------------------------------------
 --
 -- (c) The University of Glasgow 1993-2004
@@ -61,37 +57,16 @@ import GHC.Unit.Module
 
 import GHC.Utils.Outputable (SDoc, HDoc, ppr)
 import GHC.Utils.Panic      (pprPanic)
-import GHC.Utils.Monad.StrictState (State (..), State, runState, state)
+import GHC.Utils.Monad.StrictState (State, gets, modify, runState, state)
 import GHC.Utils.Misc
 
 -- | A Native Code Generator implementation is parametrised over
 -- * The type of static data (typically related to 'CmmStatics')
 -- * The type of instructions
--- * The type of jump destinations
-data NcgImpl statics instr jumpDest = NcgImpl {
+data NcgImpl statics instr = NcgImpl {
     ncgConfig                 :: !NCGConfig,
     cmmTopCodeGen             :: RawCmmDecl -> NatM [NatCmmDecl statics instr],
     generateJumpTableForInstr :: instr -> Maybe (NatCmmDecl statics instr),
-    -- | Given a jump destination, if it refers to a block, return the block id of the destination.
-    getJumpDestBlockId        :: jumpDest -> Maybe BlockId,
-    -- | Does this jump always jump to a single destination and is shortcutable?
-    --
-    -- We use this to determine whether the given instruction is a shortcutable
-    -- jump to some destination - See Note [supporting shortcutting]
-    -- Note that if we return a destination here we *most* support the relevant shortcutting in
-    -- shortcutStatics for jump tables and shortcutJump for the instructions itself.
-    canShortcut               :: instr -> Maybe jumpDest,
-    -- | Replace references to blockIds with other destinations - used to update jump tables.
-    shortcutStatics           :: (BlockId -> Maybe jumpDest) -> statics -> statics,
-    -- | Change the jump destination(s) of an instruction.
-    --
-    -- Rewrites the destination of a jump instruction to another
-    -- destination, if the given function returns a new jump destination for
-    -- the 'BlockId' of the original destination.
-    --
-    -- For instance, for a mapping @block_a -> dest_b@ and a instruction @goto block_a@ we would
-    -- rewrite the instruction to @goto dest_b@
-    shortcutJump              :: (BlockId -> Maybe jumpDest) -> instr -> instr,
     -- | 'Module' is only for printing internal labels. See Note [Internal proc
     -- labels] in CLabel.
     pprNatCmmDeclS            :: NatCmmDecl statics instr -> SDoc,
@@ -100,8 +75,7 @@ data NcgImpl statics instr jumpDest = NcgImpl {
     maxSpillSlots             :: Int,
     allocatableRegs           :: [RealReg],
     ncgAllocMoreStack         :: Int -> NatCmmDecl statics instr
-                              -> UniqDSM (NatCmmDecl statics instr, [(BlockId,BlockId)]),
-    -- ^ The list of block ids records the redirected jumps. Nothing uses it.
+                              -> UniqDSM (NatCmmDecl statics instr),
     ncgMakeFarBranches        :: Platform -> LabelMap RawCmmStatics -> [NatBasicBlock instr]
                               -> UniqDSM [NatBasicBlock instr],
     extractUnwindPoints       :: [instr] -> [UnwindPoint]
@@ -110,25 +84,6 @@ data NcgImpl statics instr jumpDest = NcgImpl {
     -- See Note [What is this unwinding business?] in "GHC.Cmm.DebugBlock"
     -- and Note [Unwinding information in the NCG] in this module.
     }
-
-{- Note [supporting shortcutting]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-For the concept of shortcutting see Note [What is shortcutting].
-
-In order to support shortcutting across multiple backends uniformly we
-use canShortcut, shortcutStatics and shortcutJump.
-
-canShortcut tells us if the backend support shortcutting of a instruction
-and if so what destination we should retarget instruction to instead.
-
-shortcutStatics exists to allow us to update jump destinations in jump tables.
-
-shortcutJump updates the instructions itself.
-
-A backend can opt out of those by always returning Nothing for canShortcut
-and implementing shortcutStatics/shortcutJump as \_ x -> x
-
--}
 
 {- Note [pprNatCmmDeclS and pprNatCmmDeclH]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -174,17 +129,7 @@ data NatM_State
 
 type DwarfFiles = UniqFM FastString (FastString, Int)
 
-newtype NatM a = NatM' (State NatM_State a)
-  deriving stock (Functor)
-  deriving (Applicative, Monad) via State NatM_State
-
-pattern NatM :: (NatM_State -> (a, NatM_State)) -> NatM a
-pattern NatM f <- NatM' (runState -> f)
-  where NatM f  = NatM' (state f)
-{-# COMPLETE NatM #-}
-
-unNat :: NatM a -> NatM_State -> (a, NatM_State)
-unNat (NatM a) = a
+type NatM = State NatM_State
 
 mkNatM_State :: DUniqSupply -> Int -> NCGConfig ->
                 DwarfFiles -> LabelMap DebugBlock -> NatM_State
@@ -200,10 +145,10 @@ mkNatM_State us delta config
                         }
 
 initNat :: NatM_State -> NatM a -> (a, NatM_State)
-initNat = flip unNat
+initNat = flip runState
 
 instance MonadGetUnique NatM where
-  getUniqueM = NatM $ \st ->
+  getUniqueM = state $ \st ->
       case takeUniqueFromDSupply (natm_us st) of
         (uniq, us') -> (uniq, st {natm_us = us'})
 
@@ -211,13 +156,13 @@ getUniqueNat :: NatM Unique
 getUniqueNat = getUniqueM
 
 getDeltaNat :: NatM Int
-getDeltaNat = NatM $ \ st -> (natm_delta st, st)
+getDeltaNat = gets natm_delta
 
 setDeltaNat :: Int -> NatM ()
-setDeltaNat delta = NatM $ \ st -> ((), st {natm_delta = delta})
+setDeltaNat delta = modify $ \ st -> st {natm_delta = delta}
 
 getThisModuleNat :: NatM Module
-getThisModuleNat = NatM $ \ st -> (ncgThisModule $ natm_config st, st)
+getThisModuleNat = gets (ncgThisModule . natm_config)
 
 instance HasModule NatM where
   getModule = getThisModuleNat
@@ -269,7 +214,7 @@ localReg64 (LocalReg vu ty)
 
 getPicBaseMaybeNat :: NatM (Maybe Reg)
 getPicBaseMaybeNat
-        = NatM (\state -> (natm_pic state, state))
+        = gets natm_pic
 
 
 getPicBaseNat :: Format -> NatM Reg
@@ -280,18 +225,18 @@ getPicBaseNat rep
                 Nothing
                  -> do
                         reg <- getNewRegNat rep
-                        NatM (\state -> (reg, state { natm_pic = Just reg }))
+                        state (\st -> (reg, st { natm_pic = Just reg }))
 
 -- | Get native code generator configuration
 getConfig :: NatM NCGConfig
-getConfig = NatM $ \st -> (natm_config st, st)
+getConfig = gets natm_config
 
 -- | Get target platform from native code generator configuration
 getPlatform :: NatM Platform
 getPlatform = ncgPlatform <$> getConfig
 
 getFileId :: FastString -> NatM Int
-getFileId f = NatM $ \st ->
+getFileId f = state $ \st ->
   case lookupUFM (natm_fileid st) f of
     Just (_,n) -> (n, st)
     Nothing    -> let n = 1 + sizeUFM (natm_fileid st)
@@ -299,4 +244,4 @@ getFileId f = NatM $ \st ->
                   in n `seq` fids `seq` (n, st { natm_fileid = fids  })
 
 getDebugBlock :: Label -> NatM (Maybe DebugBlock)
-getDebugBlock l = NatM $ \st -> (mapLookup l (natm_debug_map st), st)
+getDebugBlock l = gets (mapLookup l . natm_debug_map)

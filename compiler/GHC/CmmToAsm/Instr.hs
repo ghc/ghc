@@ -19,7 +19,6 @@ import GHC.Cmm.BlockId
 import GHC.Cmm.CLabel (CLabel)
 
 import GHC.CmmToAsm.Config
-import GHC.Data.FastString
 import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Types (NatCmmDecl)
 
@@ -86,28 +85,15 @@ class Instruction instr where
                 -> instr
 
 
-        -- | Checks whether this instruction is a jump/branch instruction.
-        --      One that can change the flow of control in a way that the
-        --      register allocator needs to worry about.
-        isJumpishInstr
-                :: instr -> Bool
-
-
-        -- | Give the possible *local block* destinations of this jump instruction.
-        --      Must be defined for all jumpish instructions.
+        -- | Give the possible *local block* destinations of this instruction,
+        --      if any.
         jumpDestsOfInstr
                 :: instr -> [BlockId]
 
-        -- | Check if the instr always transfers control flow
-        -- to the given block. Used by code layout to eliminate
-        -- jumps that can be replaced by fall through.
-        canFallthroughTo
-                :: instr -> BlockId -> Bool
-
-
-        -- | Change the destination of this jump instruction.
+        -- | Change the destinations of this instruction, if it is a jump, and
+        --      return any other as it is, on which allocMoreStack relies.
         --      Used in the linear allocator when adding fixup blocks for join
-        --      points.
+        --      points, and by shortcutBranches in GHC.CmmToAsm.
         patchJumpInstr
                 :: instr
                 -> (BlockId -> BlockId)
@@ -185,32 +171,13 @@ class Instruction instr where
                 -> Maybe (Reg, Reg)
 
         -- | Make an unconditional jump instruction.
-        --      For architectures with branch delay slots, its ok to put
-        --      a NOP after the jump. Don't fill the delay slot with an
-        --      instruction that references regs or you'll confuse the
-        --      linear allocator.
         mkJumpInstr
                 :: BlockId
-                -> [instr]
+                -> instr
 
-
-        -- Subtract an amount from the C stack pointer
-        mkStackAllocInstr
-                :: Platform
-                -> Int
-                -> [instr]
-
-        -- Add an amount to the C stack pointer
-        mkStackDeallocInstr
-                :: Platform
-                -> Int
-                -> [instr]
 
         -- | Pretty-print an instruction
         pprInstr :: Platform -> instr -> SDoc
-
-        -- Create a comment instruction
-        mkComment :: FastString -> [instr]
 
         -- | The symbols whose pointers the code loads and the file is
         --      to define, see pprImportedSymbol

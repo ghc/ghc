@@ -8,13 +8,10 @@ import GHC.Platform.Reg
 import GHC.Utils.Panic
 import GHC.Types.Literal.Floating
 
-zeroReg, raReg, tpMachReg, fpMachReg, spMachReg, tmpReg :: Reg
+zeroReg, spMachReg, tmpReg :: Reg
 zeroReg = regSingle 0
-raReg = regSingle 1
-tpMachReg = regSingle 2
 -- Not to be confused with the `CmmReg` `spReg`
 spMachReg = regSingle 3
-fpMachReg = regSingle 22
 -- Use t8(r20) for LA64 IP register.
 tmpReg = regSingle 20
 

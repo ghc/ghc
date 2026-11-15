@@ -210,4 +210,16 @@ x86_64_grep('SinkHeapCheck',
             r'(I64\[\w+::P64 \+ \d+\] \+ I64\[\w+::P64 \+ \d+\])',
             '-ddump-cmm-sink -dsuppress-all -dsuppress-uniques')
 
+# x86-64 ELF
+test('T28138',
+     [cmm_src, only_ways(['normal']), unless(arch('x86_64'), skip),
+      when(opsys('darwin') or opsys('mingw32'), skip)],
+     compile, ['-O2 -fPIC'])
+
+# The source span of an alternative in the loop, on x86-64 ELF
+test('DebugShortcutBlock',
+     [only_ways(['normal']), unless(arch('x86_64'), skip),
+      when(opsys('darwin') or opsys('mingw32'), skip),
+      multiline_grep_errmsg(r'src<DebugShortcutBlock.hs:21:21-70>')],
+     compile, ['-O2 -g -ddump-debug'])
 test('T27915', normal, compile, ['-O'])

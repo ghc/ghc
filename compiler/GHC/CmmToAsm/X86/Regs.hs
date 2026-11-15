@@ -1,4 +1,5 @@
-
+-- The parts of GHC.CmmToAsm.X86.Instr's instructions, strict as those are.
+{-# LANGUAGE StrictData #-}
 
 module GHC.CmmToAsm.X86.Regs (
         -- immediates

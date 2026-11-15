@@ -130,7 +130,7 @@ basicBlockCodeGen block = do
             let line = srcSpanStartLine span; col =srcSpanStartCol span
             return $ unitOL $ LOCATION fileid line col (unpackFS name)
     _ -> return nilOL
-  mid_instrs <- stmtsToInstrs stmts
+  mid_instrs <- concatOL <$> mapM stmtToInstrs stmts
   tail_instrs <- stmtToInstrs tail
   let instrs = loc_instrs `appOL` mid_instrs `appOL` tail_instrs
   -- code generation may introduce new basic block boundaries, which
@@ -147,11 +147,6 @@ basicBlockCodeGen block = do
         mkBlocks instr (instrs,blocks,statics)
           = (instr:instrs, blocks, statics)
   return (BasicBlock id top : other_blocks, statics)
-
-stmtsToInstrs :: [CmmNode e x] -> NatM InstrBlock
-stmtsToInstrs stmts
-   = do instrss <- mapM stmtToInstrs stmts
-        return (concatOL instrss)
 
 stmtToInstrs :: CmmNode e x -> NatM InstrBlock
 stmtToInstrs stmt = do
@@ -181,11 +176,9 @@ stmtToInstrs stmt = do
     CmmUnsafeForeignCall target result_regs args
        -> genCCall platform target result_regs args
 
-    CmmBranch id          -> genBranch id
-    CmmCondBranch arg true false prediction -> do
-      b1 <- genCondJump true arg prediction
-      b2 <- genBranch false
-      return (b1 `appOL` b2)
+    CmmBranch id          -> return $ unitOL (mkJumpInstr id)
+    CmmCondBranch arg true false prediction ->
+      (`snocOL` mkJumpInstr false) <$> genCondJump true arg prediction
     CmmSwitch arg ids -> genSwitch config arg ids
     CmmCall { cml_target = arg
             , cml_args_regs = gregs } -> genJump arg (jumpRegs platform gregs)
@@ -1078,11 +1071,6 @@ genJump' tree _ regs
   = do
         (target,code) <- getSomeReg tree
         return (code `snocOL` MTCTR target `snocOL` BCTR [] Nothing regs)
-
--- -----------------------------------------------------------------------------
---  Unconditional branches
-genBranch :: BlockId -> NatM InstrBlock
-genBranch = return . toOL . mkJumpInstr
 
 -- -----------------------------------------------------------------------------
 --  Conditional jumps

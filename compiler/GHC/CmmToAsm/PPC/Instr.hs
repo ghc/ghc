@@ -12,7 +12,8 @@ module GHC.CmmToAsm.PPC.Instr
    , archWordFormat
    , stackFrameHeaderSize
    , maxSpillSlots
-   , allocMoreStack
+   , moveSp
+   , spillSlotSize
    , makeFarBranches
    , mkJumpInstr
    , mkLoadInstr
@@ -20,14 +21,10 @@ module GHC.CmmToAsm.PPC.Instr
    , patchJumpInstr
    , patchRegsOfInstr
    , jumpDestsOfInstr
-   , canFallthroughTo
    , takeRegRegMoveInstr
    , takeDeltaInstr
    , mkRegRegMoveInstr
-   , mkStackAllocInstr
-   , mkStackDeallocInstr
    , regUsageOfInstr
-   , isJumpishInstr
    , isMetaInstr
    , symbolPtrsOf
    )
@@ -42,8 +39,8 @@ import GHC.CmmToAsm.Instr (RegUsage(..), noUsage, mkRegUsage)
 import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Reg.Target
 import GHC.CmmToAsm.Config
-import GHC.Platform.Reg.Class.Unified
 import GHC.Platform.Reg
+
 import GHC.Cmm.BlockId
 import GHC.Cmm.Dataflow.Label
 import GHC.Cmm
@@ -57,7 +54,7 @@ import GHC.Types.Unique.DSM
 import Data.Foldable (toList)
 import qualified Data.List.NonEmpty as NE
 import GHC.Data.FastString (FastString)
-import GHC.Data.Maybe (expectJust, fromMaybe)
+import GHC.Data.Maybe (expectJust)
 
 
 --------------------------------------------------------------------------------
@@ -69,16 +66,10 @@ archWordFormat is32Bit
  | otherwise = II64
 
 
-mkStackAllocInstr :: Platform -> Int -> [Instr]
-mkStackAllocInstr platform amount
-  = mkStackAllocInstr' platform (-amount)
-
-mkStackDeallocInstr :: Platform -> Int -> [Instr]
-mkStackDeallocInstr platform amount
-  = mkStackAllocInstr' platform amount
-
-mkStackAllocInstr' :: Platform -> Int -> [Instr]
-mkStackAllocInstr' platform amount
+-- | Move the C stack pointer by some bytes, down to allocate, keeping
+-- the back chain.
+moveSp :: Platform -> Int -> [Instr]
+moveSp platform amount
   | fits16Bits amount
   = [ LD fmt r0 (AddrRegImm sp zero)
     , STU fmt r0 (AddrRegImm sp immAmount)
@@ -94,71 +85,6 @@ mkStackAllocInstr' platform amount
     zero = ImmInt 0
     tmp = tmpReg platform
     immAmount = ImmInt amount
-
---
--- See Note [extra spill slots] in X86/Instr.hs
---
-allocMoreStack
-  :: Platform
-  -> Int
-  -> NatCmmDecl statics GHC.CmmToAsm.PPC.Instr.Instr
-  -> UniqDSM (NatCmmDecl statics GHC.CmmToAsm.PPC.Instr.Instr, [(BlockId,BlockId)])
-
-allocMoreStack _ _ top@(CmmData _ _) = return (top,[])
-allocMoreStack platform slots (CmmProc info lbl live (ListGraph code)) = do
-    let
-        infos   = mapKeys info
-        entries = case code of
-                    [] -> infos
-                    BasicBlock entry _ : _ -- first block is the entry point
-                        | entry `elem` infos -> infos
-                        | otherwise          -> entry : infos
-
-    retargetList <- mapM (\e -> (e,) <$> newBlockId) entries
-
-    let
-        delta = ((x + stackAlign - 1) `quot` stackAlign) * stackAlign -- round up
-            where x = slots * spillSlotSize -- sp delta
-
-        alloc   = mkStackAllocInstr   platform delta
-        dealloc = mkStackDeallocInstr platform delta
-
-        new_blockmap :: LabelMap BlockId
-        new_blockmap = mapFromList retargetList
-
-        insert_stack_insns (BasicBlock id insns)
-            | Just new_blockid <- mapLookup id new_blockmap
-                = [ BasicBlock id $ alloc ++ [BCC ALWAYS new_blockid Nothing]
-                  , BasicBlock new_blockid block'
-                  ]
-            | otherwise
-                = [ BasicBlock id block' ]
-            where
-              block' = foldr insert_dealloc [] insns
-
-        insert_dealloc insn r
-            -- BCTR might or might not be a non-local jump. For
-            -- "labeled-goto" we use JMP, and for "computed-goto" we
-            -- use MTCTR followed by BCTR. See 'PPC.CodeGen.genJump'.
-            = case insn of
-                JMP _ _           -> dealloc ++ (insn : r)
-                BCTR [] Nothing _ -> dealloc ++ (insn : r)
-                BCTR ids label rs -> BCTR (map (fmap retarget) ids) label rs : r
-                BCCFAR cond b p   -> BCCFAR cond (retarget b) p : r
-                BCC    cond b p   -> BCC    cond (retarget b) p : r
-                _                 -> insn : r
-            -- BL and BCTRL are call-like instructions rather than
-            -- jumps, and are used only for C calls.
-
-        retarget :: BlockId -> BlockId
-        retarget b
-            = fromMaybe b (mapLookup b new_blockmap)
-
-        new_code
-            = concatMap insert_stack_insns code
-
-    -- in
-    return (CmmProc info lbl live (ListGraph new_code),retargetList)
 
 
 -- -----------------------------------------------------------------------------
@@ -294,7 +220,6 @@ data Instr
     | CRNOR   Int Int Int       -- condition register nor
     | MFCR    Reg               -- move from condition register
 
-    | MFLR    Reg               -- move from link register
     | FETCHPC Reg               -- pseudo-instruction:
                                 -- bcl to next insn, mflr reg
     | HWSYNC                    -- heavy weight sync
@@ -375,7 +300,6 @@ regUsageOfInstr platform instr
     FCFID   r1 r2           -> usage ([r2], [r1])
     FRSP    r1 r2           -> usage ([r2], [r1])
     MFCR    reg             -> usage ([], [reg])
-    MFLR    reg             -> usage ([], [reg])
     FETCHPC reg             -> usage ([], [reg])
     FMADD _ _ rt ra rc rb   -> usage ([ra, rc, rb], [rt])
     _                       -> noUsage
@@ -468,7 +392,6 @@ patchRegsOfInstr instr env
     FCFID   r1 r2           -> FCFID (env r1) (env r2)
     FRSP    r1 r2           -> FRSP (env r1) (env r2)
     MFCR    reg             -> MFCR (env reg)
-    MFLR    reg             -> MFLR (env reg)
     FETCHPC reg             -> FETCHPC (env reg)
     _                       -> instr
   where
@@ -480,31 +403,7 @@ patchRegsOfInstr instr env
 
 
 --------------------------------------------------------------------------------
--- | Checks whether this instruction is a jump/branch instruction.
--- One that can change the flow of control in a way that the
--- register allocator needs to worry about.
-isJumpishInstr :: Instr -> Bool
-isJumpishInstr instr
- = case instr of
-    BCC{}       -> True
-    BCCFAR{}    -> True
-    BCTR{}      -> True
-    BCTRL{}     -> True
-    BL{}        -> True
-    JMP{}       -> True
-    _           -> False
-
-canFallthroughTo :: Instr -> BlockId -> Bool
-canFallthroughTo instr bid
- = case instr of
-        BCC _ target _      -> target == bid
-        BCCFAR _ target _   -> target == bid
-        _                   -> False
-
-
--- | Checks whether this instruction is a jump/branch instruction.
--- One that can change the flow of control in a way that the
--- register allocator needs to worry about.
+-- | Get the `BlockId`s of the jump destinations (if any)
 jumpDestsOfInstr :: Instr -> [BlockId]
 jumpDestsOfInstr insn
   = case insn of
@@ -539,13 +438,7 @@ mkSpillInstr
 mkSpillInstr config (RegWithFormat reg _fmt) delta slot
   = let platform = ncgPlatform config
         off      = spillSlotToOffset platform slot
-        arch     = platformArch platform
-    in
-    let fmt = case targetClassOfReg platform reg of
-                RcInteger -> case arch of
-                                ArchPPC -> II32
-                                _       -> II64
-                RcFloatOrVector  -> FF64
+        fmt      = targetFormatOfReg platform reg
         instr = case makeImmediate W32 True (off-delta) of
                 Just _  -> ST
                 Nothing -> STFAR -- pseudo instruction: 32 bit offsets
@@ -563,13 +456,7 @@ mkLoadInstr
 mkLoadInstr config (RegWithFormat reg _fmt) delta slot
   = let platform = ncgPlatform config
         off      = spillSlotToOffset platform slot
-        arch     = platformArch platform
-    in
-    let fmt = case targetClassOfReg platform reg of
-                RcInteger ->  case arch of
-                                 ArchPPC -> II32
-                                 _       -> II64
-                RcFloatOrVector  -> FF64
+        fmt      = targetFormatOfReg platform reg
         instr = case makeImmediate W32 True (off-delta) of
                 Just _  -> LD
                 Nothing -> LDFAR -- pseudo instruction: 32 bit offsets
@@ -605,12 +492,6 @@ maxSpillSlots config
     = let platform = ncgPlatform config
       in ((ncgSpillPreallocSize config - stackFrameHeaderSize platform)
          `div` spillSlotSize) - 1
-
--- | The number of bytes that the stack pointer should be aligned
--- to. This is 16 both on PPC32 and PPC64 ELF (see ELF processor
--- specific supplements).
-stackAlign :: Int
-stackAlign = 16
 
 -- | Convert a spill slot number to a *byte* offset, with no sign.
 spillSlotToOffset :: Platform -> Int -> Int
@@ -658,12 +539,8 @@ mkRegRegMoveInstr _fmt src dst
 
 
 -- | Make an unconditional jump instruction.
-mkJumpInstr
-    :: BlockId
-    -> [Instr]
-
-mkJumpInstr id
-    = [BCC ALWAYS id Nothing]
+mkJumpInstr :: BlockId -> Instr
+mkJumpInstr id = BCC ALWAYS id Nothing
 
 
 -- | Take the source and destination from this reg -> reg move instruction

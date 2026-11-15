@@ -30,7 +30,7 @@ data Expr = Expr { e_label :: Label
                  }
 
 stmt :: Label -> Block CmmNode O O -> Stmt
-stmt lbl body = Stmt lbl (showSDocUnsafe $ pdoc genericPlatform $ body)
+stmt lbl body = Stmt lbl (showSDocUnsafe $ vcat $ map (pdoc genericPlatform) $ blockToList body)
 
 expr :: Label -> CmmExpr -> Expr
 expr lbl e = Expr lbl (showSDocUnsafe $ pdoc genericPlatform $ e)

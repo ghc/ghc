@@ -97,7 +97,7 @@ basicBlockCodeGen block = do
   loc_instrs <- genLocInstrs
 
   -- Generate other instructions
-  mid_instrs <- stmtsToInstrs stmts
+  mid_instrs <- concatOL <$> mapM stmtToInstrs stmts
   (!tail_instrs) <- stmtToInstrs tail
 
   let instrs = header_comment_instr `appOL` loc_instrs `appOL` mid_instrs `appOL` tail_instrs
@@ -274,13 +274,6 @@ generateJumpTableForInstr _ _ = Nothing
 -- -----------------------------------------------------------------------------
 -- Top-level of the instruction selector
 
-stmtsToInstrs ::
-  -- | Cmm Statements
-  [CmmNode O O] ->
-  -- | Resulting instruction
-  NatM InstrBlock
-stmtsToInstrs stmts = concatOL <$> mapM stmtToInstrs stmts
-
 stmtToInstrs ::
   CmmNode e x ->
   -- | Resulting instructions
@@ -305,11 +298,11 @@ stmtToInstrs stmt = do
       where
         ty = cmmExprType platform src
         format = cmmTypeFormat ty
-    CmmBranch id -> genBranch id
+    CmmBranch id -> pure $ unitOL (mkJumpInstr id)
     -- We try to arrange blocks such that the likely branch is the fallthrough
     -- in GHC.Cmm.ContFlowOpt. So we can assume the condition is likely false here.
     CmmCondBranch arg true false _prediction ->
-      genCondBranch true false arg
+      (`snocOL` mkJumpInstr false) <$> genCondJump true arg
     CmmSwitch arg ids -> genSwitch config arg ids
     CmmCall {cml_target = arg} -> genJump arg
     CmmUnwind _regs -> pure nilOL
@@ -1303,12 +1296,7 @@ assignReg_FltCode = assignReg_IntCode
 genJump :: CmmExpr {-the branch target-} -> NatM InstrBlock
 genJump expr = do
   (target, _format, code) <- getSomeReg expr
-  return (code `appOL` unitOL (annExpr expr (J (TReg target))))
-
--- -----------------------------------------------------------------------------
---  Unconditional branches
-genBranch :: BlockId -> NatM InstrBlock
-genBranch = return . toOL . mkJumpInstr
+  return (code `appOL` unitOL (annExpr expr (B (TReg target))))
 
 -- -----------------------------------------------------------------------------
 -- Conditional branches
@@ -1397,23 +1385,6 @@ genCondJump bid expr = do
         MO_U_Le w -> ubcond w ULE
         _ -> pprPanic "RV64.genCondJump:case mop: " (text $ show expr)
     _ -> pprPanic "RV64.genCondJump: " (text $ show expr)
-
--- | Generate conditional branching instructions
---
--- This is basically an "if with else" statement.
-genCondBranch ::
-  -- | the true branch target
-  BlockId ->
-  -- | the false branch target
-  BlockId ->
-  -- | the condition on which to branch
-  CmmExpr ->
-  -- | Instructions
-  NatM InstrBlock
-genCondBranch true false expr =
-  appOL
-    <$> genCondJump true expr
-    <*> genBranch false
 
 -- -----------------------------------------------------------------------------
 --  Generating C calls
@@ -2047,6 +2018,5 @@ makeFarBranches {- only used when debugging -} _platform statics basic_blocks = 
       BCOND {} -> long_bc_jump_size
       B (TBlock _) -> long_b_jump_size
       B (TReg _) -> 1
-      J op -> instr_size (B op)
       BL _ _ -> 1
       J_TBL {} -> 1

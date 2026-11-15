@@ -133,12 +133,12 @@ nativeCodeGen :: forall a . Logger -> ToolSettings -> NCGConfig -> ModLocation -
               -> UniqDSMT IO a
 nativeCodeGen logger ts config modLoc h cmms
  = let platform = ncgPlatform config
-       nCG' :: ( OutputableP Platform statics, Outputable jumpDest, Instruction instr)
-            => NcgImpl statics instr jumpDest -> UniqDSMT IO a
+       nCG' :: ( OutputableP Platform statics, Instruction instr)
+            => NcgImpl statics instr -> UniqDSMT IO a
        nCG' ncgImpl = nativeCodeGen' logger config modLoc ncgImpl h cmms
    in case platformArch platform of
       ArchX86       -> nCG' (X86.ncgX86     config)
-      ArchX86_64    -> nCG' (X86.ncgX86_64  config)
+      ArchX86_64    -> nCG' (X86.ncgX86     config)
       ArchPPC       -> nCG' (PPC.ncgPPC     config)
       ArchPPC_64 _  -> nCG' (PPC.ncgPPC     config)
       ArchS390X     -> panic "nativeCodeGen: No NCG for S390X"
@@ -163,9 +163,8 @@ data NativeGenAcc statics instr
         , ngs_colorStats  :: ![Color.RegAllocStats statics instr]
         , ngs_linearStats :: ![Linear.RegAllocStats]
         , ngs_debug       :: ![DebugBlock]
-        , ngs_labels      :: ![Label]
         , ngs_dwarfFiles  :: !DwarfFiles
-        , ngs_unwinds     :: !(LabelMap [UnwindPoint])
+        , ngs_unwinds     :: ![(Label, [UnwindPoint])]
              -- ^ see Note [Unwinding information in the NCG]
              -- and Note [What is this unwinding business?] in "GHC.Cmm.DebugBlock".
         }
@@ -186,19 +185,19 @@ this happens unwind information must be updated accordingly.
 For this reason, we make the NCG backends responsible for producing
 unwinding tables (with the extractUnwindPoints function in NcgImpl).
 
-We accumulate the produced unwind tables over CmmGroups in the ngs_unwinds
-field of NativeGenAcc. This is a label map which contains an entry for each
-procedure, containing a list of unwinding points (e.g. a label and an associated
-unwinding table).
+We accumulate the produced unwind tables over the procedures of a CmmGroup in
+the ngs_unwinds field of NativeGenAcc. This is a list which contains an entry for
+each block that is emitted, in the order of the code, containing
+a list of unwinding points (e.g. a label and an associated unwinding table).
 
 See also Note [What is this unwinding business?] in "GHC.Cmm.DebugBlock".
 -}
 
-nativeCodeGen' :: (OutputableP Platform statics, Outputable jumpDest, Instruction instr)
+nativeCodeGen' :: (OutputableP Platform statics, Instruction instr)
                => Logger
                -> NCGConfig
                -> ModLocation
-               -> NcgImpl statics instr jumpDest
+               -> NcgImpl statics instr
                -> Handle
                -> CgStream RawCmmGroup a
                -> UniqDSMT IO a
@@ -208,7 +207,7 @@ nativeCodeGen' logger config modLoc ncgImpl h cmms
         -- Pretty if it weren't for the fact that we do lots of little
         -- printDocs here (in order to do codegen in constant space).
         bufh <- liftIO $ newBufHandle h
-        let ngs0 = NGS [] [] [] [] [] [] emptyUFM mapEmpty
+        let ngs0 = NGS [] [] [] [] [] emptyUFM []
         (ngs, a) <- cmmNativeGenStream logger config modLoc ncgImpl bufh cmms ngs0
         _ <- finishNativeGen logger config modLoc bufh ngs
         return a
@@ -269,11 +268,11 @@ finishNativeGen logger config modLoc bufh ngs
                    Opt_D_dump_asm_stats "NCG stats"
                    FormatText
 
-cmmNativeGenStream :: forall statics jumpDest instr a . (OutputableP Platform statics, Outputable jumpDest, Instruction instr)
+cmmNativeGenStream :: forall statics instr a . (OutputableP Platform statics, Instruction instr)
               => Logger
               -> NCGConfig
               -> ModLocation
-              -> NcgImpl statics instr jumpDest
+              -> NcgImpl statics instr
               -> BufHandle
               -> CgStream RawCmmGroup a
               -> NativeGenAcc statics instr
@@ -304,14 +303,14 @@ cmmNativeGenStream logger config modLoc ncgImpl h cmm_stream ngs
 
               -- Link native code information into debug blocks
               -- See Note [What is this unwinding business?] in "GHC.Cmm.DebugBlock".
-              let !ldbgs = cmmDebugLink (ngs_labels ngs') (ngs_unwinds ngs') ndbgs
+              let !ldbgs = cmmDebugLink (ngs_unwinds ngs') ndbgs
                   platform = ncgPlatform config
               unless (null ldbgs) $ liftIO $
                 putDumpFileMaybe logger Opt_D_dump_debug "Debug Infos" FormatText
                   (vcat $ map (pdoc platform) ldbgs)
 
               -- Accumulate debug information for emission in finishNativeGen.
-              let ngs'' = ngs' { ngs_debug = ngs_debug ngs' ++ ldbgs, ngs_labels = [] }
+              let ngs'' = ngs' { ngs_debug = ngs_debug ngs' ++ ldbgs, ngs_unwinds = [] }
               return ngs''
 
           loop cmm_stream' ngs''
@@ -319,11 +318,11 @@ cmmNativeGenStream logger config modLoc ncgImpl h cmm_stream ngs
 
 -- | Do native code generation on all these cmms.
 --
-cmmNativeGens :: forall statics instr jumpDest.
-                 (OutputableP Platform statics, Outputable jumpDest, Instruction instr)
+cmmNativeGens :: forall statics instr.
+                 (OutputableP Platform statics, Instruction instr)
               => Logger
               -> NCGConfig
-              -> NcgImpl statics instr jumpDest
+              -> NcgImpl statics instr
               -> BufHandle
               -> LabelMap DebugBlock
               -> [RawCmmDecl]
@@ -375,15 +374,11 @@ cmmNativeGens logger config ncgImpl h dbgMap = go
            map pprDecl newFileIds ++
            map (pprNatCmmDeclS ncgImpl) native)
 
-        let !labels' = if ncgDwarfEnabled config
-                       then cmmDebugLabels (const True) isMetaInstr native
-                       else []
-            ngs' = ngsStats
+        let ngs' = ngsStats
                       { ngs_imports     = foldl' (flip (:)) (ngs_imports ngs)
                                             (concatMap symbolPtrsOf native)
-                      , ngs_labels      = ngs_labels ngs ++ labels'
                       , ngs_dwarfFiles  = fileIds'
-                      , ngs_unwinds     = ngs_unwinds ngs `mapUnion` unwinds
+                      , ngs_unwinds     = ngs_unwinds ngs ++ unwinds
                       }
         go cmms ngs' (count + 1) us'
 
@@ -403,9 +398,9 @@ emitNativeCode logger config h hdoc sdoc = do
 --      Dumping the output of each stage along the way.
 --      Global conflict graph and NGC stats
 cmmNativeGen
-    :: forall statics instr jumpDest. (Instruction instr, OutputableP Platform statics, Outputable jumpDest)
+    :: forall statics instr. (Instruction instr, OutputableP Platform statics)
     => Logger
-    -> NcgImpl statics instr jumpDest
+    -> NcgImpl statics instr
         -> DUniqSupply
         -> DwarfFiles
         -> LabelMap DebugBlock
@@ -416,12 +411,14 @@ cmmNativeGen
                 , [NatCmmDecl statics instr]                -- native code
                 , [Color.RegAllocStats statics instr]       -- stats for the coloring register allocator
                 , [Linear.RegAllocStats]                    -- stats for the linear register allocators
-                , LabelMap [UnwindPoint]                    -- unwinding information for blocks
+                , [(Label, [UnwindPoint])]                  -- unwinding information for blocks
                 )
 
 cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
  = do
-        let config   = ncgConfig ncgImpl
+        -- bound strictly, as the code generator's state holds it and every read
+        -- of it would enter the thunk
+        let !config  = ncgConfig ncgImpl
         let platform = ncgPlatform config
 
         let proc_name = case cmm of
@@ -511,7 +508,7 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                         = runUniqueDSM usAlloc $
                             case maybe_more_stack of
                             Nothing     -> return alloced
-                            Just amount -> mapM (fmap fst . ncgAllocMoreStack ncgImpl amount) alloced
+                            Just amount -> mapM (ncgAllocMoreStack ncgImpl amount) alloced
 
                 -- dump out what happened during register allocation
                 putDumpFileMaybe logger
@@ -561,15 +558,15 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                               | otherwise  -> snd (weights from) ]
             taken b = mapFindWithDefault (weights b) b fixups
 
-        ---- generate jump tables
-        let tabled      =
-                {-# SCC "generateJumpTables" #-}
-                generateJumpTables ncgImpl alloced
-
         ---- shortcut branches
-        let shorted     =
+        let redirected =
                 {-# SCC "shortcutBranches" #-}
-                shortcutBranches config ncgImpl tabled
+                shortcutBranches config alloced
+
+        ---- generate jump tables, of the destinations that shortcutting left
+        let shorted     =
+                {-# SCC "generateJumpTables" #-}
+                generateJumpTables ncgImpl redirected
 
         ---- sequence blocks
         -- sequenced :: [NatCmmDecl statics instr]
@@ -586,13 +583,26 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
           text "Block sequencing dropped blocks:" <> ppr dropped
 
         -- generate unwinding information from cmm
-        let unwinds :: BlockMap [UnwindPoint]
-            unwinds =
-                {-# SCC "unwindingInfo" #-}
-                foldl' addUnwind mapEmpty sequenced
-              where
-                addUnwind acc proc =
-                    acc `mapUnion` computeUnwinding config ncgImpl proc
+        --
+        -- In general we would need to push unwinding information down the
+        -- block-level call-graph to ensure that we fully account for all
+        -- relevant register writes within a procedure.
+        --
+        -- However, the only unwinding information that we care about in GHC is for
+        -- Sp. The fact that GHC.Cmm.LayoutStack already ensures that we have unwind
+        -- information at the beginning of every block of the Cmm means that there
+        -- is no need to perform this sort of push-down for these. BUG: the moves
+        -- of a fixup block of the allocator run under the rules of the block
+        -- placed before it.
+        let !unwinds
+              | ncgDwarfEnabled config
+              = {-# SCC "unwindingInfo" #-} seqList points points
+              | otherwise = []
+            -- evaluated, or it would keep the code alive
+            points = [ seqList uws (lbl, uws)
+                     | CmmProc _ _ _ (ListGraph blocks) <- sequenced
+                     , BasicBlock lbl instrs <- blocks
+                     , let uws = extractUnwindPoints ncgImpl instrs ]
 
         return  ( us_seq
                 , fileIds'
@@ -601,30 +611,6 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                 , linearStats
                 , unwinds
                 )
-
--- | Compute unwinding tables for the blocks of a procedure
-computeUnwinding :: Instruction instr
-                 => NCGConfig
-                 -> NcgImpl statics instr jumpDest
-                 -> NatCmmDecl statics instr
-                    -- ^ the native code generated for the procedure
-                 -> LabelMap [UnwindPoint]
-                    -- ^ unwinding tables for all points of all blocks of the
-                    -- procedure
-computeUnwinding config _ _
-  | not (ncgDwarfEnabled config) = mapEmpty
-computeUnwinding _ _ (CmmData _ _)   = mapEmpty
-computeUnwinding _ ncgImpl (CmmProc _ _ _ (ListGraph blks)) =
-    -- In general we would need to push unwinding information down the
-    -- block-level call-graph to ensure that we fully account for all
-    -- relevant register writes within a procedure.
-    --
-    -- However, the only unwinding information that we care about in GHC is for
-    -- Sp. The fact that GHC.Cmm.LayoutStack already ensures that we have unwind
-    -- information at the beginning of every block means that there is no need
-    -- to perform this sort of push-down.
-    mapFromList [ (blk_lbl, extractUnwindPoints ncgImpl instrs)
-                | BasicBlock blk_lbl instrs <- blks ]
 
 
 -- | Build a doc for all the imports.
@@ -677,7 +663,7 @@ makeImportsDoc config imports
 -- Analyzes all native code and generates data sections for all jump
 -- table instructions.
 generateJumpTables
-        :: NcgImpl statics instr jumpDest
+        :: NcgImpl statics instr
         -> [NatCmmDecl statics instr] -> [NatCmmDecl statics instr]
 generateJumpTables ncgImpl xs = concatMap f xs
     where f p@(CmmProc _ _ _ (ListGraph xs)) = p : concatMap g xs
@@ -687,87 +673,54 @@ generateJumpTables ncgImpl xs = concatMap f xs
 -- -----------------------------------------------------------------------------
 -- Shortcut branches
 
--- Note [No asm-shortcutting on Darwin]
--- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
--- Asm-shortcutting may produce relative references to symbols defined in
--- other compilation units. This is not something that MachO relocations
--- support (see #21972). For this reason we disable the optimisation on Darwin.
--- We do so in the backend without a warning since this flag is enabled by
--- `-O2`.
+-- | Redirect each jump to a block that only jumps on to the block that jump
+-- leads to, and drop the block: Note [What is shortcutting] in
+-- "GHC.Cmm.ContFlowOpt".
 --
--- Another way to address this issue would be to rather implement a
--- PLT-relocatable jump-table strategy. However, this would only benefit Darwin
--- and does not seem worth the effort as this optimisation generally doesn't
--- offer terribly great benefits.
-
+-- A block that only jumps out of the procedure stays. With -fPIC or -fPIE
+-- a jump table could not name its destination instead: the entries are relative
+-- to a block's label (Note [Jump tables] in "GHC.CmmToAsm.X86.CodeGen"), and
+-- the assembler rejects the difference of labels in two sections or modules
+-- (#28138, #21972). Few jumps and entries lead to such a block.
 shortcutBranches
-        :: forall statics instr jumpDest. (Outputable jumpDest)
+        :: Instruction instr
         => NCGConfig
-        -> NcgImpl statics instr jumpDest
         -> [NatCmmDecl statics instr]
         -> [NatCmmDecl statics instr]
 
-shortcutBranches config ncgImpl tops
+shortcutBranches config tops
   | ncgEnableShortcutting config
-    -- See Note [No asm-shortcutting on Darwin]
-  , not $ osMachOTarget $ platformOS $ ncgPlatform config
-  = map (apply_mapping ncgImpl mapping) tops'
+  , not (mapNull cuts)
+  = map redirect tops
   | otherwise
   = tops
   where
-    (tops', mappings) = mapAndUnzip (build_mapping ncgImpl) tops
-    mapping = mapUnions mappings :: LabelMap jumpDest
+    -- The destination of each block that only jumps to a block, but for the meta
+    -- instructions that -g adds. Not of a procedure's first block or one with
+    -- an info table, which are entered from elsewhere, too.
+    jumps :: LabelMap BlockId
+    jumps = mapFromList
+      [ (id, dest) | CmmProc info _ _ (ListGraph (_ : blocks)) <- tops
+                   , BasicBlock id insns <- blocks
+                   , [insn] <- [dropWhile isMetaInstr insns]
+                   , [dest] <- [jumpDestsOfInstr insn]
+                   , not (mapMember id info) ]
 
-build_mapping :: forall instr t d statics jumpDest.
-                 NcgImpl statics instr jumpDest
-              -> GenCmmDecl d (LabelMap t) (ListGraph instr)
-              -> (GenCmmDecl d (LabelMap t) (ListGraph instr)
-                 ,LabelMap jumpDest)
-build_mapping _ top@(CmmData _ _) = (top, mapEmpty)
-build_mapping _ (CmmProc info lbl live (ListGraph []))
-  = (CmmProc info lbl live (ListGraph []), mapEmpty)
-build_mapping ncgImpl (CmmProc info lbl live (ListGraph (head:blocks)))
-  = (CmmProc info lbl live (ListGraph (head : reverse others)), mapping)
-        -- drop the shorted blocks, but don't ever drop the first one,
-        -- because it is pointed to by a global label.
-  where
-    -- find all the blocks that just consist of a jump that can be
-    -- shorted.
-    -- Don't completely eliminate loops here -- that can leave a dangling jump!
-    shortcut_blocks :: [(BlockId, jumpDest)]
-    (_, shortcut_blocks, others) =
-        foldl' split (setEmpty :: LabelSet, [], []) blocks
-    split (s, shortcut_blocks, others) b@(BasicBlock id [insn])
-        | Just jd <- canShortcut ncgImpl insn
-        , Just dest <- getJumpDestBlockId ncgImpl jd
-        , not (has_info id)
-        , (setMember dest s) || dest == id -- loop checks
-        = (s, shortcut_blocks, b : others)
-    split (s, shortcut_blocks, others) (BasicBlock id [insn])
-        | Just dest <- canShortcut ncgImpl insn
-        , not (has_info id)
-        = (setInsert id s, (id,dest) : shortcut_blocks, others)
-    split (s, shortcut_blocks, others) other = (s, shortcut_blocks, other : others)
+    -- Where these jumps end. A block whose jumps run into a cycle stays.
+    cuts :: LabelMap BlockId
+    cuts = mapMapMaybe (follow (mapSize jumps)) jumps
+    follow :: Int -> BlockId -> Maybe BlockId
+    follow n dest = case mapLookup dest jumps of
+      Nothing           -> Just dest
+      Just next | n > 0 -> follow (n - 1) next
+      _                 -> Nothing
 
-    -- do not eliminate blocks that have an info table
-    has_info l = mapMember l info
-
-    -- build a mapping from BlockId to JumpDest for shorting branches
-    mapping = mapFromList shortcut_blocks
-
-apply_mapping :: NcgImpl statics instr jumpDest
-              -> LabelMap jumpDest
-              -> GenCmmDecl statics h (ListGraph instr)
-              -> GenCmmDecl statics h (ListGraph instr)
-apply_mapping ncgImpl ufm (CmmData sec statics)
-  = CmmData sec (shortcutStatics ncgImpl (\bid -> mapLookup bid ufm) statics)
-apply_mapping ncgImpl ufm (CmmProc info lbl live (ListGraph blocks))
-  = CmmProc info lbl live (ListGraph $ map short_bb blocks)
-  where
-    short_bb (BasicBlock id insns) = BasicBlock id $! map short_insn insns
-    short_insn i = shortcutJump ncgImpl (\bid -> mapLookup bid ufm) i
-                 -- shortcutJump should apply the mapping repeatedly,
-                 -- just in case we can short multiple branches.
+    redirect (CmmProc info lbl live (ListGraph blocks))
+      = CmmProc info lbl live $ ListGraph
+          [ BasicBlock id $! map (`patchJumpInstr` end) insns
+          | BasicBlock id insns <- blocks, not (mapMember id cuts) ]
+    redirect top = top
+    end dest = mapFindWithDefault dest dest cuts
 
 -- -----------------------------------------------------------------------------
 -- Instruction selection
