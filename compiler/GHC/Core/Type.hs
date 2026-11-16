@@ -56,7 +56,6 @@ module GHC.Core.Type (
         splitForAllTyCoVar_maybe, splitForAllTyCoVar,
         splitForAllTyVar_maybe, splitForAllCoVar_maybe,
         splitPiTy_maybe, splitPiTy, splitPiTys, splitUninstantiatedValArgTys,
-        getRuntimeArgTys,
         mkTyConBindersPreferAnon,
         mkPiTy, mkPiTys,
         piResultTy, piResultTys,
@@ -234,7 +233,6 @@ import GHC.Core.Coercion.Axiom
 import {-# SOURCE #-} GHC.Core.Coercion
    ( isReflexiveCo
    , coercionRKind, coercionType
-   , topNormaliseNewType_maybe
    )
 
 -- friends:
@@ -1612,47 +1610,6 @@ splitUninstantiatedValArgTys ty = go ty
     go (FunTy { ft_arg = arg, ft_res = res }) = arg : go res
     go ty | Just ty' <- coreView ty = go ty'
     go _ = []
-
--- | Extracts a list of run-time arguments from a function type,
--- looking through newtypes to the right of arrows.
---
--- Examples:
---
--- @
---    newtype Identity a = I a
---
---    getRuntimeArgTys (Int -> Bool -> Double) == [(Int, FTF_T_T), (Bool, FTF_T_T)]
---    getRuntimeArgTys (Identity Int -> Bool -> Double) == [(Identity Int, FTF_T_T), (Bool, FTF_T_T)]
---    getRuntimeArgTys (Int -> Identity (Bool -> Identity Double)) == [(Int, FTF_T_T), (Bool, FTF_T_T)]
---    getRuntimeArgTys (forall a. Show a => Identity a -> a -> Int -> Bool)
---             == [(Show a, FTF_C_T), (Identity a, FTF_T_T),(a, FTF_T_T),(Int, FTF_T_T)]
--- @
---
--- Note that, in the last case, the returned types might mention an out-of-scope
--- type variable. This function is used only when we really care about the /kinds/
--- of the returned types, so this is OK.
---
--- **Warning**: this function can return an infinite list. For example:
---
--- @
---   newtype N a = MkN (a -> N a)
---   getRuntimeArgTys (N a) == repeat (a, FTF_T_T)
--- @
-getRuntimeArgTys :: Type -> [(Scaled Type, FunTyFlag)]
-getRuntimeArgTys = go
-  where
-    go :: Type -> [(Scaled Type, FunTyFlag)]
-    go (ForAllTy _ res)
-      = go res
-    go (FunTy { ft_mult = w, ft_arg = arg, ft_res = res, ft_af = af })
-      = (Scaled w arg, af) : go res
-    go ty
-      | Just ty' <- coreView ty
-      = go ty'
-      | Just (_,ty') <- topNormaliseNewType_maybe ty
-      = go ty'
-      | otherwise
-      = []
 
 invisibleBndrCount :: Type -> Int
 -- Returns the number of leading invisible forall'd binders in the type

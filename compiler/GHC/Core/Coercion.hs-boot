@@ -32,10 +32,6 @@ coercionRKind :: HasDebugCallStack => Coercion -> Type
 coercionRole  :: Coercion -> Role
 coercionType  :: Coercion -> Type
 
-topNormaliseNewType_maybe :: Type -> Maybe (Coercion, Type)
-  -- used to look through newtypes to the right of
-  -- function arrows, in 'GHC.Core.Type.getRuntimeArgTys'
-
 assertGoodForAllCo :: HasDebugCallStack
                    => TyCoVar -> ForAllTyFlag -> ForAllTyFlag
                    -> KindMCoercion -> Coercion -> a -> a
