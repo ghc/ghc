@@ -34,6 +34,7 @@
 #endif
 
 #include "Rts.h"
+#include "Clock.h"
 
 #if defined(linux_HOST_OS)
 #include <unistd.h>
@@ -50,6 +51,7 @@
 
 #include "RtsUtils.h"
 #include "Task.h"
+#include "posix/OSThreads.h"
 
 #if HAVE_STRING_H
 #include <string.h>
@@ -143,7 +145,8 @@
  *   It avoids doing an extra call to get the current time.
  *
  * We have the common platform-independent API waitConditionTimedRelative
- * (which is straightforward to implement on win32 too).
+ * (which is straightforward to implement on win32 too) and an extra posix
+ * specific one waitConditionTimedAbsolute.
  *
  * For waitConditionTimedRelative we pick the first supported method
  * 1. pthread_cond_timedwait_relative_np: this catches old macOS but is also
@@ -151,6 +154,12 @@
  * 2. pthread_cond_clockwait
  * 3. pthread_condattr_setclock in initCondition
  * 4. pthread_cond_timedwait using the real time clock and conversions.
+ *
+ * For waitConditionTimedAbsolute we pick:
+ * 1. pthread_cond_clockwait
+ * 2. pthread_condattr_setclock in initCondition
+ * 3. pthread_cond_timedwait_relative_np using absolute to relative conversion
+ * 4. pthread_cond_timedwait using unpleasant clock conversions
  */
 
 
@@ -247,6 +256,91 @@ waitConditionTimedRelative(Condition *cond, Mutex *mutex, Time timeout)
         barf("pthread_cond_timedwait failed");
     }
 }
+
+static bool
+waitConditionTimedAbsoluteMONOTONIC(Condition* cond, Mutex* mutex, Time expiry_mono)
+{
+  // See Note [Posix condition variable clocks]
+#if defined(HAVE_PTHREAD_COND_CLOCKWAIT) || defined(HAVE_PTHREAD_CONDATTR_SETCLOCK)
+    struct timespec ts = {
+        .tv_sec  = expiry_mono / 1000000000,
+        .tv_nsec = expiry_mono % 1000000000
+    };
+#if defined(HAVE_PTHREAD_COND_CLOCKWAIT)
+    int ret = pthread_cond_clockwait(cond, mutex, CLOCK_MONOTONIC, &ts);
+#else
+    // We rely on initCondition having set the clock to CLOCK_MONOTONIC
+    int ret = pthread_cond_timedwait(cond, mutex, &ts);
+#endif
+
+#elif defined(HAVE_PTHREAD_COND_TIMEDWAIT_RELATIVE_NP)
+    Time now_mono = getProcessElapsedTime();
+    Time timeout  = stg_max(expiry_mono - now_mono,0);
+    struct timespec ts = {
+        .tv_sec  = timeout / 1000000000,
+        .tv_nsec = timeout % 1000000000
+    };
+    int ret = pthread_cond_timedwait_relative_np(cond, mutex, &ts);
+
+#else
+// For now we fail in this configuration rather than using this completely
+// untested fallback implementation.
+#error No pthread_cond_timedwait with monotonic clock available. This may be doable though. Please file a ticket with platform details.
+#if 0
+    // Fall back to unpleasant time calculations to convert from the monotonic
+    // to the real time clock.
+    struct timespec now_real_ts, now_mono_ts;
+    CHECK(clock_gettime(CLOCK_REALTIME,  &now_real_ts) == 0);
+    // Use the same monotonic time source as the rest of the RTS:
+    CHECK(clock_gettime(CLOCK_MONOTONIC, &now_mono_ts) == 0);
+    Time now_real    = SecondsToTime(now_real_ts.tv_sec)
+                          + NSToTime(now_real_ts.tv_nsec);
+    Time now_mono    = SecondsToTime(now_mono_ts.tv_sec)
+                          + NSToTime(now_mono_ts.tv_nsec);
+    Time delta       = expiry_mono - now_mono;
+    Time expiry_real = now_real + delta;
+
+    struct timespec ts = {
+        .tv_sec  = expiry_real / 1000000000,
+        .tv_nsec = expiry_real % 1000000000
+    };
+    int ret = pthread_cond_timedwait(cond, mutex, &ts);
+#endif
+#endif
+    switch (ret) {
+    case ETIMEDOUT:
+        return false;
+    case 0:
+        return true;
+    default:
+        barf("pthread_cond_timedwait failed");
+    }
+}
+
+bool
+waitConditionTimedAbsolute(Condition* cond, Mutex* mutex, Time expiry_mono)
+{
+    if (RTS_CLOCK_MONOTONIC == CLOCK_MONOTONIC) {
+        return waitConditionTimedAbsoluteMONOTONIC(cond, mutex, expiry_mono);
+
+    } else {
+        // Fall back to unpleasant time calculations to convert from the RTS_MONOTONIC clock
+        // to the system's MONOTONIC clock.
+        struct timespec now_sys_ts, now_rts_ts;
+        CHECK(clock_gettime(CLOCK_MONOTONIC,  &now_sys_ts) == 0);
+        CHECK(clock_gettime(RTS_CLOCK_MONOTONIC, &now_rts_ts) == 0);
+        Time now_sys     = SecondsToTime(now_sys_ts.tv_sec)
+                             + NSToTime(now_sys_ts.tv_nsec);
+        Time now_rts     = SecondsToTime(now_rts_ts.tv_sec)
+                             + NSToTime(now_rts_ts.tv_nsec);
+        // We clamp in case we read a much larger `now_rts_ts`, e.g. after a suspend.
+        Time delta       = stg_max(expiry_mono - now_rts, 0);
+        Time expiry_sys  = now_sys + delta;
+
+        return waitConditionTimedAbsoluteMONOTONIC(cond, mutex, expiry_sys);
+    }
+}
+
 
 void
 yieldThread(void)
