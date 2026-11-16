@@ -15,7 +15,7 @@ import Common
 import GHC
 import GHC.Driver.Env (hscInterp)
 import GHC.Driver.Session (gopt_set, GeneralFlag (..))
-import GHC.Runtime.Interpreter (Interp (..))
+import GHC.Runtime.Interpreter (Interp (..), SafeInterp (..))
 
 import Control.Monad.IO.Class (liftIO)
 import Data.Maybe (isJust)
@@ -32,7 +32,7 @@ main = do
     setContext [ IIDecl (simpleImportDecl (mkModuleName "A"))
                , IIDecl (simpleImportDecl (mkModuleName "B")) ]
 
-    interp <- hscInterp <$> getSession
+    SafeInterp interp <- hscInterp <$> getSession
     report "object suffixes swapped" (isJust (interpObjSuffix interp))
 
     evalInt "g" >>= report "g = f + 1, with f = 1"
