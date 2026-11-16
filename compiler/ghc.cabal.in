@@ -419,6 +419,7 @@ Library
         GHC.Core.Stats
         GHC.Core.Subst
         GHC.Core.Tidy
+        GHC.Core.TopNormalise
         GHC.CoreToIface
         GHC.CoreToStg
         GHC.CoreToStg.Prep

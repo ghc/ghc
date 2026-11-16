@@ -30,10 +30,9 @@ import GHC.Prelude
 
 import GHC.Types.Basic (Arity, RepArity)
 import GHC.Core.DataCon
-import GHC.Core.Coercion
 import GHC.Core.TyCon
-import GHC.Core.TyCon.RecWalk
 import GHC.Core.TyCo.Rep
+import GHC.Core.TopNormalise ( TopNormaliser(..), topNormaliseTypeX )
 import GHC.Core.Type
 import {-# SOURCE #-} GHC.Builtin.WiredIn.Types ( anyTypeOfKind
   , vecRepDataConTyCon
@@ -96,36 +95,15 @@ isNvUnaryRep _ = False
 -- representation of a type (#26695). That's what 'typePrimRep' is for.
 unwrapType :: Type -> Type
 unwrapType ty
-  | Just (_, unwrapped)
-      <- topNormaliseTypeX stepper mappend inner_ty
-  = unwrapped
-  | otherwise
-  = inner_ty
+  = maybe ty snd $ topNormaliseTypeX normaliser (\ _ _ -> ()) ty
   where
-    inner_ty = go ty
-
-    go t | Just t' <- coreView t = go t'
-    go (ForAllTy _ t)            = go t
-    go (CastTy t _)              = go t
-    go t                         = t
-
-    -- cf. GHC.Core.Coercion.unwrapNewTypeStepper
-    stepper :: RecTcChecker -> TyCon -> [Type] -> NormaliseStepResult ()
-    stepper rec_nts tc tys
-      -- Unwrap newtypes.
-      | Just (ty', _) <- instNewTyCon_maybe tc tys
-      = step ty'
-      -- Look through unary classes.
-      | Just (_cls, dc) <- isUnaryClassTyCon_maybe tc
-      , [Scaled _ ty'] <- dataConInstArgTys dc tys
-      = step ty'
-      | otherwise
-      = NS_Done
-      where
-        step ty' =
-          case checkRecTc rec_nts tc of
-            Just rec_nts' -> NS_Step rec_nts' (go ty') ()
-            Nothing       -> NS_Abort -- fell into a loop (e.g. recursive newtypes)
+    normaliser = TopNormaliser
+      { tn_cast       = Just (\ _ -> ())
+      , tn_forAll     = Just (\ _ -> ())
+      , tn_newtype    = Just (\ _ _ _ _ -> ())
+      , tn_unaryClass = Just (\ _ _ _ -> ())
+      , tn_family     = Nothing
+      }
 
 -- | Count the arity of a function post-unarisation, including zero-width arguments.
 --

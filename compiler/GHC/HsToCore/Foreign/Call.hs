@@ -28,6 +28,7 @@ import GHC.Core.DataCon
 import GHC.Core.Type
 import GHC.Core.Multiplicity
 import GHC.Core.Coercion
+import GHC.Core.TopNormalise ( topNormaliseNewType_maybe )
 import GHC.Core.TyCon
 import GHC.Core.Predicate( tyCoVarsOfTypeWellScoped )
 

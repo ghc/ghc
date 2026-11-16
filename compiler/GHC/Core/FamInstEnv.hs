@@ -44,6 +44,7 @@ import GHC.Core.Coercion
 import GHC.Core.Coercion.Axiom
 import GHC.Core.Reduction
 import GHC.Core.RoughMap
+import GHC.Core.TopNormalise ( TopNormaliser(..), topNormaliseTypeX )
 import GHC.Core.FVs( orphNamesOfAxiomLHS )
 
 import GHC.Builtin.WiredIn.TypeLits( tryMatchFam )
@@ -1422,26 +1423,26 @@ topNormaliseType_maybe :: FamInstEnvs -> Type -> Maybe Reduction
 -- Always operates homogeneously: the returned type has the same kind as the
 -- original type, and the returned coercion is always homogeneous.
 topNormaliseType_maybe env ty
-  = do { ((co, mkind_co), nty) <- topNormaliseTypeX stepper combine ty
+  = do { ((co, mkind_co), nty) <- topNormaliseTypeX normaliser combine ty
        ; let hredn = mkHetReduction (mkReduction co nty) mkind_co
        ; return $ homogeniseHetRedn Representational hredn }
   where
-    stepper = unwrapNewTypeStepper' `composeSteppers` tyFamStepper
-
     combine (c1, mc1) (c2, mc2) = (c1 `mkTransCo` c2, mc1 `mkTransMCo` mc2)
-
-    unwrapNewTypeStepper' :: NormaliseStepper (Coercion, MCoercionN)
-    unwrapNewTypeStepper' rec_nts tc tys
-      = (, MRefl) <$> unwrapNewTypeStepper rec_nts tc tys
 
     -- The 'MCoercionN' is a kind coercion relating the original type's kind
     -- to the normalised type's kind
-    tyFamStepper :: NormaliseStepper (Coercion, MCoercionN)
-    tyFamStepper rec_nts tc tys  -- Try to step a type/data family
-      = case topReduceTyFamApp_maybe env tc tys of
-          Just (HetReduction (Reduction co rhs) res_co)
-            -> NS_Step rec_nts rhs (co, res_co)
-          _ -> NS_Done
+    normaliser :: TopNormaliser (Coercion, MCoercionN)
+    normaliser = TopNormaliser
+      { tn_cast       = Nothing
+      , tn_forAll     = Nothing
+      , tn_newtype    = Just (\ _ _ _ co -> (co, MRefl))
+      , tn_unaryClass = Nothing
+      , tn_family     = Just reduce_fam_app
+      }
+
+    reduce_fam_app tc tys  -- Try to step a type/data family
+      = do { HetReduction (Reduction co rhs) res_co <- topReduceTyFamApp_maybe env tc tys
+           ; return (rhs, (co, res_co)) }
 
 ---------------
 -- | Try to simplify a type-family application, by *one* step

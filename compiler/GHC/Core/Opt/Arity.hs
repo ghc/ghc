@@ -66,6 +66,7 @@ import GHC.Core.Multiplicity
 import GHC.Core.Subst    as Core
 import GHC.Core.Type     as Type
 import GHC.Core.Coercion as Type
+import GHC.Core.TopNormalise ( topNormaliseNewType_maybe )
 import GHC.Core.TyCo.Compare( eqType, eqTypeIgnoringMultiplicity )
 
 import GHC.Types.Demand

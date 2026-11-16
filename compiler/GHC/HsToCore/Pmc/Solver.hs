@@ -74,7 +74,6 @@ import GHC.Core.ConLike
 import GHC.Core.DataCon
 import GHC.Core.PatSyn
 import GHC.Core.TyCon
-import GHC.Core.TyCon.RecWalk
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.WiredIn.Types
 import GHC.Core.TyCo.Rep
@@ -82,8 +81,8 @@ import GHC.Core.TyCo.Subst (elemSubst)
 import GHC.Core.Type
 import GHC.Tc.Solver   (tcNormalise, tcCheckGivens, tcCheckWanteds)
 import GHC.Core.Unify    (tcMatchTy)
-import GHC.Core.Coercion
 import GHC.Core.Reduction
+import GHC.Core.TopNormalise ( TopNormaliser(..), topNormaliseTypeX )
 import GHC.HsToCore.Monad hiding (foldlM)
 import GHC.Tc.Instance.Family
 import GHC.Core.FamInstEnv
@@ -344,7 +343,7 @@ pmTopNormaliseType (TySt _ inert) typ = {-# SCC "pmTopNormaliseType" #-} do
   -- Now we look with topNormaliseTypeX through type and data family
   -- applications and newtypes, which tcNormalise does not do.
   -- See also 'TopNormaliseTypeResult'.
-  pure $ case topNormaliseTypeX (stepper env) comb typ' of
+  pure $ case topNormaliseTypeX (normaliser env) comb typ' of
     Nothing                -> NormalisedByConstraints typ'
     Just ((ty_f,tm_f), ty) -> HadRedexes src_ty newtype_dcs core_ty
       where
@@ -367,28 +366,19 @@ pmTopNormaliseType (TySt _ inert) typ = {-# SCC "pmTopNormaliseType" #-} do
     -- comb performs the concatenation, for both lists.
     comb (tyf1, tmf1) (tyf2, tmf2) = (tyf1 . tyf2, tmf1 . tmf2)
 
-    stepper env = newTypeStepper `composeSteppers` tyFamStepper env
-
-    -- A 'NormaliseStepper' that unwraps newtypes, careful not to fall into
-    -- a loop. If it would fall into a loop, it produces 'NS_Abort'.
-    newTypeStepper :: NormaliseStepper ([Type] -> [Type], [(Type, DataCon, Type)] -> [(Type, DataCon, Type)])
-    newTypeStepper rec_nts tc tys
-      | Just (ty', _co) <- instNewTyCon_maybe tc tys
-      , let orig_ty = TyConApp tc tys
-      = case checkRecTc rec_nts tc of
-          Just rec_nts' -> let tyf = (orig_ty:)
-                               tmf = ((orig_ty, tyConSingleDataCon tc, ty'):)
-                           in  NS_Step rec_nts' ty' (tyf, tmf)
-          Nothing       -> NS_Abort
-      | otherwise
-      = NS_Done
-
-    tyFamStepper :: FamInstEnvs -> NormaliseStepper ([Type] -> [Type], a -> a)
-    tyFamStepper env rec_nts tc tys  -- Try to step a type/data family
-      = case topReduceTyFamApp_maybe env tc tys of
-          Just (HetReduction (Reduction _ rhs) _)
-            -> NS_Step rec_nts rhs ((rhs:), id)
-          _ -> NS_Done
+    normaliser :: FamInstEnvs
+               -> TopNormaliser ([Type] -> [Type], [(Type, DataCon, Type)] -> [(Type, DataCon, Type)])
+    normaliser env = TopNormaliser
+      { tn_cast       = Nothing
+      , tn_forAll     = Nothing
+      , tn_newtype    = Just $ \ tc tys ty' _co ->
+          let orig_ty = TyConApp tc tys
+          in ((orig_ty:), ((orig_ty, tyConSingleDataCon tc, ty'):))
+      , tn_unaryClass = Nothing
+      , tn_family     = Just $ \ tc tys ->  -- Try to step a type/data family
+          do { HetReduction (Reduction _ rhs) _ <- topReduceTyFamApp_maybe env tc tys
+             ; return (rhs, ((rhs:), id)) }
+      }
 
 -- | Returns 'True' if the argument 'Type' is a fully saturated application of
 -- a closed type constructor.

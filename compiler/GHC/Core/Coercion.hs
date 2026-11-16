@@ -30,6 +30,7 @@ module GHC.Core.Coercion (
         mkAxInstCo, mkUnbranchedAxInstCo,
         mkAxInstRHS, mkUnbranchedAxInstRHS,
         mkAxInstLHS, mkUnbranchedAxInstLHS,
+        instNewTyCon_maybe,
         mkPiCo, mkPiCos, mkCoCast,
         mkSymCo, mkTransCo,
         mkSelCo, mkSelCoResRole, getNthFun, selectFromType, mkLRCo,
@@ -51,11 +52,6 @@ module GHC.Core.Coercion (
         castCoercionKind, castCoercionKind1, castCoercionKind2,
 
         -- ** Decomposition
-        instNewTyCon_maybe,
-
-        NormaliseStepper, NormaliseStepResult(..), composeSteppers, unwrapNewTypeStepper,
-        topNormaliseNewType_maybe, topNormaliseTypeX,
-
         decomposeCo, decomposeFunCo,
         decomposePiCos, decomposePiCosK,
         getCoVar_maybe,
@@ -144,7 +140,6 @@ import GHC.Core.TyCo.Make
 import GHC.Core.Type
 import GHC.Core.Predicate( mkNomEqPred, mkReprEqPred )
 import GHC.Core.TyCon
-import GHC.Core.TyCon.RecWalk
 import GHC.Core.Coercion.Axiom
 
 import GHC.Types.Var
@@ -829,7 +824,18 @@ mkAxInstLHS ax index tys cos
 mkUnbranchedAxInstLHS :: CoAxiom Unbranched -> [Type] -> [Coercion] -> Type
 mkUnbranchedAxInstLHS ax = mkAxInstLHS ax 0
 
--- | Make a coercion from a coercion hole
+-- | If `instNewTyCon_maybe T ts = Just (rep_ty, co)`
+--   then `co :: T ts ~R# rep_ty`
+--
+-- Checks for a newtype, and for being saturated
+instNewTyCon_maybe :: TyCon -> [Type] -> Maybe (Type, Coercion)
+instNewTyCon_maybe tc tys
+  | Just (tvs, ty, co_tc) <- unwrapNewTyConEtad_maybe tc  -- Check for newtype
+  , tvs `leLength` tys                                    -- Check saturated enough
+  = Just (applyTysX tvs ty tys, mkUnbranchedAxInstCo Representational co_tc tys [])
+  | otherwise
+  = Nothing
+
 --------------------
 {- Note [mkSelCo precondition]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1394,133 +1400,6 @@ fco to be Refl.  In that case we do NOT want to get some terrible composition
 of mkLeftCoherenceCo and mkRightCoherenceCo, which is what castCoercionKind2
 has to do in its full generality.  See #18413.
 -}
-
-{-
-%************************************************************************
-%*                                                                      *
-            Newtypes and type normalisation
-%*                                                                      *
-%************************************************************************
--}
-
--- | If `instNewTyCon_maybe T ts = Just (rep_ty, co)`
---   then `co :: T ts ~R# rep_ty`
---
--- Checks for a newtype, and for being saturated
-instNewTyCon_maybe :: TyCon -> [Type] -> Maybe (Type, Coercion)
-instNewTyCon_maybe tc tys
-  | Just (tvs, ty, co_tc) <- unwrapNewTyConEtad_maybe tc  -- Check for newtype
-  , tvs `leLength` tys                                    -- Check saturated enough
-  = Just (applyTysX tvs ty tys, mkUnbranchedAxInstCo Representational co_tc tys [])
-  | otherwise
-  = Nothing
-
--- | A function to check if we can reduce a type by one step. Used
--- with 'topNormaliseTypeX'.
-type NormaliseStepper ev = RecTcChecker
-                         -> TyCon     -- tc
-                         -> [Type]    -- tys
-                         -> NormaliseStepResult ev
-
--- | The result of stepping in a normalisation function.
--- See 'topNormaliseTypeX'.
-data NormaliseStepResult ev
-  -- | Nothing more to do.
-  = NS_Done
-  -- | We exceeded the maximum stepper depth (e.g. recursive newtypes).
-  -- Give up.
-  | NS_Abort
-  -- | We stepped, yielding a new type.
-  | NS_Step
-      RecTcChecker
-      Type
-      ev -- ^ evidence; usually a coercion @co :: old_type ~ new_type@
-  deriving stock (Functor, Foldable, Traversable)
-
-instance Outputable ev => Outputable (NormaliseStepResult ev) where
-  ppr NS_Done           = text "NS_Done"
-  ppr NS_Abort          = text "NS_Abort"
-  ppr (NS_Step _ ty ev) = sep [text "NS_Step", ppr ty, ppr ev]
-
--- | Try one stepper and then try the next, if the first doesn't make
--- progress.
--- So if it returns NS_Done, it means that both steppers are satisfied
-composeSteppers :: NormaliseStepper ev -> NormaliseStepper ev
-                -> NormaliseStepper ev
-composeSteppers step1 step2 rec_nts tc tys
-  = case step1 rec_nts tc tys of
-      success@(NS_Step {}) -> success
-      NS_Done              -> step2 rec_nts tc tys
-      NS_Abort             -> NS_Abort
-
--- | A 'NormaliseStepper' that unwraps newtypes, careful not to fall into
--- a loop. If it would fall into a loop, it produces 'NS_Abort'.
-unwrapNewTypeStepper :: NormaliseStepper Coercion
-unwrapNewTypeStepper rec_nts tc tys
-  | Just (ty', co) <- instNewTyCon_maybe tc tys
-  = -- pprTrace "unNS" (ppr tc <+> ppr (getUnique tc) <+> ppr tys $$ ppr ty' $$ ppr rec_nts) $
-    case checkRecTc rec_nts tc of
-      Just rec_nts' -> NS_Step rec_nts' ty' co
-      Nothing       -> NS_Abort
-
-  | otherwise
-  = NS_Done
-
--- | A general function for normalising the top-level of a type. It continues
--- to use the provided 'NormaliseStepper' until that function fails, and then
--- this function returns. The roles of the coercions produced by the
--- 'NormaliseStepper' must all be the same, which is the role returned from
--- the call to 'topNormaliseTypeX'.
---
--- Typically @ev@ is 'Coercion'.
---
--- If @topNormaliseTypeX step plus ty@ returns @Just (ev, ty')@
--- then @ty ~ev1~ t1 ~ev2~ t2 ... ~evn~ ty'@
--- and @ev = ev1 `plus` ev2 `plus` ... `plus` evn@.
---
--- If it returns Nothing it means that no newtype unwrapping could happen.
-topNormaliseTypeX :: NormaliseStepper ev
-                  -> (ev -> ev -> ev)
-                  -> Type -> Maybe (ev, Type)
-topNormaliseTypeX stepper plus ty
- | Just (tc, tys) <- splitTyConApp_maybe ty
- -- SPJ: The default threshold for initRecTc is 100 which is extremely dangerous
- --      for certain type synonyms, we should think about reducing it (see #20990)
- , NS_Step rec_nts ty' ev <- stepper initRecTc tc tys
- = go rec_nts ev ty'
- | otherwise
- = Nothing
- where
-    go rec_nts ev ty
-      | Just (tc, tys) <- splitTyConApp_maybe ty
-      = case stepper rec_nts tc tys of
-          NS_Step rec_nts' ty' ev' -> go rec_nts' (ev `plus` ev') ty'
-          NS_Done  -> Just (ev, ty)
-          NS_Abort -> Nothing
-
-      | otherwise
-      = Just (ev, ty)
-
-topNormaliseNewType_maybe :: Type -> Maybe (Coercion, Type)
--- ^ Sometimes we want to look through a @newtype@ and get its associated coercion.
--- This function strips off @newtype@ layers enough to reveal something that isn't
--- a @newtype@.  Specifically, here's the invariant:
---
--- > topNormaliseNewType_maybe rec_nts ty = Just (co, ty')
---
--- then (a)  @co : ty ~R ty'@.
---      (b)  ty' is not a newtype.
---
--- The function returns @Nothing@ for non-@newtypes@,
--- or unsaturated applications
---
--- This function does *not* look through type families, because it has no access to
--- the type family environment. If you do have that at hand, consider to use
--- topNormaliseType_maybe, which should be a drop-in replacement for
--- topNormaliseNewType_maybe
--- If topNormliseNewType_maybe ty = Just (co, ty'), then co : ty ~R ty'
-topNormaliseNewType_maybe ty
-  = topNormaliseTypeX unwrapNewTypeStepper mkTransCo ty
 
 {-
 %************************************************************************
