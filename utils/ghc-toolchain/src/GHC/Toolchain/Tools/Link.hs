@@ -27,6 +27,7 @@ data CcLink = CcLink { ccLinkProgram :: Program
                      , ccLinkSupportsSingleModule :: Bool
                      , ccLinkIsGnu :: Bool
                      , ccLinkSupportsVerbatimNamespace :: Bool
+                     , ccLinkSupportsThreads :: Bool
                      }
     deriving (Read, Eq, Ord)
 
@@ -41,6 +42,7 @@ instance Show CcLink where
     , ", ccLinkSupportsSingleModule = " ++ show ccLinkSupportsSingleModule
     , ", ccLinkIsGnu = " ++ show ccLinkIsGnu
     , ", ccLinkSupportsVerbatimNamespace = " ++ show ccLinkSupportsVerbatimNamespace
+    , ", ccLinkSupportsThreads = " ++ show ccLinkSupportsThreads
     , "}"
     ]
 
@@ -77,9 +79,10 @@ findCcLink target ld progOpt ldOverride archOs cc readelf ar ranlib = checking "
   checkBfdCopyBug archOs cc readelf ccLinkProgram
   ccLinkProgram <- addPlatformDepLinkFlags archOs cc ccLinkProgram
   ccLinkSupportsVerbatimNamespace <- linkSupportsVerbatimNamespace cc ar ranlib ccLinkProgram
+  ccLinkSupportsThreads <- checkSupportsThreads cc ccLinkProgram
   let ccLink = CcLink {ccLinkProgram, ccLinkSupportsNoPie,
                        ccLinkSupportsCompactUnwind, ccLinkSupportsFilelist,
-                       ccLinkSupportsSingleModule, ccLinkIsGnu, ccLinkSupportsVerbatimNamespace}
+                       ccLinkSupportsSingleModule, ccLinkIsGnu, ccLinkSupportsVerbatimNamespace, ccLinkSupportsThreads}
   ccLink <- linkRequiresNoFixupChains archOs cc ccLink
   ccLink <- linkRequiresNoWarnDuplicateLibraries archOs cc ccLink
   return ccLink
@@ -142,6 +145,14 @@ linkSupportsVerbatimNamespace cc ar ranlib ccLink = (<|> pure False) $ checking 
      , "}"
      ]
 
+checkSupportsThreads :: Cc -> Program -> M Bool
+checkSupportsThreads cc ccLink = checking "whether the cc linker supports --threads" $
+  withTempDir $ \dir -> do
+    let test_o  = dir </> "test.o"
+    let test = dir </> "test"
+    compileC cc test_o "int main() { return 0; }"
+    exitCode <- runProgram ccLink ["--threads=1", test_o, "-o", test]
+    return (isSuccess exitCode)
 
 linkSupportsTarget :: ArchOS -> Cc -> String -> Program -> M Program
 -- Javascript toolchain provided by emsdk just ignores --target flag so
@@ -419,4 +430,3 @@ linkRequiresNoWarnDuplicateLibraries archOs cc ccLink
       let ccLink' = over (_ccLinkProgram % _prgFlags) (++["-Wl,-no_warn_duplicate_libraries"]) ccLink
        in (ccLink' <$ checkLinkWorks cc (ccLinkProgram ccLink')) <|> return ccLink
   | otherwise = return ccLink
-

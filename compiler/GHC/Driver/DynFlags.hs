@@ -196,6 +196,9 @@ data DynFlags = DynFlags {
     -- ^ The number of modules to compile in parallel
     --   If unspecified, compile with a single job.
 
+  maxLinkThreads        :: Maybe Word,  -- ^ Maximum amount of threads to allow a single linker invocation to use.
+                                        -- @Nothing@ means we use the linker default.
+
   enableTimeStats       :: Bool,        -- ^ Enable RTS timing statistics?
   ghcHeapSize           :: Maybe Int,   -- ^ The heap size to set.
 
@@ -588,6 +591,8 @@ defaultDynFlags mySettings =
         strictnessBefore        = [],
 
         parMakeCount            = Nothing,
+
+        maxLinkThreads          = Just 1, -- Only use 1 thread by default for linking.
 
         enableTimeStats         = False,
         ghcHeapSize             = Nothing,

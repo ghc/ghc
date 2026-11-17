@@ -1129,6 +1129,10 @@ dynamic_flags_deps = [
                  -- result of getNumProcessors
   , make_ord_flag defGhcFlag "jsem" $ hasArg $ \f d -> d { parMakeCount = Just (ParMakeSemaphore f) }
 
+  , make_ord_flag defGhcFlag "max-linker-threads" $ hasArg $ \f d -> case f of
+      0 -> d { maxLinkThreads = Nothing } -- 0 indicates that we should follow the linker's default
+      n -> d { maxLinkThreads = Just (maxLinkThreads n) }
+
   , make_ord_flag defFlag "instantiated-with"   (sepArg setUnitInstantiations)
   , make_ord_flag defFlag "this-component-id"   (sepArg setUnitInstanceOf)
 

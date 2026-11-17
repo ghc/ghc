@@ -25,5 +25,7 @@ data LinkerConfig = LinkerConfig
   , linkerFilter      :: [String] -> [String] -- ^ Output filter
   , linkerSupportsCompactUnwind :: !Bool  -- ^ Does the linker support compact unwind
   , linkerIsGnuLd     :: !Bool            -- ^ Is it GNU LD (used for gc-sections support)
+  , linkerMaxThreads  :: Maybe Word
+  -- ^ The maximum amount of concurrency that the linker is allowed to use.
+  -- @Nothing@ means we defer to the linker's default behaviour.
   }
-

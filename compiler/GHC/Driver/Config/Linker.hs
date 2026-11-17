@@ -55,6 +55,10 @@ initLinkerConfig dflags =
     , linkerFilter      = ld_filter
     , linkerSupportsCompactUnwind = toolSettings_ldSupportsCompactUnwind (toolSettings dflags)
     , linkerIsGnuLd     = toolSettings_ldIsGnuLd (toolSettings dflags)
+    , linkerMaxThreads  =
+        if toolSettings_ldSupportsThreads (toolSettings dflags)
+          then maxLinkThreads dflags
+          else Nothing
     }
 
 {- Note [Solaris linker]
@@ -92,4 +96,3 @@ ld: warning: symbol referencing errors
   if we see "Undefined" and later "ld: warning:..." then we omit all
   text between (including) the marks. Otherwise we copy the whole output.
 -}
-

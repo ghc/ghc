@@ -172,6 +172,7 @@ AC_DEFUN([PREP_TARGET_FILE],[
     PREP_BOOLEAN([LdIsGNULd])
     PREP_BOOLEAN([LdSupportsVerbatimNamespace])
     PREP_BOOLEAN([LdHasNoCompactUnwind])
+    PREP_BOOLEAN([LdSupportsThreads])
     PREP_BOOLEAN([TargetHasSubsectionsViaSymbols])
     PREP_BOOLEAN([Unregisterised])
     PREP_BOOLEAN([TablesNextToCode])
@@ -211,6 +212,7 @@ AC_DEFUN([PREP_TARGET_FILE],[
     PREP_LIST([CONF_GCC_LINKER_OPTS_STAGE0])
 
     PREP_BOOLEAN([LdHasNoCompactUnwind_STAGE0])
+    PREP_BOOLEAN([LdSupportsThreads_STAGE0])
     PREP_BOOLEAN([LdIsGNULd_STAGE0])
     PREP_BOOLEAN([LdHasFilelist_STAGE0])
     PREP_BOOLEAN([CONF_GCC_SUPPORTS_NO_PIE_STAGE0])

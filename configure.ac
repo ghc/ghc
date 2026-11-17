@@ -193,6 +193,7 @@ if test "$WithGhc" != ""; then
 
 
   BOOTSTRAPPING_GHC_INFO_FIELD([LdHasNoCompactUnwind_STAGE0],[ld supports compact unwind])
+  BOOTSTRAPPING_GHC_INFO_FIELD([LdSupportsThreads_STAGE0],[ld supports compact --threads])
   BOOTSTRAPPING_GHC_INFO_FIELD([LdIsGNULd_STAGE0],[ld is GNU ld])
   BOOTSTRAPPING_GHC_INFO_FIELD([LdHasFilelist_STAGE0],[ld supports filelist])
 
@@ -487,6 +488,7 @@ FP_PROG_LD_IS_GNU
 FP_PROG_LD_NO_COMPACT_UNWIND
 FP_PROG_LD_FILELIST
 FP_PROG_LD_SINGLE_MODULE
+FP_PROG_LD_THREADS
 
 
 dnl ** Which nm to use?

@@ -28,6 +28,7 @@ Target
 , ccLinkSupportsSingleModule = True
 , ccLinkIsGnu = @LdIsGNULd_STAGE0Bool@
 , ccLinkSupportsVerbatimNamespace = False
+, ccLinkSupportsThreads = @LdSupportsThreads_STAGE0Bool@
 }
 
 , tgtAr = Ar
