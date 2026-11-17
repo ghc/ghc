@@ -117,7 +117,7 @@ getFlavourName = askOracle (FlavourName ())
 --   when no explicit @--flavour@ is passed. It then applies any
 --   potential setting update specified on the command line or in a
 --   <build root>/hadrian.settings file, using @k = v@ or @k += v@ style
---   syntax. See Note [Hadrian settings] at the bottom of this file.
+--   syntax. See Note [Hadrian settings] in Flavour.hs.
 flavour :: Action Flavour
 flavour = do
     flavourName <- getFlavourName
