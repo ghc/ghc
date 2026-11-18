@@ -1,0 +1,15 @@
+section: ghc-lib
+synopsis: Move value arguments, contexts and ``forall``s into ``HsConDeclGADTDetails``
+issues: #27425
+mrs: !17013
+
+description:
+  GHC Proposal #402 "Stable GADT constructor syntax" requires prefix GADT constructors to
+  allow mixed value arguments, contexts and ``forall``s, while record GADT constructors
+  should not allow that.
+
+  Layout of value arguments, contexts and ``forall``s was changed  in accordance with
+  this proposal: they were moved into ``HsConDeclGADTDetails`` type. They're represented
+  as a list of ``HsGadtConSigPart`` for prefix GADT constructors, and as a ``Maybe (LHsContext pass)``
+  for record GADT constructors - because they're only allowed to have an outer ``forall`` and
+  a single context list.
