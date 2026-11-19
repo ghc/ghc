@@ -10,8 +10,6 @@
 
 #pragma once
 
-#include "BeginPrivate.h"
-
 /* See Note [GC During Idle Time] */
 
 #if defined(HAVE_PREEMPTION)
@@ -51,5 +49,3 @@ Time getNextIdleGcDelayTime(void);
 void notifyIdleGcIdle(void);
 
 #endif
-
-#include "EndPrivate.h"

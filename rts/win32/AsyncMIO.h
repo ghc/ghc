@@ -12,8 +12,6 @@
 
 #include "Rts.h"
 
-#include "BeginPrivate.h"
-
 #if !defined(THREADED_RTS)
 extern unsigned int
 addIORequest(int   fd,
@@ -32,5 +30,3 @@ extern void abandonRequestWait(void);
 #endif
 
 extern HsInt rts_EINTR(void);
-
-#include "EndPrivate.h"

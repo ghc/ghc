@@ -7,8 +7,6 @@
 
 #pragma once
 
-#include "BeginPrivate.h"
-
 /*
  * Console control handlers lets an application handle Ctrl+C, Ctrl+Break etc.
  * in Haskell under Win32. Akin to the Unix signal SIGINT.
@@ -35,4 +33,9 @@ extern int rts_waitConsoleHandlerCompletion(void);
 
 #endif /* THREADED_RTS */
 
-#include "EndPrivate.h"
+/*
+ * Function: finiUserSignals()
+ *
+ * Tear down and shut down user signal processing.
+ */
+extern RTS_PUBLIC void finiUserSignals(void);

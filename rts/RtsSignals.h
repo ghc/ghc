@@ -13,8 +13,6 @@
 
 #if defined(RTS_USER_SIGNALS)
 
-#include "BeginPrivate.h"
-
 /*
  * Function: initUserSignals()
  *
@@ -48,7 +46,4 @@ void finiUserSignals(void);
 #if !defined(THREADED_RTS)
 void startPendingSignalHandlers(Capability *cap);
 #endif
-
-#include "EndPrivate.h"
-
 #endif /* RTS_USER_SIGNALS */
