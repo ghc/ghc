@@ -12,8 +12,6 @@
 
 #include "IdleGC.h" // To get definition of THREADED_IDLEGC
 
-#include "BeginPrivate.h"
-
 bool syncDelayTimeout(CapIOManager *iomgr, StgTSO *tso, HsInt us_delay);
 
 void syncDelayCancelTimeout(CapIOManager *iomgr, StgTSO *tso);
@@ -71,6 +69,3 @@ void adjustTimeoutForIdleGc(Time *timeout,                /* in/out */
 
 void handleIdleGcTimeout(int idlegc_status, bool *interrupt);
 #endif
-
-#include "EndPrivate.h"
-
