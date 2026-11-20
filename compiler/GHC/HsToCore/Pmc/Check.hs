@@ -143,10 +143,11 @@ checkGrd grd = CA $ \inc -> case grd of
                         , cr_uncov = mempty
                         , cr_approx = Precise }
   -- Con: Fall through on x ≁ K and refine with x ~ K ys and type info
+  -- See Note [Strictness of pattern synonym matches] in GHC.HsToCore.Pmc.Solver
   PmCon x con tvs dicts args -> do
-    !div <- if isPmAltConMatchStrict con
-      then addPhiCtNablas inc (PhiBotCt x)
-      else pure mempty
+    !div <- if isPmAltConMatchStrict con == Just False
+      then pure mempty                     -- mempty is the smallest set, so ...
+      else addPhiCtNablas inc (PhiBotCt x) -- ... this case is sound for Nothing
     !matched <- addPhiCtNablas inc (PhiConCt x con tvs (map evVarPred dicts) args)
     !uncov   <- addPhiCtNablas inc (PhiNotConCt x con)
     tracePm "check:Con" $ vcat

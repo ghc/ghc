@@ -538,7 +538,7 @@ This distinction becomes apparent in #17248:
 
 If we treat Newtypes like we treat regular DataCons, we would mark the third
 clause as redundant, which clearly is unsound. The solution:
-1. 'isPmAltConMatchStrict' returns False for newtypes, indicating that a
+1. 'isPmAltConMatchStrict' returns @Just False@ for newtypes, indicating that a
    newtype match is lazy.
 2. When we find @x ~ T2 y@, transfer all constraints on @x@ (which involve @⊥@)
    to @y@, similar to what 'equate' does, and don't add a @x ≁ ⊥@ constraint.
@@ -547,6 +547,109 @@ clause as redundant, which clearly is unsound. The solution:
 3. Immediately reject when we find @x ≁ T2@.
 Handling of Newtypes is also described in the Appendix of the Lower Your Guards paper,
 where you can find the solution in a perhaps more digestible format.
+
+Note [Strictness of pattern synonym matches]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A match on a data constructor K is strict.
+That is, it forces the match variable x, so both x ~ K and x ≁ K imply x ≁ ⊥.
+However, a match on a pattern synonym P is not always strict. The matcher of P
+may run arbitrary code that does or does not force x.
+Consider the following example, featuring a complete set of lazy pattern
+synonyms (#17357):
+
+  pattern F, T :: a
+  pattern F <- (const False -> True)   -- never matches
+  pattern T <- (const True  -> True)   -- always matches
+  {-# COMPLETE F, T :: Void #-}
+
+  g :: Void -> ()
+  g F = ()
+  g T = ()
+
+Note that F is lazy, so `g undefined` reaches the second clause of `g`.
+Hence it would be unsound to report it as redundant, which is what we did prior
+to fixing #17357.
+
+The fix is for isPmAltConMatchStrict to return Nothing for pattern synonyms like
+F, indicating uncertainty, and then to handle that uncertainty.
+This Note documents
+
+1. How the pattern match checker handles the uncertainty, and
+2. How it recovers precision for the pattern synonym case through assumptions
+   about user-written COMPLETE pragmas.
+
+How to handle uncertainty in isPmAltConMatchStrict
+--------------------------------------------------
+Recall that isPmAltConMatchStrict returns `Just True` for data constructors
+(strict) and `Just False` for newtype constructors (lazy). These are the cases
+to which we compare how to handle the uncertain `Nothing` case below.
+
+* The divergent set during checking (the PmCon case of 'checkGrd') is the same
+  as for a strict (e.g., data constructor) match.
+  That is, there we handle `Nothing` just like `Just True`, which is
+  conservative: enlarging the diverging set is always a sound over-approximation.
+  The lazy `Just False` case (e.g., newtypes) returns the empty diverging set.
+
+* In 'addConCt' during inhabitation testing, x ~ P behaves lazily like a newtype.
+  That is, x ~ P does not also imply x ≁ ⊥ as it would for data constructors.
+  Bottom stays a valid inhabitant.
+
+* In 'addNotConCt' during inhabitation testing, x ≁ P removes P from the
+  residual COMPLETE set like the data constructor case, but it keeps models
+  with x ~ ⊥.
+
+How COMPLETE pragmas rule out ⊥
+-------------------------------
+The strategy above means that no match on P will ever rule out ⊥ as an
+inhabitant. Consequently, we would report `g` in the initial example as
+incomplete even though the user declared any match on T and F as COMPLETE!
+Thus, we need to consider how COMPLETE pragmas interact with this new strategy.
+The interaction happens in the \(⊢_{Bot}\) rule ('instBot') of the inhabitation
+test, based on the following contract of COMPLETE sets.
+
+Definition:
+
+* A member P of a COMPLETE set C *can still match* x iff no match of P
+  against x failed so far, and the provided constraints of P are consistent
+  with the type of x.
+
+* A COMPLETE set C is *active* on a match variable x iff a previous match of
+  a member P of C against x failed.
+
+Then the contract is:
+
+> Let C be an active COMPLETE set on a match variable x.
+> If x is ⊥, then *some* member of C can still match x.
+
+In other words, if we know x ≁ P for *one* member P of C and also know that no
+other member P' of C can match x, then x ≁ ⊥.
+
+Consider example `g` above: After the first match on `F`, the COMPLETE set {T,
+F} becomes active for the match variable. After the second clause, all members
+of the active COMPLETE set {T, F} failed to match x; hence x ≁ ⊥. Since
+{T, F} has no non-⊥ inhabitant either, the match is exhaustive.
+
+The "C is active" constraint is important for an example like the following:
+
+  data G a where { G1' :: G Int; G2' :: G Bool }
+  pattern G1 :: () => (a ~ Int) => G a
+  pattern G1 = G1'
+  pattern G2 :: () => (a ~ Bool) => G a
+  pattern G2 = G2'
+  {-# COMPLETE G1, G2 #-}
+
+  h :: G Char -> Int
+  h F = 1   -- Not matched: p where p is not one of {F}
+
+Neither `G1` nor `G2` can match x at `G Char`, but `h undefined` falls through
+`F`, so the match is incomplete. Since the COMPLETE set {G1, G2} is not active,
+⊥ stays an inhabitant of x, and the checker reports the missing pattern.
+
+The implementation exploits this contract in one place only:
+the \(⊢_{Bot}\) rule of the inhabitation test ('instBot').
+There, we test all residual complete sets that have lost at least one member
+for residual non-bottom inhabitants ('instCompleteSets').
+These are *exactly* the active COMPLETE sets.
 -}
 
 -------------------------
@@ -729,7 +832,7 @@ addNotConCt nabla x nalt = do
     -- otherwise return updated entry and `Just x'` if `x` should be marked dirty,
     -- where `x'` is the representative of `x`.
     go :: VarInfo -> MaybeT DsM (Maybe Id, VarInfo)
-    go vi@(VI x' pos neg _ rcm) = do
+    go vi@(VI x' pos neg bot rcm) = do
       -- 1. Bail out quickly when nalt contradicts a solution
       let contradicts nalt sol = eqPmAltCon (paca_con sol) nalt == Equal
       guard (not (any (contradicts nalt) pos))
@@ -741,8 +844,10 @@ addNotConCt nabla x nalt = do
             -- See Note [Completeness checking with required Thetas]
             | hasRequiredTheta nalt  = neg
             | otherwise              = extendPmAltConSet neg nalt
-      massert (isPmAltConMatchStrict nalt)
-      let vi' = vi{ vi_neg = neg', vi_bot = IsNotBot }
+      -- See Note [Strictness of pattern synonym matches]
+      let bot' | Just True <- isPmAltConMatchStrict nalt = IsNotBot
+               | otherwise                               = bot
+      let vi' = vi{ vi_neg = neg', vi_bot = bot' }
       -- 3. Make sure there's at least one other possible constructor
       mb_rcm' <- lift (markMatched nalt rcm)
       pure $ case mb_rcm' of
@@ -796,8 +901,9 @@ addConCt nabla@MkNabla{ nabla_tm_st = ts@TmSt{ ts_facts=env } } x alt tvs args =
             MaybeBot -> pure (nabla_with MaybeBot)
             IsBot    -> addBotCt (nabla_with MaybeBot) y
             IsNotBot -> addNotBotCt (nabla_with MaybeBot) y
-        _ -> assert (isPmAltConMatchStrict alt )
-             pure (nabla_with IsNotBot) -- strict match ==> not ⊥
+        _ | Just True <- isPmAltConMatchStrict alt -> pure (nabla_with IsNotBot) -- strict match ==> not ⊥
+          -- See Note [Strictness of pattern synonym matches]
+          | otherwise                              -> pure (nabla_with bot)
 
 equateTys :: [Type] -> [Type] -> [PhiCt]
 equateTys ts us =
@@ -1373,12 +1479,27 @@ varNeedsTesting old_ty_st MkNabla{nabla_ty_st=new_ty_st} vi = do
 --     avoids doing unnecessary work.
 instantiate :: Int -> Nabla -> VarInfo -> MaybeT DsM VarInfo
 instantiate fuel nabla vi = {-# SCC "instantiate" #-}
-  (instBot fuel nabla vi <|> instCompleteSets fuel nabla vi)
+  (instBot fuel nabla vi <|> instResidualCompleteSets fuel nabla vi)
 
--- | The \(⊢_{Bot}\) rule from the paper
+-- | The residual COMPLETE sets from pragmas that lost a member.
+-- When one of them has no inhabitant, the variable is not ⊥.
+-- See Note [Strictness of pattern synonym matches].
+matchedPragmaSets :: VarInfo -> DsM DsCompleteMatches
+matchedPragmaSets VI{ vi_rcm = rcm } = case rcm_pragmas rcm of
+  Nothing        -> pure []
+  Just residuals -> do
+    originals <- dsGetCompleteMatches
+    let lost_member orig res = sizeUniqDSet (cmConLikes res) < sizeUniqDSet (cmConLikes orig)
+    pure [ res | (orig, res) <- zip originals residuals, lost_member orig res ]
+
+-- | The \(⊢_{Bot}\) rule from the paper, with the premise that each residual
+-- COMPLETE set from a pragma that lost a member has an inhabitant.
+-- See Note [Strictness of pattern synonym matches].
 instBot :: Int -> Nabla -> VarInfo -> MaybeT DsM VarInfo
-instBot _fuel nabla vi = {-# SCC "instBot" #-} do
+instBot fuel nabla vi = {-# SCC "instBot" #-} do
   _nabla' <- addBotCt nabla (vi_id vi)
+  matched <- lift (matchedPragmaSets vi)
+  _nabla'' <- instCompleteSets fuel nabla (vi_id vi) matched
   pure vi
 
 addNormalisedTypeMatches :: Nabla -> Id -> DsM (ResidualCompleteMatches, Nabla)
@@ -1410,12 +1531,17 @@ splitReprTyConApp_maybe env ty =
 -- inhabitant, the whole thing is uninhabited. It returns the updated 'VarInfo'
 -- where all the attempted ConLike instantiations have been purged from the
 -- 'ResidualCompleteMatches', which functions as a cache.
-instCompleteSets :: Int -> Nabla -> VarInfo -> MaybeT DsM VarInfo
-instCompleteSets fuel nabla vi = {-# SCC "instCompleteSets" #-} do
+instResidualCompleteSets :: Int -> Nabla -> VarInfo -> MaybeT DsM VarInfo
+instResidualCompleteSets fuel nabla vi = {-# SCC "instResidualCompleteSets" #-} do
   let x = vi_id vi
   (rcm, nabla) <- lift (addNormalisedTypeMatches nabla x)
-  nabla <- foldM (\nabla cls -> instCompleteSet fuel nabla x cls) nabla (getRcm rcm)
+  nabla <- instCompleteSets fuel nabla x (getRcm rcm)
   pure (lookupVarInfo (nabla_tm_st nabla) x)
+
+-- | Finds an inhabitant of @x@ in each of the given COMPLETE sets, as per
+-- 'instCompleteSet'.
+instCompleteSets :: Int -> Nabla -> Id -> DsCompleteMatches -> MaybeT DsM Nabla
+instCompleteSets fuel nabla x = foldM (\nabla cs -> instCompleteSet fuel nabla x cs) nabla
 
 anyConLikeSolution :: (ConLike -> Bool) -> [PmAltConApp] -> Bool
 anyConLikeSolution p = any (go . paca_con)
@@ -1986,7 +2112,10 @@ generateInhabitingPatterns mode (x:xs) n nabla = do
             Just clss -> do
               -- Try each COMPLETE set.
               nablass' <- forM clss (instantiate_cons y rep_ty xs n newty_nabla)
-              if any null nablass' && vi_bot vi /= IsNotBot
+              bot_possible <- if any null nablass'
+                then isJust <$> runMaybeT (instBot initFuel newty_nabla vi)
+                else pure False
+              if bot_possible
               then generateInhabitingPatterns mode xs n newty_nabla -- bot is still possible. Display a wildcard!
               else do
                 -- Pick the residual COMPLETE set with the smallest cost (see 'completeSetCost').

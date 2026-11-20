@@ -1,0 +1,19 @@
+section: compiler
+synopsis: The pattern-match checker no longer assumes that a match on a pattern synonym evaluates the scrutinee
+issues: #28014 #17357
+mrs: !17033
+
+description: {
+  The matcher of a pattern synonym can leave the scrutinee unevaluated. For
+  example, ``pattern F <- (const False -> True)`` never matches and never
+  evaluates the scrutinee. The pattern-match checker now handles such pattern
+  synonyms soundly.
+
+  The checker uses ``COMPLETE`` pragmas to keep its precision. When the
+  scrutinee fails to match a member of a ``COMPLETE`` set, and no member of the
+  set can still match, the checker concludes that the scrutinee is not bottom.
+
+  Outside of a ``COMPLETE`` set, the checker reports fewer redundant clauses
+  and bangs. For example, with ``pattern J x = Just x``, it does not report the
+  bang in ``f (J _) = 1; f !_ = 2``.
+}
