@@ -1,0 +1,17 @@
+section: ghc-lib
+synopsis: Asynchronous ``evalStmt`` and ``resumeStmt`` results must now be awaited explicitly with ``waitThreadResult``
+issues: #28228
+mrs: !17082
+
+description: {
+  ``evalStmt`` and ``resumeStmt`` from ``GHC.Runtime.Interpreter`` no longer
+  block waiting for the evaluation result. This allows API users to use the
+  multi-threaded debugging capabilities, e.g. resuming many threads without
+  blocking and then only later waiting for the main result. GHCi's interface is
+  not adapted to the multi-threaded debugging capabilities yet. Namely:
+  - ``evalStmt`` returns the ``ForeignRef ThreadId`` of the evaluation thread
+    and ``resumeStmt`` returns ``()``.
+  - New ``waitThreadResult`` awaits the result or a breakpoint of an
+    interpreter thread, redirecting asynchronous exceptions such as ``^C`` at
+    the interpreter thread, to give it a chance to clean up.
+}

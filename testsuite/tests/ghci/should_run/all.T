@@ -16,13 +16,12 @@ test('T3171',
       combined_output],
      makefile_test, [])
 
-# Only non-flaky after !17082 makes iserv ignore signals
-# test('T3171ext',
-#      [when(opsys('mingw32'),skip),
-#       req_interp,
-#       unless(config.have_ext_interp, skip),
-#       combined_output],
-#      makefile_test, [])
+test('T3171ext',
+     [when(opsys('mingw32'),skip),
+      req_interp,
+      unless(config.have_ext_interp, skip),
+      combined_output],
+     makefile_test, [])
 
 test('T3171nosandbox',
      [when(opsys('mingw32'),skip),
@@ -45,14 +44,13 @@ test('ForceInterrupt',
       combined_output],
      makefile_test, [])
 
-# Only non-flaky after !17082 makes iserv ignore signals
-# test('ForceInterruptExt',
-#      [when(opsys('mingw32'),skip),
-#       req_interp,
-#       unless(config.have_ext_interp, skip),
-#       extra_files(['ForceInterrupt.script']),
-#       combined_output],
-#      makefile_test, [])
+test('ForceInterruptExt',
+     [when(opsys('mingw32'),skip),
+      req_interp,
+      unless(config.have_ext_interp, skip),
+      extra_files(['ForceInterrupt.script']),
+      combined_output],
+     makefile_test, [])
 
 test('ghcirun004', just_ghci, compile_and_run, [''])
 test('T8377',      just_ghci, compile_and_run, [''])

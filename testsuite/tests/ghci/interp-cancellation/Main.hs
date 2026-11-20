@@ -10,7 +10,7 @@ module Main (main) where
 
 import Control.Concurrent (forkIO, killThread, threadDelay)
 import Control.Concurrent.MVar (newMVar, readMVar)
-import Control.Exception (SomeException, bracket, handle, uninterruptibleMask)
+import Control.Exception (SomeException, bracket, handle)
 import Control.Monad (replicateM, unless, void)
 import Data.Binary (Binary)
 import qualified Data.ByteString.Char8 as BC
@@ -109,9 +109,7 @@ runServer [wfd, rfd, notifyFd, goFd] = do
   goH     <- readGhcHandle ReadMode  goFd
   prepareGateHandles [notifyH, goH]
   pipe <- mkPipeFromHandles inh outh
-  -- As in 'defaultServer': we cannot take an async exception while
-  -- communicating, or we lose sync in the protocol.
-  uninterruptibleMask $ \restore -> serv False (gateHook notifyH goH) pipe restore
+  serv False (gateHook notifyH goH) pipe
 runServer args =
   die $ "server: expected <write-fd> <read-fd> <notify-fd> <go-fd>, got "
           ++ unwords args
