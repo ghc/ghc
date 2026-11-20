@@ -43,6 +43,7 @@ module GHC.Runtime.Eval (
         ) where
 
 import GHC.Prelude
+import GHC.Conc
 
 import GHC.Driver.Monad
 import GHC.Driver.Main
@@ -186,7 +187,7 @@ execOptions = ExecOptions
   , execWrap = EvalThis -- just run the statement, don't wrap it in anything
   }
 
--- | Run a statement in the current interactive context.
+-- | Run a statement in the current interactive context, as a new thread in the interpreter.
 execStmt
   :: GhcMonad m
   => String             -- ^ a statement (bind or expression)
@@ -229,15 +230,16 @@ execStmt' stmt stmt_text ExecOptions{..} = do
         updateFixityEnv fix_env
 
         let eval_opts = initEvalOpts idflags' (enableGhcStepMode execSingleStep)
-        status <- liftIO $ evalStmt interp eval_opts (execWrap hval)
+        main_tid <- liftIO $ evalStmt interp eval_opts (execWrap hval)
 
         let ic = hsc_IC hsc_env
             bindings = (ic_tythings ic, ic_gre_cache ic)
 
             size = ghciHistSize idflags'
 
+        status <- liftIO $ waitThreadResult interp main_tid eval_opts main_tid
         handleRunStatus execSingleStep eval_opts stmt_text bindings ids
-                        status (emptyHistory size)
+                        status (emptyHistory size) main_tid
 
 runDecls :: GhcMonad m => String -> m [TyThing]
 runDecls = runDeclsWithLocation "<interactive>" 1
@@ -300,8 +302,10 @@ handleRunStatus :: GhcMonad m
                 -> [Id]
                 -> EvalStatus [ForeignHValue]
                 -> BoundedList History
+                -> ForeignRef ThreadId
+                -- ^ The thread started by evalStmt to run this evaluation
                 -> m ExecResult
-handleRunStatus step eval_opts expr bindings final_ids status history0 = do
+handleRunStatus step eval_opts expr bindings final_ids status history0 main_tid = do
   hsc_env <- getSession
   let
     interp = hscInterp hsc_env
@@ -342,6 +346,7 @@ handleRunStatus step eval_opts expr bindings final_ids status history0 = do
           , resumeDecl = "<exception thrown>"
           , resumeCCS = ccs
           , resumeHistoryIx = 0
+          , resumeMainThread = main_tid
           }
         hsc_env2 = pushResume hsc_env1 resume
 
@@ -389,19 +394,24 @@ handleRunStatus step eval_opts expr bindings final_ids status history0 = do
             , resumeDecl = decl
             , resumeCCS = ccs
             , resumeHistoryIx = 0
+            , resumeMainThread = main_tid
             }
           hsc_env2 = pushResume hsc_env1 resume
         setSession hsc_env2
         return (ExecBreak break_ids (Just ibi) resume)
       else do
-        -- resume with the same step type
-        status <- liftIO $ GHCi.resumeStmt interp eval_opts resume_ctxt_fhv
-        history <- if not tracing then pure history0 else do
-          history1 <- liftIO $ mkHistory hug apStack_fhv ibi
-          let !history' = history1 `consBL` history0
-                -- history is strict, otherwise our BoundedList is pointless.
-          return history'
-        handleRunStatus step eval_opts expr bindings final_ids status history
+        (status, history) <- liftIO $ do
+          -- resume with the same step type
+          GHCi.resumeStmt interp eval_opts resume_ctxt_fhv
+          -- Redirect exceptions to the resumed thread, but await the main thread:
+          status <- waitThreadResult interp resume_ctxt_fhv eval_opts main_tid
+          history <- if not tracing then pure history0 else do
+            history1 <- mkHistory hug apStack_fhv ibi
+            let !history' = history1 `consBL` history0
+                  -- history is strict, otherwise our BoundedList is pointless.
+            return history'
+          return (status, history)
+        handleRunStatus step eval_opts expr bindings final_ids status history main_tid
  where
   tracing | RunAndLogSteps <- step = True
           | otherwise              = False
@@ -447,7 +457,9 @@ resumeExec step mbCnt r = do
            , resumeApStack = apStack
            , resumeBreakpointId = mb_brkpt
            , resumeSpan = span
-           , resumeHistory = hist } ->
+           , resumeHistory = hist
+           , resumeMainThread = main_tid
+           } ->
          do
           -- When the user specified a break ignore count, set it
           -- in the interpreter
@@ -456,17 +468,19 @@ resumeExec step mbCnt r = do
             _ -> return ()
 
           let eval_opts = initEvalOpts dflags (enableGhcStepMode step)
-          status <- liftIO $ GHCi.resumeStmt interp eval_opts fhv
+          status <- liftIO $ do
+            GHCi.resumeStmt interp eval_opts fhv
+            waitThreadResult interp fhv eval_opts main_tid
           let prevHistoryLst = fromListBL 50 hist
               hug = hsc_HUG hsc_env
-              hist' = case mb_brkpt of
+          hist_val <- case mb_brkpt of
                  Nothing -> pure prevHistoryLst
                  Just bi
                    | breakHere False step span -> do
                       hist1 <- liftIO (mkHistory hug apStack bi)
                       return $ hist1 `consBL` fromListBL 50 hist
                    | otherwise -> pure prevHistoryLst
-          handleRunStatus step eval_opts expr bindings final_ids status =<< hist'
+          handleRunStatus step eval_opts expr bindings final_ids status hist_val main_tid
 
 setupBreakpoint :: GhcMonad m => SafeInterp -> InternalBreakpointId -> Int -> m ()   -- #19157
 setupBreakpoint interp ibi cnt = do
@@ -1278,7 +1292,8 @@ compileParsedExprRemote expr@(L loc _) = withSession $ \hsc_env -> do
   updateFixityEnv fix_env
   -- Only this expression's result is expected, never another thread's break
   let eval_opts = (initEvalOpts dflags EvalStepNone) { readAllBreaks = False }
-  status <- liftIO $ evalStmt interp eval_opts (EvalThis hvals_io)
+  main_tid <- liftIO $ evalStmt interp eval_opts (EvalThis hvals_io)
+  status   <- liftIO $ waitThreadResult interp main_tid eval_opts main_tid
   case status of
     EvalComplete _ (EvalSuccess [hval]) -> return hval
     EvalComplete _ (EvalException e) ->

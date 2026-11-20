@@ -1,5 +1,6 @@
 ok: concurrent requests each get their own reply
 ok: killed threads stop waiting for their replies
+ok: the killed statement completes with an exception
 ok: a request made alongside cancelled ones gets its reply
 ok: the interpreter still answers
 ok: a running splice does not hold up other requests

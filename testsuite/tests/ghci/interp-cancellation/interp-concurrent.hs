@@ -78,15 +78,19 @@ killWaiting s = do
   (b, bRes) <- async $ evalFHV s bAct
   (_, cRes) <- async $ evalEcho s echo "c"
   threadDelay 100000 -- let b and c send their requests
+  -- `a` redirects exception to interpreter thread and keeps waiting
   waiting "killing the thread waiting on the statement" (killThread a)
+  -- `b` blocks the main interpreter thread b.c evalFHV uses `evalString`
+  -- (which doesn't sandboxIO, unlike `a` which uses `execStmt`, which does use sandboxIO)
   waiting "killing the thread waiting on the other one" (killThread b)
-  aR <- waiting "the killed statement thread to finish" (readMVar aRes)
   bR <- waiting "the other killed thread to finish" (readMVar bRes)
-  check "killed threads stop waiting for their replies"
-        (isKilled aR && isKilled bR)
-  -- Let the server side evaluation of 'a' and 'b' go through, since eval
-  -- requests ignore canceling atm.
-  mapM_ (`writeFile` "") ["a.gate", "b.gate"]
+  check "killed threads stop waiting for their replies" (isKilled bR)
+  -- Let the server side evaluation of 'b' go through, since evalString is still blocking the main thread.
+  mapM_ (`writeFile` "") ["b.gate"]
+  -- The main thread can now redirected the interrupt to the a statement
+  aR <- waiting "the killed statement thread to finish" (readMVar aRes)
+  check "the killed statement completes with an exception"
+        (either (const False) (isLeft . execResult) aR)
   cR <- waiting "the remaining request's reply" (readMVar cRes)
   check "a request made alongside cancelled ones gets its reply"
         (either (const False) (== "c") cR)

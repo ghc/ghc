@@ -6,4 +6,5 @@
 :step
 -- Running the cleanup in g while abandoning must not hit a breakpoint
 :abandon
-putStrLn "after abandon"
+-- :abandon does not wait for the cleanup, so wait for it explicitly
+takeMVar cleanupDone >> putStrLn "after abandon"
