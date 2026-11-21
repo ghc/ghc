@@ -704,3 +704,6 @@ test('T28275b', [extra_files(['T28275bA.hs']), grep_errmsg(r'\(BA ')],
 test('T28169b', [extra_files(['T28169bA.hs']), grep_errmsg(r'mwaTrimZeroes#|bigNatIsZero#')],
      multimod_compile,
      ['T28169b', '-O -v0'])
+
+# T28164S: the idea is there should be only one 'case k' in 'step'
+test('T28164S', grep_errmsg(r'case k'), compile, ['-O2 -ddump-simpl'])

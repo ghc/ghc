@@ -129,3 +129,4 @@ test('T28333', [extra_files(['T28333_A.hs', 'T28333_B.hs'])], multimod_compile_a
 test('T22439r', [extra_files(['T22439r_A.hs'])], multimod_compile_and_run, ['T22439r', '-O'])
 test('T22439t', normal, compile_and_run, ['-O'])
 test('T28163', normal, compile_and_run, ['-O'])
+test('T28164R', normal, compile_and_run, ['-O'])
