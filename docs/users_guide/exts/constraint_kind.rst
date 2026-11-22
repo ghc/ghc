@@ -59,7 +59,7 @@ requiring the :extension:`ConstraintKinds` extension: ::
 With the :extension:`ConstraintKinds`  extension, constraints are just handled as
 types of a particular kind. This allows type constraint synonyms: ::
 
-    type Stringy a = (Read a, Show a)
+    type Stringy a = (Show a, Read a)
     foo :: Stringy a => a -> (String, String -> a)
     foo x = (show x, read)
 
