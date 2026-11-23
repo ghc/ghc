@@ -7,6 +7,7 @@ module GHC.Platform.CpuFeatures
   ( -- * Feature flags
     CpuFeature (..)
   , cpuFeatureFlag
+  , MArch (..)
 
     -- * Enabled instruction sets
   , CpuFeatures (..)
@@ -64,9 +65,8 @@ others:
 
 We keep two representations:
 
-  A. 'DynFlags' records the set of requested features, as an 'EnumSet' of
-     'CpuFeature': one per -m<feature> flag passed, plus the features of the
-     host under -march=native. Nothing is implied at this stage.
+  A. 'DynFlags' records the set of flags that were passed, as an
+     'EnumSet' of 'CpuFeature'. Nothing is implied at this stage.
 
   B. 'initCpuFeatures' turns this set into a 'CpuFeatures' value, applying the
      implications and the baseline of the target architecture. This
@@ -100,6 +100,11 @@ data CpuFeature
   | Feat_BMI2
   | Feat_GFNI
   deriving (Eq, Show, Enum, Bounded)
+
+-- | An @-march=\<arch\>@ flag.
+data MArch
+  = MArchNative -- ^ @-march=native@: the CPU features of the host.
+  deriving (Eq, Show)
 
 -- | The name of the @-m\<feature\>@ flag for a 'CpuFeature' (without the
 -- leading @m@).

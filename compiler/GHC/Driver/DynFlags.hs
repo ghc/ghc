@@ -91,6 +91,7 @@ import GHC.Prelude
 
 import GHC.Platform
 import GHC.Platform.CpuFeatures
+import GHC.Platform.HostCpuFeatures (hostX86CpuFeatures)
 import GHC.Platform.Ways
 import GHC.Platform.Profile
 
@@ -452,8 +453,9 @@ data DynFlags = DynFlags {
   interactivePrint      :: Maybe String,
 
   -- Machine dependent flags (-m\<blah> stuff)
-  cpuFeatures           :: EnumSet CpuFeature, -- ^ The CPU features requested by @-m...@ flags.
+  cpuFeatures           :: EnumSet CpuFeature, -- ^ The @-m\<feature\>@ flags that were passed.
                                                -- See Note [CPU features] in GHC.Platform.CpuFeatures.
+  march                 :: Maybe MArch, -- ^ The @-march@ flag, if one was passed.
   la664                 :: Bool, -- ^ Enable LA664 instructions
 
   -- Constants used to control the amount of optimization done.
@@ -736,6 +738,7 @@ defaultDynFlags mySettings =
         callerCcFilters = [],
         interactivePrint = Nothing,
         cpuFeatures = EnumSet.empty,
+        march = Nothing,
         -- For LoongArch, la464 is used by default.
         la664 = False,
 
@@ -1612,7 +1615,12 @@ initPromotionTickContext dflags =
 -- See Note [CPU features] in GHC.Platform.CpuFeatures.
 targetCpuFeatures :: DynFlags -> CpuFeatures
 targetCpuFeatures dflags
-  = initCpuFeatures (platformArch (targetPlatform dflags)) (cpuFeatures dflags)
+  = initCpuFeatures (platformArch (targetPlatform dflags))
+                    (march_feats `mappend` cpuFeatures dflags)
+  where
+    march_feats = case march dflags of
+      Nothing          -> EnumSet.empty
+      Just MArchNative -> hostX86CpuFeatures
 
 -- -----------------------------------------------------------------------------
 -- LA664
