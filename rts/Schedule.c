@@ -154,7 +154,8 @@ static bool scheduleHandleYield( StgTSO *t, uint32_t prev_what_next );
 static void scheduleHandleThreadBlocked( StgTSO *t );
 static bool scheduleHandleThreadFinished( Capability *cap, Task *task,
                                           StgTSO *t );
-static bool scheduleNeedHeapProfile(bool ready_to_gc);
+static bool scheduleNeedToGcForHeapCensus(void);
+static bool scheduleWantHeapCensusDuringGc(void);
 static void scheduleDoGC( Capability **pcap, Task *task,
                           bool force_major,
                           bool is_overflow_gc,
@@ -596,7 +597,7 @@ schedule (Capability *initialCapability, Task *task)
     } /* End of the run-thread loop. We use an explicit goto to continue
        * (in the cases above) otherwise we drop out of run-thread loop. */
 
-    if (ready_to_gc || scheduleNeedHeapProfile(ready_to_gc)) {
+    if (ready_to_gc || scheduleNeedToGcForHeapCensus()) {
       scheduleDoGC(&cap,task,false,ready_to_gc,false,false);
     }
   } /* end of schedule while() loop */
@@ -1279,18 +1280,24 @@ scheduleHandleThreadFinished (Capability *cap, Task *task, StgTSO *t)
  * Perform a heap census
  * -------------------------------------------------------------------------- */
 
-static bool
-scheduleNeedHeapProfile( bool ready_to_gc )
+/* Given that we are switching Haskell threads, should we perform a GC (where
+ * otherwise we might not) so that we can perform a heap census?
+ */
+static bool scheduleNeedToGcForHeapCensus(void)
+{
+    return RELAXED_LOAD(&performHeapProfile);
+}
+
+/* Given that we have decided to perform a GC, should we do a heap census as
+ * part of that GC?
+ */
+static bool scheduleWantHeapCensusDuringGc(void)
 {
     // When we have +RTS -i0 and we're heap profiling, do a census at
     // every GC.  This lets us get repeatable runs for debugging.
-    if (RELAXED_LOAD(&performHeapProfile) ||
-        (RtsFlags.ProfFlags.heapProfileInterval==0 &&
-         RtsFlags.ProfFlags.doHeapProfile && ready_to_gc)) {
-        return true;
-    } else {
-        return false;
-    }
+    return RELAXED_LOAD(&performHeapProfile)
+        || (RtsFlags.ProfFlags.heapProfileInterval==0 &&
+            RtsFlags.ProfFlags.doHeapProfile);
 }
 
 /* -----------------------------------------------------------------------------
@@ -1518,7 +1525,7 @@ scheduleDoGC (Capability **pcap, Task *task USED_IF_THREADS,
         return;
     }
 
-    heap_census = scheduleNeedHeapProfile(true);
+    heap_census = scheduleWantHeapCensusDuringGc();
 
     // We force a major collection if the size of the heap exceeds maxHeapSize.
     // We will either return memory until we are below maxHeapSize or trigger heapOverflow.
