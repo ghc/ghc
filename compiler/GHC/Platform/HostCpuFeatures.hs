@@ -7,35 +7,39 @@ module GHC.Platform.HostCpuFeatures
 import GHC.Prelude
 
 import GHC.Data.EnumSet (EnumSet)
-import qualified GHC.Data.EnumSet as EnumSet
 import GHC.Platform.CpuFeatures (CpuFeature(..))
 
-import Data.Word (Word64)
-import System.IO.Unsafe (unsafePerformIO)
+-- The RTS has rts_x86CpuFeatures from GHC 10.1 on, and a stage1 compiler runs
+-- on the RTS of its boot compiler. The JavaScript RTS lacks the function.
+#if MIN_VERSION_GLASGOW_HASKELL(10,1,0,0) && !defined(javascript_HOST_ARCH)
 
-#include "HostCpuFeaturesX86.h"
+import qualified GHC.Data.EnumSet as EnumSet
+
+import Data.Word (Word64)
+
+#include "rts/X86CpuFeatures.h"
 
 #define GHC_X86_FEATURE_CONS(feat, cond) feat :
 
--- | The features of the table in @HostCpuFeaturesX86.h@, in row order.
+-- | The features of the table in @rts/X86CpuFeatures.h@, in row order.
 probedX86CpuFeatures :: [CpuFeature]
-probedX86CpuFeatures = GHC_X86_PROBED_FEATURES(GHC_X86_FEATURE_CONS) []
+probedX86CpuFeatures = RTS_X86_CPU_FEATURES(GHC_X86_FEATURE_CONS) []
 
--- | The host's x86 CPU features.
-hostX86CpuFeatures :: EnumSet CpuFeature
-hostX86CpuFeatures = unsafePerformIO $ do
-  mask <- hostX86CpuFeatureMask
-  pure $ EnumSet.fromList
-    [ feat
-    | (bit, feat) <- zip [0 ..] probedX86CpuFeatures
-    , testBit mask bit
-    ]
-{-# NOINLINE hostX86CpuFeatures #-}
+-- | The host's x86 CPU features, or 'Nothing' if the RTS that GHC runs on
+-- cannot report them.
+hostX86CpuFeatures :: Maybe (EnumSet CpuFeature)
+hostX86CpuFeatures = Just $ EnumSet.fromList
+  [ feat
+  | (bit, feat) <- zip [0 ..] probedX86CpuFeatures
+  , testBit rtsX86CpuFeatures bit
+  ]
 
-#if defined(javascript_HOST_ARCH)
-hostX86CpuFeatureMask :: IO Word64
-hostX86CpuFeatureMask = pure 0
+foreign import ccall unsafe "rts_x86CpuFeatures"
+  rtsX86CpuFeatures :: Word64
+
 #else
-foreign import ccall unsafe "ghc_host_x86_cpu_feature_mask"
-  hostX86CpuFeatureMask :: IO Word64
+
+hostX86CpuFeatures :: Maybe (EnumSet CpuFeature)
+hostX86CpuFeatures = Nothing
+
 #endif

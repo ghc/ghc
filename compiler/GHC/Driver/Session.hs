@@ -231,6 +231,7 @@ import GHC.Platform.Ways
 import GHC.Platform.Profile
 import GHC.Platform.ArchOS
 import GHC.Platform.Host (hostPlatformArch)
+import GHC.Platform.HostCpuFeatures (hostX86CpuFeatures)
 
 import GHC.Unit.Types
 import GHC.Unit.Parser
@@ -2883,6 +2884,8 @@ setMArchNative = do
      -> addErr "-march=native is only supported on x86 and x86_64 targets"
      | arch /= hostPlatformArch
      -> addErr "-march=native is not supported when the target architecture differs from the host's"
+     | isNothing hostX86CpuFeatures
+     -> addErr "-march=native is not supported by a stage1 compiler"
      | otherwise
      -> upd $ \d -> d { march = Just MArchNative }
 

@@ -1,15 +1,9 @@
-#include <HsFFI.h>
+/* x86 CPU feature detection, which GHC uses for -march=native. */
 
-/* Host x86 CPU feature detection for GHC.Platform.HostCpuFeatures
-   (-march=native).
+#include "Rts.h"
+#include "rts/X86CpuFeatures.h"
 
-   The RTS has to export the libgcc/compiler-rt symbols that the
-   __builtin_cpu_* calls refer to: see RTS_X86_CPU_MODEL_SYMBOLS in
-   rts/RtsSymbols.c. */
-
-#include "HostCpuFeaturesX86.h"
-
-#if defined(__i386__) || defined(__x86_64__)
+#if defined(i386_HOST_ARCH) || defined(x86_64_HOST_ARCH)
 
 #define SUPPORTS(name) __builtin_cpu_supports(name)
 
@@ -20,9 +14,9 @@
 /* __builtin_cpu_supports accepts "gfni" from GCC 8 and LLVM 8 on, and reads
    it from __cpu_features2, which libgcc provides only from GCC 8 on. */
 #if !defined(__clang__) && defined(__GNUC__) && __GNUC__ >= 8
-/* Weak, so that programs using the ghc library from a binary distribution
-   can link against a libgcc older than GCC 8. The declaration also makes
-   the builtin's own reference weak. */
+/* Weak, so that programs built by a binary distribution of GHC can link
+   against a libgcc older than GCC 8. The declaration also makes the
+   builtin's own reference weak. */
 extern unsigned int __cpu_features2[] __attribute__((weak));
 #define SUPPORTS_GFNI (__cpu_features2 != 0 && SUPPORTS("gfni"))
 #elif defined(__clang__) \
@@ -35,27 +29,28 @@ extern unsigned int __cpu_features2[] __attribute__((weak));
 #define SUPPORTS_GFNI 0
 #endif
 
-HsWord64 ghc_host_x86_cpu_feature_mask(void)
+StgWord64 rts_x86CpuFeatures(void)
 {
-  __builtin_cpu_init();
-
-  HsWord64 mask = 0;
+  /* No __builtin_cpu_init(): libgcc and compiler-rt run the detection in a
+     constructor. Alpine's and Gentoo's GCCs also make that builtin call an
+     alias of the constructor that other musl toolchains lack. */
+  StgWord64 mask = 0;
   int bit = 0;
 
-#define GHC_X86_PROBE(feat, cond) \
-  if (cond) { mask |= (HsWord64)1 << bit; } \
+#define PROBE(feat, cond) \
+  if (cond) { mask |= (StgWord64)1 << bit; } \
   bit++;
 
-  GHC_X86_PROBED_FEATURES(GHC_X86_PROBE)
+  RTS_X86_CPU_FEATURES(PROBE)
 
-#undef GHC_X86_PROBE
+#undef PROBE
 
   return mask;
 }
 
 #else
 
-HsWord64 ghc_host_x86_cpu_feature_mask(void)
+StgWord64 rts_x86CpuFeatures(void)
 {
   return 0;
 }

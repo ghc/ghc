@@ -310,6 +310,14 @@ RTS_PUBLIC int rts_isDebugged(void);
 RTS_PUBLIC int rts_isTracing(void);
 
 /* -----------------------------------------------------------------------------
+   CPU features
+   -------------------------------------------------------------------------- */
+
+// The x86 CPU features of the machine, as a bit mask laid out by
+// rts/X86CpuFeatures.h. Zero on other architectures.
+StgWord64 rts_x86CpuFeatures(void);
+
+/* -----------------------------------------------------------------------------
    RTS Exit codes
    -------------------------------------------------------------------------- */
 

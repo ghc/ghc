@@ -323,6 +323,7 @@ library
                         rts/TSANUtils.h
                         rts/Types.h
                         rts/Utils.h
+                        rts/X86CpuFeatures.h
                         rts/prof/CCS.h
                         rts/prof/Heap.h
                         rts/prof/LDV.h
@@ -474,6 +475,7 @@ library
                  TSANUtils.c
                  WSDeque.c
                  Weak.c
+                 X86CpuFeatures.c
                  MarkSlop.c
                  eventlog/EventLog.c
                  eventlog/EventLogWriter.c

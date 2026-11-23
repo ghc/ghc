@@ -1620,7 +1620,7 @@ targetCpuFeatures dflags
   where
     march_feats = case march dflags of
       Nothing          -> EnumSet.empty
-      Just MArchNative -> hostX86CpuFeatures
+      Just MArchNative -> fromMaybe EnumSet.empty hostX86CpuFeatures
 
 -- -----------------------------------------------------------------------------
 -- LA664

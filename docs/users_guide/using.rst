@@ -1909,7 +1909,8 @@ Some flags only make sense for particular target platforms.
 
     The flag is rejected on other targets. A cross-compiler also rejects it
     when its target architecture differs from the one GHC itself runs on, since
-    the probed CPU then says nothing about the target.
+    the probed CPU then says nothing about the target. Stage 1 compilers do
+    not support the flag.
 
 Haddock
 -------

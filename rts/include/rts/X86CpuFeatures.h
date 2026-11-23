@@ -1,12 +1,14 @@
-/* The x86 features that -march=native probes. Each row pairs a CpuFeature
-   constructor with the C condition (see cbits/host_cpu_features_x86.c) that
-   detects the feature on the host. SSE and SSE2 are not probed: they are
-   GHC's x86 baseline.
+/* The x86 features that rts_x86CpuFeatures reports. Each row pairs a
+   CpuFeature constructor of GHC with the C condition (see
+   rts/X86CpuFeatures.c) that detects the feature. SSE and SSE2 are not
+   probed: they are GHC's x86 baseline.
 
-   Row i is bit i of the mask that ghc_host_x86_cpu_feature_mask returns and
-   GHC.Platform.HostCpuFeatures decodes, so the table can hold at most 64
-   rows. */
-#define GHC_X86_PROBED_FEATURES(F) \
+   Row i is bit i of the mask that rts_x86CpuFeatures returns, so the table
+   can hold at most 64 rows.
+
+   GHC.Platform.HostCpuFeatures includes this file, so it can contain only
+   preprocessor definitions. */
+#define RTS_X86_CPU_FEATURES(F) \
   F(Feat_SSE3,     SUPPORTS("sse3"))     \
   F(Feat_SSSE3,    SUPPORTS("ssse3"))    \
   F(Feat_SSE4,     SUPPORTS("sse4.1"))   \
