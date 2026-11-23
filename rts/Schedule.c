@@ -147,7 +147,8 @@ static void schedulePushWork(Capability *cap, Task *task);
 #if defined(THREADED_RTS)
 static void scheduleActivateSpark(Capability *cap);
 #endif
-static void schedulePostRunThread(Capability *cap, StgTSO *t);
+static void schedulePostRunThreadCheckSTM(Capability *cap, StgTSO *t);
+static void schedulePostRunThreadCheckAllocLimit(Capability *cap, StgTSO *t);
 static bool scheduleHandleHeapOverflow( Capability *cap, StgTSO *t );
 static bool scheduleHandleYield( StgTSO *t, uint32_t prev_what_next );
 static void scheduleHandleThreadBlocked( StgTSO *t );
@@ -530,7 +531,8 @@ schedule (Capability *initialCapability, Task *task)
       cap->r.rCCCS = CCS_SYSTEM;
 #endif
 
-      schedulePostRunThread(cap,t);
+      schedulePostRunThreadCheckSTM(cap,t);
+      schedulePostRunThreadCheckAllocLimit(cap,t);
 
       ready_to_gc = false;
 
@@ -987,8 +989,7 @@ scheduleActivateSpark(Capability *cap)
  * After running a thread...
  * ------------------------------------------------------------------------- */
 
-static void
-schedulePostRunThread (Capability *cap, StgTSO *t)
+static void schedulePostRunThreadCheckSTM (Capability *cap, StgTSO *t)
 {
     // We have to be able to catch transactions that are in an
     // infinite loop as a result of seeing an inconsistent view of
@@ -1014,7 +1015,10 @@ schedulePostRunThread (Capability *cap, StgTSO *t)
 //            ASSERT(get_itbl((StgClosure *)t->sp)->type == ATOMICALLY_FRAME);
         }
     }
+}
 
+static void schedulePostRunThreadCheckAllocLimit (Capability *cap, StgTSO *t)
+{
     // Handle the current thread's allocation limit running out,
 
     if (PK_Int64((W_*)&(t->alloc_limit)) < 0 && (t->flags & TSO_ALLOC_LIMIT)) {
@@ -1046,8 +1050,6 @@ schedulePostRunThread (Capability *cap, StgTSO *t)
         }
 
     }
-
-  /* some statistics gathering in the parallel case */
 }
 
 /* -----------------------------------------------------------------------------
