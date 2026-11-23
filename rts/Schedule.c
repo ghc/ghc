@@ -397,187 +397,207 @@ schedule (Capability *initialCapability, Task *task)
         RELAXED_STORE(&cap->context_switch, 1);
     }
 
-run_thread:
+    /* -----------------------------------------------------------
+     * The "run-thread" loop: run the current thread and keep running
+     * the /same/ thread until we decide to stop running this thread.
+     *
+     * There are conditions where threads will return to the scheduler
+     * but we continue to run the same thread, without going back to
+     * the start of the schedule loop:
+     *  + switching between compiled/interpreted code
+     *
+     * There are further cases where we may end up running the same
+     * thread, but in these cases we do go back to the start of the
+     * schedule loop:
+     *  + heap overflow (without a forced context switch)
+     *  + stack overflow
+     *  + yielding (without a forced context switch)
+     *
+     * TODO: either convert these latter ones to use the same loop or
+     * push them down so they never return to the scheduler in these
+     * cases.
+     */
+    {
+    run_thread:
 
-    // CurrentTSO is the thread to run. It might be different if we
-    // loop back to run_thread, so make sure to set CurrentTSO after
-    // that.
-    cap->r.rCurrentTSO = t;
+      // CurrentTSO is the thread to run. It might be different if we
+      // loop back here, so make sure to set CurrentTSO after that.
+      cap->r.rCurrentTSO = t;
 
-    resumeHeapProfTimer();
+      resumeHeapProfTimer();
 
-    // ----------------------------------------------------------------------
-    // Run the current thread
+      ASSERT_FULL_CAPABILITY_INVARIANTS(cap,task);
+      ASSERT(t->cap == cap);
+      ASSERT(t->bound ? t->bound->task->cap == cap : 1);
 
-    ASSERT_FULL_CAPABILITY_INVARIANTS(cap,task);
-    ASSERT(t->cap == cap);
-    ASSERT(t->bound ? t->bound->task->cap == cap : 1);
+      prev_what_next = t->what_next;
 
-    prev_what_next = t->what_next;
-
-    errno = t->saved_errno;
+      errno = t->saved_errno;
 #if defined(mingw32_HOST_OS)
-    SetLastError(t->saved_winerror);
+      SetLastError(t->saved_winerror);
 #endif
 
-    // reset the interrupt flag before running Haskell code
-    RELAXED_STORE(&cap->interrupt, false);
+      // reset the interrupt flag before running Haskell code
+      RELAXED_STORE(&cap->interrupt, false);
 
-    cap->in_haskell = true;
-    RELAXED_STORE(&cap->idle, false);
+      cap->in_haskell = true;
+      RELAXED_STORE(&cap->idle, false);
 
-    dirty_TSO(cap,t);
-    dirty_STACK(cap,t->stackobj);
+      dirty_TSO(cap,t);
+      dirty_STACK(cap,t->stackobj);
 
-    // Let the idle gc tracker know that we're running a thread again
-    notifyIdleGcActive();
+      // Let the idle gc tracker know that we're running a thread again
+      notifyIdleGcActive();
 
-    traceEventRunThread(cap, t);
+      traceEventRunThread(cap, t);
 
-    switch (prev_what_next) {
+      switch (prev_what_next) {
 
-    case ThreadKilled:
-    case ThreadComplete:
-        /* Thread already finished, return to scheduler. */
-        ret = ThreadFinished;
-        break;
+      case ThreadKilled:
+      case ThreadComplete:
+          /* Thread already finished, return to scheduler. */
+          ret = ThreadFinished;
+          break;
 
-    case ThreadRunGHC:
-    {
-        StgRegTable *r;
-        r = StgRun((StgFunPtr) stg_returnToStackTop, &cap->r);
-        cap = regTableToCapability(r);
-        ret = r->rRet;
-        break;
-    }
+      case ThreadRunGHC:
+      {
+          StgRegTable *r;
+          r = StgRun((StgFunPtr) stg_returnToStackTop, &cap->r);
+          cap = regTableToCapability(r);
+          ret = r->rRet;
+          break;
+      }
 
-    case ThreadInterpret:
+      case ThreadInterpret:
 
 #if defined(wasm32_HOST_ARCH) && !defined(DYNAMIC)
-        barf("bytecode interpreter is unsupported in static RTS on wasm");
+          barf("bytecode interpreter is unsupported in static RTS on wasm");
 #else
-        cap = interpretBCO(cap);
-        ret = cap->r.rRet;
-        break;
+          cap = interpretBCO(cap);
+          ret = cap->r.rRet;
+          break;
 #endif
 
-    default:
-        barf("schedule: invalid prev_what_next=%u field", prev_what_next);
-    }
+      default:
+          barf("schedule: invalid prev_what_next=%u field", prev_what_next);
+      }
 
-    cap->in_haskell = false;
+      cap->in_haskell = false;
 
-    // The TSO might have moved, eg. if it re-entered the RTS and a GC
-    // happened.  So find the new location:
-    t = cap->r.rCurrentTSO;
+      // The TSO might have moved, eg. if it re-entered the RTS and a GC
+      // happened.  So find the new location:
+      t = cap->r.rCurrentTSO;
 
-    // cap->r.rCurrentTSO is charged for calls to allocate(), so we
-    // don't want it set when not running a Haskell thread.
-    cap->r.rCurrentTSO = NULL;
+      // cap->r.rCurrentTSO is charged for calls to allocate(), so we
+      // don't want it set when not running a Haskell thread.
+      cap->r.rCurrentTSO = NULL;
 
-    // And save the current errno in this thread.
-    // XXX: possibly bogus for SMP because this thread might already
-    // be running again, see code below.
-    t->saved_errno = errno;
+      // And save the current errno in this thread.
+      // XXX: possibly bogus for SMP because this thread might already
+      // be running again, see code below.
+      t->saved_errno = errno;
 #if defined(mingw32_HOST_OS)
-    // Similarly for Windows error code
-    t->saved_winerror = GetLastError();
+      // Similarly for Windows error code
+      t->saved_winerror = GetLastError();
 #endif
 
-    if (ret == ThreadBlocked) {
-        StgThreadWhyBlocked why_blocked = ACQUIRE_LOAD(&t->why_blocked);
-        EventThreadStatus status = eventlogThreadStatusBlocked(why_blocked);
-        StgWord32 status_detail = 0;
-        if (why_blocked == BlockedOnBlackHole) {
-            StgTSO *owner = blackHoleOwner(t->block_info.bh->bh);
-            status_detail = owner != NULL ? owner->id : 0;
-        }
-        traceEventStopThread(cap, t, status, status_detail);
-    } else {
-        EventThreadStatus status = eventlogThreadStatus(ret);
-        StgWord32 status_detail = 0;
-        if (ret == StackOverflow) {
-            status_detail = t->tot_stack_size;
-        }
-        traceEventStopThread(cap, t, status, status_detail);
-    }
+      if (ret == ThreadBlocked) {
+          StgThreadWhyBlocked why_blocked = ACQUIRE_LOAD(&t->why_blocked);
+          EventThreadStatus status = eventlogThreadStatusBlocked(why_blocked);
+          StgWord32 status_detail = 0;
+          if (why_blocked == BlockedOnBlackHole) {
+              StgTSO *owner = blackHoleOwner(t->block_info.bh->bh);
+              status_detail = owner != NULL ? owner->id : 0;
+          }
+          traceEventStopThread(cap, t, status, status_detail);
+      } else {
+          EventThreadStatus status = eventlogThreadStatus(ret);
+          StgWord32 status_detail = 0;
+          if (ret == StackOverflow) {
+              status_detail = t->tot_stack_size;
+          }
+          traceEventStopThread(cap, t, status, status_detail);
+      }
 
-    ASSERT_FULL_CAPABILITY_INVARIANTS(cap,task);
-    ASSERT(t->cap == cap);
+      ASSERT_FULL_CAPABILITY_INVARIANTS(cap,task);
+      ASSERT(t->cap == cap);
 
-    // ----------------------------------------------------------------------
+      // ----------------------------------------------------------------------
 
-    // Costs for the scheduler are assigned to CCS_SYSTEM
-    pauseHeapProfTimer();
+      // Costs for the scheduler are assigned to CCS_SYSTEM
+      pauseHeapProfTimer();
 #if defined(PROFILING)
-    cap->r.rCCCS = CCS_SYSTEM;
+      cap->r.rCCCS = CCS_SYSTEM;
 #endif
 
-    schedulePostRunThread(cap,t);
+      schedulePostRunThread(cap,t);
 
-    ready_to_gc = false;
+      ready_to_gc = false;
 
-    switch (ret) {
-    case HeapOverflow:
-        if (RELAXED_LOAD_ALWAYS(&cap->r.rHpLim) == NULL ||
-                RELAXED_LOAD_ALWAYS(&cap->context_switch)) {
-            // Sometimes we miss a context switch, e.g. when calling
-            // primitives in a tight loop, MAYBE_GC() doesn't check the
-            // context switch flag, and we end up waiting for a GC.
-            // See #1984, and concurrent/should_run/1984
-            RELAXED_STORE_ALWAYS(&cap->context_switch, 0);
-            appendToRunQueue(cap,t);
-        } else {
-            pushOnRunQueue(cap,t);
-        }
+      switch (ret) {
+      case HeapOverflow:
+          if (RELAXED_LOAD_ALWAYS(&cap->r.rHpLim) == NULL ||
+                  RELAXED_LOAD_ALWAYS(&cap->context_switch)) {
+              // Sometimes we miss a context switch, e.g. when calling
+              // primitives in a tight loop, MAYBE_GC() doesn't check the
+              // context switch flag, and we end up waiting for a GC.
+              // See #1984, and concurrent/should_run/1984
+              RELAXED_STORE_ALWAYS(&cap->context_switch, 0);
+              appendToRunQueue(cap,t);
+          } else {
+              pushOnRunQueue(cap,t);
+          }
 
-        ready_to_gc = scheduleHandleHeapOverflow(cap,t);
-        break;
+          ready_to_gc = scheduleHandleHeapOverflow(cap,t);
+          break;
 
-    case StackOverflow:
-        // just adjust the stack for this thread, then pop it back
-        // on the run queue.
-        threadStackOverflow(cap, t);
-        pushOnRunQueue(cap,t);
-        break;
+      case StackOverflow:
+          // just adjust the stack for this thread, then pop it back
+          // on the run queue.
+          threadStackOverflow(cap, t);
+          pushOnRunQueue(cap,t);
+          break;
 
-    case ThreadYielding:
-        if (scheduleHandleYield(t, prev_what_next)) {
-            // shortcut for switching between compiler/interpreter:
-            goto run_thread;
-        } else {
-            // Reset the context switch flag.  We don't do this just before
-            // running the thread, because that would mean we would lose ticks
-            // during GC, which can lead to unfair scheduling (a thread hogs
-            // the CPU because the tick always arrives during GC).  This way
-            // penalises threads that do a lot of allocation, but that seems
-            // better than the alternative.
-            if (RELAXED_LOAD_ALWAYS(&cap->context_switch) != 0) {
-                RELAXED_STORE_ALWAYS(&cap->context_switch, 0);
-                appendToRunQueue(cap,t);
-            } else {
-                pushOnRunQueue(cap,t);
-            }
-        }
-        break;
+      case ThreadYielding:
+          if (scheduleHandleYield(t, prev_what_next)) {
+              // shortcut for switching between compiler/interpreter:
+              goto run_thread;
+          } else {
+              // Reset the context switch flag.  We don't do this just before
+              // running the thread, because that would mean we would lose ticks
+              // during GC, which can lead to unfair scheduling (a thread hogs
+              // the CPU because the tick always arrives during GC).  This way
+              // penalises threads that do a lot of allocation, but that seems
+              // better than the alternative.
+              if (RELAXED_LOAD_ALWAYS(&cap->context_switch) != 0) {
+                  RELAXED_STORE_ALWAYS(&cap->context_switch, 0);
+                  appendToRunQueue(cap,t);
+              } else {
+                  pushOnRunQueue(cap,t);
+              }
+          }
+          break;
 
-    case ThreadBlocked:
-        scheduleHandleThreadBlocked(t);
-        break;
+      case ThreadBlocked:
+          scheduleHandleThreadBlocked(t);
+          break;
 
-    case ThreadFinished:
-        if (scheduleHandleThreadFinished(cap, task, t)) return cap;
-        ASSERT_FULL_CAPABILITY_INVARIANTS(cap,task);
-        break;
+      case ThreadFinished:
+          if (scheduleHandleThreadFinished(cap, task, t)) return cap;
+          ASSERT_FULL_CAPABILITY_INVARIANTS(cap,task);
+          break;
 
-    default:
-      barf("schedule: invalid thread return code %d", (int)ret);
-    }
+      default:
+        barf("schedule: invalid thread return code %d", (int)ret);
+      }
+
+    } /* End of the run-thread loop. We use an explicit goto to continue
+       * (in the cases above) otherwise we drop out of run-thread loop. */
 
     if (ready_to_gc || scheduleNeedHeapProfile(ready_to_gc)) {
       scheduleDoGC(&cap,task,false,ready_to_gc,false,false);
     }
-  } /* end of while() */
+  } /* end of schedule while() loop */
 }
 
 /* -----------------------------------------------------------------------------
