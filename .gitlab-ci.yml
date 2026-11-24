@@ -599,6 +599,8 @@ abi-test-nightly:
 
 doc-tarball:
   stage: packaging
+  rules:
+    - if: '$ONLY_JOBS == null || $ONLY_JOBS =~ /.*\bdoc-tarball(\s|$).*/'
   needs:
     - job: x86_64-linux-deb13-numa-slow-validate
       optional: true
@@ -1183,6 +1185,10 @@ pages:
       EOF
     - cp -f docs/index.html public/doc
   rules:
+    # Don't run in ONLY_JOBS pipelines: the doc-tarball job we need may
+    # not be part of them.
+    - if: '$ONLY_JOBS != null'
+      when: never
     # N.B. only run this on ghc/ghc since the deployed pages are quite large
     # and we only serve GitLab Pages for ghc/ghc.
     - if: '$CI_COMMIT_BRANCH == "master" && $CI_PROJECT_NAMESPACE == "ghc"'
