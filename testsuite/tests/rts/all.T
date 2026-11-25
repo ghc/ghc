@@ -874,3 +874,9 @@ test('T28040',
       req_target_smp,
       extra_run_opts('+RTS -T -N4 -qn1 -RTS')],
      compile_and_run, [''])
+
+test('T28171',
+     [ req_target_smp,
+       extra_ways(['nonmoving_thr', 'nonmoving_thr_sanity']),
+       only_ways(['nonmoving_thr', 'nonmoving_thr_sanity'])],
+     compile_and_run, [''])
