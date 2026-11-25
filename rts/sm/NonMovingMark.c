@@ -155,6 +155,9 @@ StgIndStatic *debug_caf_list_snapshot = (StgIndStatic*)END_OF_CAF_LIST;
  *  - In thunk updates (e.g. updateWithIndirection) to ensure that the free
  *    variables of the original thunk remain reachable.
  *
+ *  - When changing the type of a closure, e.g., to an IND, which de facto
+ *    overwrites the excess pointer fields.
+ *
  * There is also a read barrier to handle weak references, as described in
  * Note [Concurrent read barrier on deRefWeak#].
  *
