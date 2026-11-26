@@ -551,7 +551,7 @@ aliasify (LMGlobal var@(LMGlobalVar lbl ty@LMAlias{} link sect align Alias)
                                            (pLift $ fromJust origType) oLnk
                                            Nothing Nothing Alias))
                          (pLift ty)
-    pure [ LMGlobal (LMGlobalVar defLbl ty link sect align Alias) (Just defOrig)
+    pure [ LMGlobal (LMGlobalVar defLbl ty Internal sect align Alias) (Just defOrig)
          , LMGlobal (LMGlobalVar lbl i8Ptr link sect align Alias) (Just orig')
          ]
 aliasify (LMGlobal var val)
@@ -613,6 +613,15 @@ aliasify global = pure [global]
 -- is of type @i8*@. We then emit @fooBar@ itself as an alias
 -- of @fooBar$def@ with appropriate casts. This all happens in
 -- @aliasify@.
+--
+-- Only the alias @fooBar@ gets the linkage of the label. The definition
+-- symbol @fooBar$def@ always has internal linkage: other modules refer
+-- to @fooBar@ only. Otherwise each exported data, procedure, info table
+-- and static indirection gives a second global symbol, for example in the
+-- dynamic symbol table of a shared library (#28165):
+--
+--   @fooBar$def = internal global ...      ; or: define internal ...
+--   @fooBar     = alias i8, ptr @fooBar$def
 --
 -- Case (3) is quite similar to (2): References are emitted assuming
 -- the referenced symbol is of type @i8*@. When we arrive at the end of

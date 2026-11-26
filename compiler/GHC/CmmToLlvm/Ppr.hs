@@ -79,7 +79,11 @@ pprLlvmCmmDecl (CmmProc mb_info entry_lbl live (ListGraph blks))
                               prefix lmblocks
            name = decName $ funcDecl fun
            defName = llvmDefLabel name
-           funcDecl' = (funcDecl fun) { decName = defName }
+           -- The alias carries the linkage of the label: the definition
+           -- symbol stays internal.
+           -- See Note [Llvm Forward References] in GHC.CmmToLlvm.Base
+           funcDecl' = (funcDecl fun) { decName = defName
+                                      , funcLinkage = Internal }
            fun' = fun { funcDecl = funcDecl' }
            funTy = LMFunction funcDecl'
            funVar = LMGlobalVar name
