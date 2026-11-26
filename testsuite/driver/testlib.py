@@ -1663,7 +1663,7 @@ async def test_common_work(name: TestName, opts,
         package_conf_cache_file_start_timestamp = get_package_cache_timestamp()
 
         # All the ways we might run this test
-        if func == compile or func == multimod_compile:
+        if func in [compile, multimod_compile, compile_cmp_asm, compile_grep_asm]:
             all_ways = config.compile_ways
         elif func in [compile_and_run, multi_compile_and_run, multimod_compile_and_run]:
             all_ways = config.run_ways
