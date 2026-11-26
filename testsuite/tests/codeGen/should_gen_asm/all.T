@@ -65,3 +65,16 @@ test('T27576', is_aarch64_codegen + [only_ways(['normal', 'optasm'])],
      compile_grep_asm, ['cmm', False, ''])
 test('T27576Run', is_aarch64_codegen + [req_cmm, extra_files(['T27576.cmm'])],
      multi_compile_and_run, ['T27576Run', [('T27576.cmm', '')], '-O'])
+test('T28165',
+     [ only_ways(['normal', 'optllvm']) # the NCG and the LLVM backend
+     , when(have_llvm(), extra_ways(['optllvm'])) # also run the LLVM way in fast test runs
+     , when(opsys('darwin') or opsys('mingw32'), skip) # no ELF .type directives
+     , unless(tables_next_to_code(), skip) # without tables-next-to-code, f_info is @object
+     , js_skip # the JS backend gives no assembly
+     ],
+     compile_grep_asm, ['hs', False, ''])
+test('T28165b',
+     [ only_ways(['optllvm']) # the Makefile uses -fllvm: run once, and only with LLVM
+     , extra_files(['T28165.hs']) # the same module as T28165
+     ],
+     makefile_test, [])

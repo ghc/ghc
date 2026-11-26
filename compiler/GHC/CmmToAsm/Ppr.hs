@@ -16,7 +16,8 @@ module GHC.CmmToAsm.Ppr (
         pprString,
         pprFileEmbed,
         pprCOFFComdatKey,
-        pprSectionHeader
+        pprSectionHeader,
+        pprTypeDecl
 )
 
 where
@@ -42,6 +43,23 @@ import qualified Data.ByteString as BS
 import GHC.Exts
 import GHC.Word
 
+
+-- -----------------------------------------------------------------------------
+-- Symbol types
+
+-- | Print the ELF @.type@ directive of an exported label.
+-- See Note [ELF symbol type of code labels] in GHC.Cmm.CLabel
+pprTypeDecl :: IsDoc doc => Platform -> CLabel -> doc
+pprTypeDecl platform lbl
+  | osElfTarget (platformOS platform)
+  , externallyVisibleCLabel lbl
+  = line (text ".type " <> pprAsmLabel platform lbl <> text ", " <> sym_type)
+  | otherwise
+  = empty
+  where
+    sym_type
+      | isFunctionSymbolLabel platform lbl = text "@function"
+      | otherwise                          = text "@object"
 
 -- -----------------------------------------------------------------------------
 -- Converting floating-point literals to integrals for printing

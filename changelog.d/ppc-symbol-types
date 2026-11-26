@@ -1,0 +1,10 @@
+section: codegen
+synopsis: The PowerPC native code generator now gives the same ELF symbol types as the other native code generators
+issues: #28165
+mrs: !17086
+description: {
+  On ELF platforms, the PowerPC native code generator now gives the ELF
+  symbol type ``function`` to the symbols of code, as the other native code
+  generators do. Previously it gave the type ``object`` to most symbols on
+  Linux, and no type on the other ELF platforms.
+}

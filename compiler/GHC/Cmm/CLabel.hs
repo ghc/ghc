@@ -109,6 +109,7 @@ module GHC.Cmm.CLabel (
         isInfoTableLabel,
         isCmmInfoTableLabel,
         isConInfoTableLabel,
+        isFunctionSymbolLabel,
         isIdLabel,
         isTickyLabel,
         hasHaskellName,
@@ -815,6 +816,57 @@ isCmmInfoTableLabel _ = False
 isConInfoTableLabel :: CLabel -> Bool
 isConInfoTableLabel (IdLabel _ _ ConInfoTable {})   = True
 isConInfoTableLabel _                            = False
+
+-- | Whether the symbol of this label can have the ELF type \@function, rather
+-- than \@object. See Note [ELF symbol type of code labels].
+isFunctionSymbolLabel :: Platform -> CLabel -> Bool
+isFunctionSymbolLabel platform lbl = isCFunctionLabel lbl || function_ok_info_table
+  where
+    function_ok_info_table = platformTablesNextToCode platform
+      && isInfoTableLabel lbl
+      && not (isCmmInfoTableLabel lbl)
+      && not (isConInfoTableLabel lbl)
+
+-- Note [ELF symbol type of code labels]
+-- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+-- On ELF, the code generators give each exported symbol the type @function
+-- or @object (see isFunctionSymbolLabel). Some tools (e.g. older versions of
+-- perf) need @function to find the code. A code label (labelType CodeLabel:
+-- the address of code, e.g. an entry label or a Cmm procedure) is a
+-- @function.
+--
+-- With tables-next-to-code, an info table label points to the entry code,
+-- just after the table:
+--
+--     <info table data>
+--   foo_info:
+--     <entry code>
+--
+-- Thus an info table label can be a @function. But a linker can redirect a
+-- @function symbol of another shared object to a PLT stub (JUMP_SLOT
+-- relocation). That is correct for a jump, not for an info table: the
+-- table is no longer before the address.
+--
+--   * References from code are explicit GOT references, made by the code
+--     generator. They get the real address.
+--
+--   * A reference from data is the info pointer of a static closure. The
+--     info table of a FUN_STATIC or THUNK_STATIC closure is in the same
+--     module. But a static constructor can refer to the con_info table of
+--     any module, and static data can refer to info tables defined in Cmm
+--     (e.g. stg_IND_STATIC_info in the RTS).
+--
+-- Thus con_info tables and Cmm info tables stay @object; the other info
+-- tables and the code labels are @function. Without tables-next-to-code, an
+-- info table label points to the table: it is @object.
+--
+-- The NCGs print this type with pprTypeDecl (GHC.CmmToAsm.Ppr). The LLVM
+-- backend tells the LLVM mangler which exported symbols are @function: llc
+-- gives @function to each function, and the mangler changes it to @object
+-- for all the other symbols. See Note [LLVM function symbols] in
+-- GHC.CmmToLlvm.Mangler.
+--
+-- More: https://gitlab.haskell.org/ghc/ghc/wikis/commentary/position-independent-code
 
 -- Constructing Large*Labels
 mkBitmapLabel   :: Unique -> CLabel

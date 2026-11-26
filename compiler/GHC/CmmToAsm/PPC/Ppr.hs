@@ -176,17 +176,10 @@ pprGloblDecl platform lbl
   | not (externallyVisibleCLabel lbl) = empty
   | otherwise = line (text ".globl " <> pprAsmLabel platform lbl)
 
-pprTypeAndSizeDecl :: IsLine doc => Platform -> CLabel -> doc
-pprTypeAndSizeDecl platform lbl
-  = if platformOS platform == OSLinux && externallyVisibleCLabel lbl
-    then text ".type " <>
-         pprAsmLabel platform lbl <> text ", @object"
-    else empty
-
 pprLabel :: IsDoc doc => Platform -> CLabel -> doc
 pprLabel platform lbl =
    pprGloblDecl platform lbl
-   $$ line (pprTypeAndSizeDecl platform lbl)
+   $$ pprTypeDecl platform lbl
    $$ line (pprAsmLabel platform lbl <> char ':')
 
 -- -----------------------------------------------------------------------------

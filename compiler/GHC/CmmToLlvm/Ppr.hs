@@ -13,9 +13,11 @@ import GHC.Llvm
 import GHC.CmmToLlvm.Base
 import GHC.CmmToLlvm.Data
 import GHC.CmmToLlvm.Config
+import GHC.CmmToLlvm.Mangler ( llvmFunctionSymbolMarker )
 
 import GHC.Cmm.CLabel
 import GHC.Cmm
+import GHC.Platform ( platformOS, osElfTarget )
 
 import GHC.Data.FastString
 import GHC.Utils.Outputable
@@ -102,8 +104,22 @@ pprLlvmCmmDecl (CmmProc mb_info entry_lbl live (ListGraph blks))
                             (Just $ LMBitc (LMStaticPointer defVar)
                                            i8Ptr)
 
-       return ( vcat [line $ ppLlvmGlobal cfg alias, ppLlvmFunction cfg fun']
-              , vcat [line $ ppLlvmGlobal cfg alias, ppLlvmFunction cfg fun'])
+           -- See Note [LLVM function symbols] in GHC.CmmToLlvm.Mangler
+           fun_marker :: IsDoc doc => doc
+           fun_marker
+             | osElfTarget (platformOS platform)
+             , externallyVisibleCLabel lbl
+             , isFunctionSymbolLabel platform lbl
+             = line (llvmFunctionSymbolMarker name)
+             | otherwise
+             = empty
+
+           doc :: IsDoc doc => doc
+           doc = vcat [ fun_marker
+                      , line $ ppLlvmGlobal cfg alias
+                      , ppLlvmFunction cfg fun' ]
+
+       return (doc, doc)
 
 
 -- | The section we are putting info tables and their entry code into, should

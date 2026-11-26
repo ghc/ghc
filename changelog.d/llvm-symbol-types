@@ -1,0 +1,13 @@
+section: llvm-backend
+synopsis: Give the symbols of LLVM-compiled code the same ELF types as with the native code generator, and no extra global ``$def`` symbols
+issues: #28165
+mrs: !17086
+description: {
+  The LLVM backend no longer exports the symbols ``foo$def`` (for example
+  ``M_f_info$def`` beside ``M_f_info``): these symbols are now local.
+
+  On ELF platforms, the symbols of the code of Haskell functions now get the
+  ELF symbol type ``function``, as with the native code generator. Previously
+  the LLVM backend gave the type ``object`` to all of them. Some profiling
+  tools use this type to find the code.
+}
