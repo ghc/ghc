@@ -173,6 +173,7 @@ instance Monoid w => Monoid (EPWriter w) where
 
 -- ---------------------------------------------------------------------
 
+-- See Note [ExactPrint Layout bookkeeping]
 data LayoutFrame = LayoutFrame
   { lfSaved    :: !LayoutStartCol         -- ^ effective offset at scope entry
   , lfResolved :: !(Maybe LayoutStartCol) -- ^ column of the first token printed in this scope
@@ -5077,6 +5078,195 @@ printQueuedComment Comment{commentContents} dp = do
   debugM $ "printQueuedComment: (p,p',dp,colOffset,undelta)=" ++ show (p,p',dp,colOffset,undelta p dp colOffset)
 
 ------------------------------------------------------------------------
+
+
+{-
+Note [ExactPrint DeltaPos usage]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Conceptually exact printing has two phases, the first to traverse the
+original as-parsed ParseSource which has absolute locations in it, and
+to convert these absolute locations into relative ones.
+
+This makes use of EpaLocation (simplified for explanation)
+
+  data EpaLocation a = EpaSpan SrcSpan
+                     | EpaDelta SrcSpan DeltaPos [LEpaComment]
+
+The parser inserts EpaSpan with a concrete SrcSpan value, the relative
+version ends up with EpaDelta, recording the original span as well as
+any preceding comments and the DeltaPos from the prior output to the
+thing having an EpaLocation.
+
+  data DeltaPos
+    = SameLine { deltaColumn :: Int }
+    | DifferentLine
+        { deltaLine   :: Int, -- ^ deltaLine should always be > 0
+          deltaColumn :: Int
+        }
+
+We will call the thing being printed at the EpaLocation an "item" in
+the rest of the explanation.
+
+If the item location ends up on the same line as the prior output, the
+SameLine constructor gives the number of spaces from the end of prior
+output to the start of the item output.
+
+If it is on a different line, the DifferentLine constructor captures
+the number of lines to advance in deltaLine, and is always positive.
+The deltaColumn has a more complex usage.
+
+DifferentLine.deltaColumn captures the starting column on the new line
+as an offset from the current recorded layout offset.
+
+Conceptully, the layout offset is captured at the point when the
+lexer/parser opens new layout.
+
+This means that SameLine.deltaColumn and DifferentLine.deltaColumn
+have completely different interpretations, and should be given
+different names to make the distinction clearer.
+
+This definition of DeltaPos allows us to move a given syntax item to
+another place, with different starting indentation, but still preserve
+the internal layout properties.
+
+e.g. if we have
+
+  x = let
+        a = 3
+      in a
+
+And we move x into a where clause of y, giving
+
+  y = x + k
+    where
+      k = 2
+      x = let
+            a = 3
+          in a
+
+The move is of a top level declaration, with an appropriate entry
+DeltaPos, and all the nested layout will still be rendered correctly
+be exact printing, because the DifferentLine deltaColumn records the
+start of a fresh line relative to the current layout start column.
+
+-}
+
+{-
+Note [ExactPrint two process printing]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+Note [ExactPrint DeltaPos usage] explains how DeltaPos is used to
+capture starting positions for printing relative to layout.
+
+This Note is about how the exact printing process keeps track of
+layout, so it can capture the appropriate delta position and make use
+of it when printing.
+
+If we consider the example from the prior note
+
+  x = let
+        a = 3
+      in a
+
+the 'let' statement is captured in an HsLet constructor.
+
+The start of the exact printing function for HsLet has
+
+  exact (HsLet (tkLet, tkIn) binds e) = do
+    setLayoutBoth $ do -- Make sure the 'in' gets indented too
+
+The 'setLayoutBoth' function kicks off the exact print bookkeeping for
+layout.
+
+The exact print process operates as two parallel processes. The first
+one converts the absolute EpaLocation values to delta ones, and the
+second prints using these deltas. These run concurrently, and the
+exact print state (EPState) keeps separate tracking variables for each
+phase.
+
+When printing an unmodified ParsedSource this is wasteful, but if any
+part of the source has been modified, and "stitched in" using
+EpaLocation.EpaDelta for the start of the new part, this allows the
+new part to be seamlessly printed with appropriate layout for the
+new/moved part.
+
+The key state fields for this are
+
+  pPos :: Pos
+  dPriorEndPosition :: Pos
+
+The 'd' prefix identifies a field as belonging to the first, delta,
+process, the 'p' prefix identifies it as belonging to the print
+process.
+
+'dPriorEndPosition' keeps track of where the output of the prior
+"original source" item ended.
+
+'pPos' is the location that the next printed output will occur at.
+When printing of an item is complete, this will be after the end of
+the item output, but it is advanced when emitting whitespace to get to
+the required print position
+
+When printing unchanged source, these two variables will carry aligned
+locations. The difference comes when the source is modified, as per
+the prior note, and an item is inserted elsewhere in the ast tree.
+
+For the modified ast from the prior example
+
+  y = x + k
+    where
+      k = 2
+      x = let         -- This bind has a DeltaPos with DifferentLine 1 0
+            a = 3
+          in a
+
+The 'x = ...' bind has an EpaLocation with DifferentLine 1 0, meaning
+it is printed one line down and 0 cols across from the current layout
+location, which aligns with the start of the 'k = 2' bind.
+
+The original concrete SrcSpan locations for the start of the 'let' and
+'in' tokens are unchanged, as is the location of the 'a' in 'a = 3'.
+
+But when the exact printing processes the DeltaPos for the 'x = ...'
+bind, it keeps the current print position (pPos), but updates the
+dPriorEndPosition to be the end of the first thing printed ('x'), from
+its original ast location.
+
+So while printing the moved item, the delta phase variables move
+relative to the original source locations, calculate an appropriate
+DeltaPos to be used when printing, which is then immediately used by
+the printing phase.
+
+This two concurrent process mechanism means we can print an ast having
+the original concrete source, or any combination of original concrete
+source and spliced in other parts, or an ast having delta locations
+throughout.
+-}
+
+{-
+Note [ExactPrint Layout bookkeeping]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+
+The prior Note [ExactPrint two process printing] describes the delta
+and print processes which run concurrently while printing.
+
+This one describes how layout is managed.
+
+The EPState variable has a layout frame stack for each of the delta
+and print phases.
+
+  pLayout :: [LayoutFrame]
+  dLayout :: [LayoutFrame]
+
+where
+
+  data LayoutFrame = LayoutFrame
+    { lfSaved    :: LayoutStartCol
+    , lfResolved :: Maybe LayoutStartCol
+    }
+
+-}
 
 effectiveLayout :: [LayoutFrame] -> LayoutStartCol
 effectiveLayout (f:_) = fromMaybe (lfSaved f) (lfResolved f)
