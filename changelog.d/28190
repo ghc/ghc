@@ -1,0 +1,10 @@
+section: js-backend
+synopsis: Fix a space leak and repeated archive reads in the JS interpreter linker
+description:
+  The JS interpreter no longer keeps the block info of every link alive, and
+  it reads the block info of each dependency archive only once. Template
+  Haskell code with many splices uses much less memory and time: 0.8 GB
+  instead of 24 GB, and 6 s instead of 144 s for the
+  ``MultiLayerModulesTH_OneShot`` test (301 splices).
+mrs: !17061
+issues: #28190

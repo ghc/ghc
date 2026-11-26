@@ -167,8 +167,11 @@ spawnJSInterp cfg = do
     Nothing -> cmdLineErrorIO "JS interpreter: couldn't find \"ghci\" package"
     Just i  -> pure i
 
+  ar_block_info <- newArchiveBlockInfoCache
+
   let extra = JSInterpExtra
         { instStdIn        = std_in
+        , instArBlockInfo  = ar_block_info
         , instJSState      = js_state
         , instFinderCache  = finder_cache
         , instFinderOpts   = finder_opts
@@ -238,7 +241,7 @@ jsLinkRts logger tmpfs tmp_dir cfg unit_env inst = do
   let finder_opts  = instFinderOpts (instExtra inst)
       finder_cache = instFinderCache (instExtra inst)
 
-  ar_cache <- newArchiveCache
+  ar_cache <- newLinkArchiveCache (instArBlockInfo (instExtra inst))
   link_plan <- computeLinkDependencies cfg unit_env link_spec finder_opts finder_cache ar_cache
   jsLinkPlan logger tmpfs tmp_dir ar_cache link_cfg cfg inst link_plan
 
@@ -282,7 +285,7 @@ jsLinkInterp logger tmpfs tmp_dir cfg unit_env inst = do
   let finder_cache = instFinderCache (instExtra inst)
       finder_opts  = instFinderOpts (instExtra inst)
 
-  ar_cache <- newArchiveCache
+  ar_cache <- newLinkArchiveCache (instArBlockInfo (instExtra inst))
   link_plan <- computeLinkDependencies cfg unit_env link_spec finder_opts finder_cache ar_cache
   jsLinkPlan logger tmpfs tmp_dir ar_cache link_cfg cfg inst link_plan
 
@@ -315,7 +318,7 @@ jsLinkObjects logger tmpfs tmp_dir cfg unit_env finder_cache inst objs is_root e
 
   let finder_opts = instFinderOpts (instExtra inst)
 
-  ar_cache <- newArchiveCache
+  ar_cache <- newLinkArchiveCache (instArBlockInfo (instExtra inst))
   link_plan <- computeLinkDependencies cfg unit_env link_spec finder_opts finder_cache ar_cache
   jsLinkPlan logger tmpfs tmp_dir ar_cache link_cfg cfg inst link_plan
 

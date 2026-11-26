@@ -32,6 +32,7 @@ module GHC.StgToJS.Linker.Linker
   , incrementLinkPlan
   , ArchiveCache
   , newArchiveCache
+  , newLinkArchiveCache
   )
 where
 
@@ -109,6 +110,8 @@ import Data.Monoid
 import System.IO
 import System.FilePath ((<.>), (</>), dropExtension, takeDirectory)
 import System.Directory ( createDirectoryIfMissing
+                        , getModificationTime
+                        , getFileSize
                         , doesFileExist
                         , getCurrentDirectory
                         , Permissions(..)
@@ -126,10 +129,56 @@ data LinkerStats = LinkerStats
   , packedMetaDataSize :: !Word64              -- ^ number of bytes for metadata
   }
 
-newtype ArchiveCache = ArchiveCache { loadedArchives :: IORef (Map FilePath Ar.Archive) }
+data ArchiveCache = ArchiveCache
+  { loadedArchives :: !(IORef (Map FilePath Ar.Archive))
+      -- ^ Contents of the archives loaded during one link
+  , arBlockInfos   :: !ArchiveBlockInfoCache
+      -- ^ Block info of the archives. Can be shared by several links.
+      -- See Note [Archive block info cache]
+  }
 
+-- | Create a cache for one link
 newArchiveCache :: IO ArchiveCache
-newArchiveCache = ArchiveCache <$> newIORef M.empty
+newArchiveCache = newLinkArchiveCache =<< newArchiveBlockInfoCache
+
+-- | Create a cache for one link that uses (and fills) the given block info
+-- cache, which can be shared by several links.
+-- See Note [Archive block info cache]
+newLinkArchiveCache :: ArchiveBlockInfoCache -> IO ArchiveCache
+newLinkArchiveCache bi_cache = do
+  ars <- newIORef M.empty
+  pure $ ArchiveCache
+    { loadedArchives = ars
+    , arBlockInfos   = bi_cache
+    }
+
+-- Note [Archive block info cache]
+-- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+-- To compute the dependencies of a link, we need the block info of every
+-- object in every dependency archive (loadArchiveBlockInfo). Reading it
+-- means reading each archive completely and decoding the header of each
+-- object.
+--
+-- The JS interpreter links code once per TH splice (jsLinkObjects) with the
+-- same dependency archives each time. Without a cache it reads and decodes
+-- all the archives again for each splice (#28190: about 300 times in the
+-- MultiLayerModulesTH_* tests).
+--
+-- Hence the interpreter keeps an ArchiveBlockInfoCache for its whole life
+-- and gives it to the ArchiveCache of each link. The cache only keeps the
+-- decoded block info. The contents of the archives (loadedArchives) are
+-- only kept during one link: we only need them to extract the code of the
+-- blocks to link, which is usually a small part of them.
+--
+-- We assume that the dependency archives do not change during the session,
+-- as the native GHCi does. The cache also stores the modification time and
+-- the size of each archive (ArchiveStamp). If they change, we decode the
+-- block info again. This check is only a guard against a stale cache, not a
+-- guarantee: an archive replaced with other contents of the same size and
+-- modification time (e.g. `cp -p`) is not detected. Then the block info does
+-- not match the code that we extract from the archive. Object files have the
+-- same issue: readBlockInfoFromObj and readObjectBlocks read the file
+-- separately.
 
 defaultJsContext :: SDocContext
 defaultJsContext = defaultSDocContext{sdocStyle = PprCode}
@@ -1096,8 +1145,17 @@ loadObjBlockInfo objs = (prepareLoadedDeps . catMaybes) <$> mapM readBlockInfoFr
 loadArchiveBlockInfo :: ArchiveCache -> [FilePath] -> IO (Map Module LocatedBlockInfo, [BlockRef])
 loadArchiveBlockInfo ar_cache archives = do
   archDeps <- forM archives $ \file -> do
-    (Ar.Archive entries) <- loadArchive ar_cache file
-    catMaybes <$> mapM (readEntry file) entries
+    let bi_cache = archiveBlockInfos (arBlockInfos ar_cache)
+    stamp <- ArchiveStamp <$> getModificationTime file <*> getFileSize file
+    M.lookup file <$> readIORef bi_cache >>= \case
+      Just (cached_stamp, infos)
+        | cached_stamp == stamp
+        -> pure infos
+      _ -> do
+        (Ar.Archive entries) <- loadArchive ar_cache file
+        infos <- catMaybes <$> mapM (readEntry file) entries
+        modifyIORef' bi_cache (M.insert file (stamp, infos))
+        pure infos
   return (prepareLoadedDeps $ concat archDeps)
     where
       readEntry :: FilePath -> Ar.ArchiveEntry -> IO (Maybe LocatedBlockInfo)

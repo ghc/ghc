@@ -18,6 +18,9 @@
 module GHC.StgToJS.Linker.Types
   ( JSLinkConfig (..)
   , LinkPlan (..)
+  , ArchiveBlockInfoCache (..)
+  , ArchiveStamp (..)
+  , newArchiveBlockInfoCache
   )
 where
 
@@ -31,6 +34,8 @@ import Data.Set             (Set)
 import qualified Data.Set        as S
 
 import System.IO
+import Data.IORef
+import Data.Time (UTCTime)
 
 import Prelude
 
@@ -85,6 +90,20 @@ data LinkPlan = LinkPlan
 -- memory grows linearly with the number of splices (#28190: 9 GB of live
 -- data for 301 splices). The strict field forces the union: M.union is
 -- left-biased, so the new map can then be collected.
+
+-- | Block info of each archive with the stamp of the archive, cached across
+-- links.
+-- See Note [Archive block info cache] in GHC.StgToJS.Linker.Linker
+newtype ArchiveBlockInfoCache = ArchiveBlockInfoCache
+  { archiveBlockInfos :: IORef (Map FilePath (ArchiveStamp, [LocatedBlockInfo])) }
+
+-- | Modification time and size of an archive file.
+-- See Note [Archive block info cache] in GHC.StgToJS.Linker.Linker
+data ArchiveStamp = ArchiveStamp !UTCTime !Integer
+  deriving (Eq)
+
+newArchiveBlockInfoCache :: IO ArchiveBlockInfoCache
+newArchiveBlockInfoCache = ArchiveBlockInfoCache <$> newIORef mempty
 
 instance Outputable LinkPlan where
   ppr s = hang (text "LinkPlan") 2 $ vcat

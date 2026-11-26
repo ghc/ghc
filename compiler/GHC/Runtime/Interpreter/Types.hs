@@ -199,6 +199,9 @@ data JSInterpExtra = JSInterpExtra
   , instFinderOpts  :: !FinderOpts
   , instJSState     :: !(MVar JSState) -- ^ Mutable state
   , instGhciUnitId  :: !UnitId         -- ^ GHCi unit-id
+  , instArBlockInfo :: !ArchiveBlockInfoCache
+      -- ^ Block info of the archives, kept across links.
+      -- See Note [Archive block info cache] in GHC.StgToJS.Linker.Linker
   }
 
 data JSState = JSState
