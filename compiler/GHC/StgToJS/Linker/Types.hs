@@ -54,10 +54,10 @@ data JSLinkConfig = JSLinkConfig
   }
 
 data LinkPlan = LinkPlan
-  { lkp_block_info :: Map Module LocatedBlockInfo
-      -- ^ Block information
+  { lkp_block_info :: !(Map Module LocatedBlockInfo)
+      -- ^ Block information. Strict: see Note [Strict LinkPlan fields]
 
-  , lkp_dep_blocks :: Set BlockRef
+  , lkp_dep_blocks :: !(Set BlockRef)
       -- ^ Blocks to link
 
   , lkp_archives   :: !(Set FilePath)
@@ -70,6 +70,21 @@ data LinkPlan = LinkPlan
   , lkp_objs_cc   :: !(Set FilePath)
       -- ^ Cc objects to link
   }
+
+-- Note [Strict LinkPlan fields]
+-- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+-- The JS interpreter keeps the total LinkPlan of what it has linked so far
+-- (jsLinkState). Each new link (e.g. one per TH splice) sets it to
+--
+--   total = incrementLinkPlan old new
+--     lkp_block_info total = M.union (lkp_block_info old) (lkp_block_info new)
+--
+-- Nothing reads lkp_block_info of the total. If the field is lazy, the
+-- thunk is never forced and it keeps every block info map ever loaded
+-- alive. Each map holds the block info of all the dependency archives, thus
+-- memory grows linearly with the number of splices (#28190: 9 GB of live
+-- data for 301 splices). The strict field forces the union: M.union is
+-- left-biased, so the new map can then be collected.
 
 instance Outputable LinkPlan where
   ppr s = hang (text "LinkPlan") 2 $ vcat
