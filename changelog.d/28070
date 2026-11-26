@@ -1,0 +1,8 @@
+section: compiler
+synopsis: Decompose ``F a ~ F b`` for an injective type family ``F``
+description:
+  GHC now decomposes Wanted equalities ``F a ~ F b`` for an injective type
+  family ``F`` into ``a ~ b``. This only tends to be useful when quantified
+  constraints are involved.
+issues: #28070
+mrs: !16914

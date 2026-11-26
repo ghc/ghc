@@ -2057,6 +2057,23 @@ canEqCanLHS2 ev eq_rel swapped lhs1 ps_xi1 lhs2 ps_xi2 mco
     then finish_with_swapping
     else finish_without_swapping
 
+  -- Decompose 'T tys1 ~# T tys2' for 'T' an injective type family.
+  -- See Note [Decomposing injective type family applications]
+  | TyFamLHS fun_tc1 fun_args1 <- lhs1
+  , TyFamLHS fun_tc2 fun_args2 <- lhs2
+  , fun_tc1 == fun_tc2
+  , isInjectiveTyCon fun_tc1 Nominal -- (DITF1) T is injective in *all* its arguments
+  , isWanted ev                      -- (DITF2) Wanteds only
+  , NomEq <- eq_rel                  -- (DITF3) Nominal equalities only
+  = do { -- We can't directly call 'canDecomposableTyConAppOK' because of the 'mco':
+         -- ev :: lhs1 ~# (lhs2 |> mco). So we use 'rewriteEqEvidence' first.
+         new_ev <- rewriteEqEvidence ev swapped
+                      (mkReflRedn role lhs1_ty)
+                      (mkGReflLeftMRedn role lhs2_ty mco)
+                      emptyCoHoleSet
+       ; canDecomposableTyConAppOK new_ev eq_rel fun_tc1
+                                   (lhs1_ty, fun_args1) (lhs2_ty, fun_args2) }
+
   | TyFamLHS _fun_tc1 fun_args1 <- lhs1
   , TyFamLHS _fun_tc2 fun_args2 <- lhs2
   -- Don't decompose, but maybe re-orient
@@ -2143,6 +2160,75 @@ If we have a TyFamLHS on both sides, we choose how to orient it.
 
 * swap_for_rewriting: put touchable meta-tyvars on the left:
   see Note [Put touchable variables on the left]
+
+Note [Decomposing injective type family applications]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In the situation of #28070, we have:
+
+  type F :: Type -> Type
+  type family F a = r | r -> a
+
+  class C a
+
+  [G] g1 :: forall x. C x => x ~ Int
+  [G] g2 :: C a
+  [W] w1 :: F a ~ F Int
+
+We can solve 'w1' by the following steps:
+
+  1. Decompose 'w1', setting 'w1 := F w2' with [W] w2 :: a ~ Int
+  2. Solve w2 using 'g1' and 'g2' (see 'tryQCsEqCt'): w2 = g1 @a g2.
+
+The key step here is (1), decomposing an injective type family application.
+Interestingly, we can mostly get by without decomposition for injective type
+family applications, for example:
+
+  [G] g :: a ~ b
+  [W] w :: F a ~ F b
+
+is solved by rewriting 'w' using 'g', and:
+
+  [W] F alpha ~ F Int
+
+is solved because the fundeps arising from the injectivity of 'F' lead to the
+unification 'alpha := Int'. So it seems that it's only when /quantified/
+constraints are involved that we need to decompose injective type family
+applications.
+
+Decomposition of an equality 'F ltys ~ F rtys' for an injective type family 'F'
+is implemented in 'canEqCanLHS2'. It has some requirements:
+
+  (DITF1) 'F' must be injective in all its arguments.
+
+    This is clear, e.g. with
+
+      type family F a b = r | r -> a
+      type instance F a b = a
+
+    the constraint "F Int Bool ~ F Int Char" is soluble, so decomposition isn't
+    valid. (NB: 'isInjectiveTyCon' guarantees all-argument injectivity.)
+
+  (DITF2) The equality must be a Wanted, not a Given.
+
+    For a Wanted, we take [W] w :: F ltys ~ F rtys, decompose by emitting new
+    Wanteds [W] w_i :: lty_i ~ rty_i, and set w := F w_1 ... w_n.
+
+    For a Given, we would need to construct evidence of [G] g_i :: lty_i ~ rty_i
+    from [G] g :: F ltys ~ F rtys, and today there is no way to do this
+    (e.g. 'mkSelCo' does not work on type family applications).
+
+  (DITF3) The equality must be nominal, not representational.
+
+    Injectivity of a type family is a property about nominal equality:
+      "F a ~# F b implies a ~# b"
+    It says nothing about representational equality, e.g.:
+
+      newtype Age = MkAge Int
+      type family F a = r | r -> a where
+        F Int  = Age
+        F Bool = Int
+
+    Here we have "F Int ~R# F Bool", but not "Int ~R# Bool".
 -}
 
 -- The RHS here is either not CanEqLHS, or it's one that we
