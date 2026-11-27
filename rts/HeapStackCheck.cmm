@@ -45,16 +45,37 @@ import CLOSURE stg_block_io_unit_info;
 import CLOSURE stg_block_io_int_info;
 #endif
 
-/* Stack/Heap Check Failure
- * ------------------------
+/* Note [Stack/Heap Check Failure]
+ * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
  *
- * Both heap and stack check failures end up in the same place, so
- * that we can share the code for the failure case when a proc needs
- * both a stack check and a heap check (a common case).
+ * There are two classes of heap check.
  *
- * So when we get here, we have to tell the difference between a stack
- * check failure and a heap check failure.  The code for the checks
- * looks like this:
+ * 1. There are the normal heap or stack checks:
+ *     - in generated code,
+ *     - in the bytecode interpreter,
+ *     - in hand-written Cmm code.
+ *    These check if the heap space needed is more than is available
+ *    from the current nursery block. On check failure they call
+ *    stg_gc_noregs below.
+ *
+ * 2. There is also the MAYBE_GC family of macros. The MAYBE_GC macros
+ *    are used by primops that use allocate (or one of its variants) to
+ *    ensure (at least for small allocations) that allocate will be able
+ *    to do its allocation from within the nursery. They use CHECK_GC to
+ *    check if there is a next nursery block (or if large allocations
+ *    have reached a limit). On failure they call stg_maybe_gc_fail or
+ *    its variants. These return to the scheduler which should arrange
+ *    for more nursery space (either by grabbing a new nursery chunk or
+ *    by doing a GC).
+ *
+ * The rest of this Note focuses on the normal heap/stack check case.
+ *
+ * The reason both heap and stack check failures end up in the same
+ * place is so that in generated code we can share the code for the
+ * failure case when a procedure needs both a stack check and a heap
+ * check (a very common case).
+ *
+ * The code for the (generated) stack/heap checks looks like this:
 
         if (Sp - 16 < SpLim) goto c1Tf;
         Hp = Hp + 16;
@@ -65,13 +86,17 @@ import CLOSURE stg_block_io_int_info;
         goto c1Tf;
     c1Tf: jump stg_gc_enter_1 ();
 
+ * The interpreter and hand written Cmm checks are equivalent to this.
+ *
  * Note that Sp is not decremented by the check, whereas Hp is.  The
  * reasons for this seem to be largely historic, I can't think of a
  * good reason not to decrement Sp at the check too. (--SDM)
  *
- * Note that HpLim may be set to zero arbitrarily by the timer signal
- * or another processor to trigger a context switch via heap check
- * failure.
+ * Note that HpLim may be set to zero concurrently by the content switch
+ * timer, or by another capability (e.g. to interrupt for GC or to
+ * handle a message). This will cause the heap check to fail, except in
+ * rare cases where the HpLim was being updated concurrently. (There are
+ * backup checks in the scheduler for this rare race condition.)
  *
  * The job of these fragments (stg_gc_enter_1 and friends) is to
  *   1. Leave no slop in the heap, so Hp must be retreated if it was
@@ -81,6 +106,15 @@ import CLOSURE stg_block_io_int_info;
  *      the nursery and continue.
  *   3. otherwise, return to the scheduler with StackOverflow,
  *      HeapOverflow, or ThreadYielding as appropriate.
+ *
+ * So when we get here we have to tell the difference between a heap
+ * check failure, a stack check failure or MAYBE_GC. We can rely on
+ * the post-conditions of each:
+ *
+ * 1. The post-condition of the heap check failure is
+ *      Hp > HpLim && HpAlloc > 0
+ * 2. The post-condition of the stack check failure is
+ *      Hp <= HpLim && HpAlloc == 0
  *
  * We can tell whether Hp was incremented, because HpAlloc is
  * non-zero: HpAlloc is required to be zero at all times unless a
@@ -97,6 +131,8 @@ import CLOSURE stg_block_io_int_info;
  * If Hp <= HpLim, then this must be a StackOverflow.  The scheduler
  * will either increase the size of our stack, or raise an exception if
  * the stack is already too big.
+ *
+ * See also Note [Heap checks] and in the compiler.
  */
 
 // N.B. the access to what_next may synchronize with throwToMsg
@@ -147,19 +183,69 @@ stg_gc_noregs
             }
         } else {
             ret = HeapOverflow;
-            goto sched;
         }
     } else {
-        if (CHECK_GC()) {
-            ret = HeapOverflow;
-        } else {
-            ret = StackOverflow;
-        }
+        ret = StackOverflow;
     }
   sched:
     PRE_RETURN(ret,ThreadRunGHC);
     jump stg_returnToSched [R1];
 }
+
+/* -----------------------------------------------------------------------------
+   The MAYBE_GC family of macros call these if they discover that either:
+
+   1. the current nursery chunk has no more blocks (even if there is still
+      some space in the current block); or
+   2. we've gone over the large allocation limit;
+
+   In the first case we could try to grab another nursery chunk (but currently
+   we do not). In the second case we must GC anyway.
+
+   See also Note [Stack/Heap Check Failure].
+
+   There's no really obvious naming convention here: stg_maybe_gc_fail is
+   named as such because it is for the failure case of the MAYBE_GC macro.
+   -------------------------------------------------------------------------- */
+
+/* Called from MAYBE_GC and analogous to stg_gc_noregs */
+stg_maybe_gc_fail_noregs
+{
+    PRE_RETURN(HeapOverflow,ThreadRunGHC);
+    jump stg_returnToSched [R1];
+}
+
+/* Called from MAYBE_GC_ and analogous to stg_gc_prim */
+stg_maybe_gc_fail_ (W_ fun)
+{
+    call stg_maybe_gc_fail_noregs ();
+    jump fun();
+}
+
+/* Called from MAYBE_GC_N and analogous to stg_gc_prim_n */
+stg_maybe_gc_fail_n (W_ arg, W_ fun)
+{
+    call stg_maybe_gc_fail_noregs ();
+    jump fun(arg);
+}
+
+/* Called from MAYBE_GC_P and analogous to stg_gc_prim_p */
+stg_maybe_gc_fail_p (P_ arg, W_ fun)
+{
+    call stg_maybe_gc_fail_noregs ();
+    jump fun(arg);
+}
+
+/* Called from MAYBE_GC_PP and analogous to stg_gc_prim_pp */
+stg_maybe_gc_fail_pp (P_ arg1, P_ arg2, W_ fun)
+{
+    call stg_maybe_gc_fail_noregs ();
+    jump fun(arg1,arg2);
+}
+
+/* -----------------------------------------------------------------------------
+   Helpers used below for returning to the scheduler
+   -------------------------------------------------------------------------- */
 
 #define HP_GENERIC                              \
     PRE_RETURN(HeapOverflow, ThreadRunGHC)      \
