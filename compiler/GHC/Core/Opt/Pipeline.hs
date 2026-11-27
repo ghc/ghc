@@ -131,7 +131,8 @@ getCoreToDo dflags hpt_rule_base extra_vars
     const_fold    = gopt Opt_CoreConstantFolding          dflags
     call_arity    = gopt Opt_CallArity                    dflags
     exitification = gopt Opt_Exitification                dflags
-    strictness    = gopt Opt_Strictness                   dflags
+    opt_str       = gopt Opt_Strictness                   dflags
+    opt_cpr       = gopt Opt_CprAnal                      dflags
     full_laziness = gopt Opt_FullLaziness                 dflags
     do_specialise = gopt Opt_Specialise                   dflags
     do_float_in   = gopt Opt_FloatIn                      dflags
@@ -142,7 +143,7 @@ getCoreToDo dflags hpt_rule_base extra_vars
     late_specialise = gopt Opt_LateSpecialise             dflags
     static_args   = gopt Opt_StaticArgumentTransformation dflags
     rules_on      = gopt Opt_EnableRewriteRules           dflags
-    ww_on         = gopt Opt_WorkerWrapper                dflags
+    opt_ww        = gopt Opt_WorkerWrapper                dflags
     profiling     = ways dflags `hasWay` WayProf
 
     do_presimplify = do_specialise -- TODO: any other optimizations benefit from pre-simplification?
@@ -172,14 +173,19 @@ getCoreToDo dflags hpt_rule_base extra_vars
     simpl_gently = CoreDoSimplify $ initSimplifyOpts dflags extra_vars max_iter
                                     (initGentleSimplMode dflags) hpt_rule_base
 
-    dmd_cpr_ww = if ww_on then [CoreDoDemand True,CoreDoCpr,CoreDoWorkerWrapper]
-                          else [CoreDoDemand False] -- NB: No CPR! See Note [Don't change boxity without worker/wrapper]
-
-
-    demand_analyser = (CoreDoPasses (
-                           dmd_cpr_ww ++
-                           [simplify "post-worker-wrapper"]
-                           ))
+    -- dmd_cpr_ww: see Note [Strictness and CPR analysis]
+    dmd_cpr_ww simpl_name
+      = CoreDoPasses
+          [ runWhen do_dmd   (CoreDoDemand opt_ww)
+          , runWhen do_cpr   CoreDoCpr
+          , runWhen do_ww    CoreDoWorkerWrapper
+          , runWhen do_simpl (simplify simpl_name) ]
+      where
+        do_dmd   = opt_str
+        do_cpr   = opt_ww && opt_str && opt_cpr
+        do_ww    = opt_ww && opt_str
+        do_simpl = opt_str  -- No point if no strictness,
+                            -- and hence no CPR nor worker/wrapper
 
     add_caller_ccs =
         runWhen (profiling && not (null $ callerCcFilters dflags)) CoreAddCallerCcs
@@ -259,7 +265,7 @@ getCoreToDo dflags hpt_rule_base extra_vars
             ],
 
         -- Strictness analysis
-        runWhen strictness demand_analyser,
+        dmd_cpr_ww "post-worker-wrapper",
 
         runWhen exitification CoreDoExitify,
             -- See Note [Placement of the exitification pass]
@@ -319,16 +325,14 @@ getCoreToDo dflags hpt_rule_base extra_vars
 
         ---------  End of -O2 passes --------------
 
-        runWhen late_dmd_anal $ CoreDoPasses (
-            dmd_cpr_ww ++ [simplify "post-late-ww"]
-          ),
+        runWhen late_dmd_anal $ dmd_cpr_ww "post-late-ww",
 
         -- Final run of the demand_analyser, ensures that one-shot thunks are
         -- really really one-shot thunks. Only needed if the demand analyser
         -- has run at all. See Note [Final Demand Analyser run] in GHC.Core.Opt.DmdAnal
         -- It is EXTREMELY IMPORTANT to run this pass, otherwise execution
         -- can become /exponentially/ more expensive. See #11731, #12996.
-        runWhen (strictness || late_dmd_anal) (CoreDoDemand False),
+        runWhen opt_str (CoreDoDemand False),
 
         maybe_rule_check FinalPhase,
 
@@ -414,6 +418,32 @@ or with -O0.  Two reasons:
 
 But watch out: list fusion can prevent floating.  So use phase control
 to switch off those rules until after floating.
+
+Note [Strictness and CPR analysis]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+We run demand analysis, CPR analysis, worker/wrapper, and a simplifier run to clean
+up, as a block; see `dmd_cpr_ww`. Each is controlled by its own flag, but they do
+interact, as follows:
+
+  * Demand analysis runs if `-fstrictness` is on.
+    It does boxity analysis only if worker/wrapper follows, hence (CoreDoDemand opt_ww);
+    see Note [Don't change boxity without worker/wrapper] in GHC.Core.Opt.DmdAnal
+
+  * CPR analysis runs if `-fcpr-anal` is on, AND
+
+      (a) Demand analysis is also on.  Legacy reasons: it no one has asked for CPR
+          for CPR without strictness; and it'd require some code refactoring to
+          support it.
+
+      (b) Worker/wrapper follows. Reason: do not mislead callers.
+          See Note [Don't change boxity without worker/wrapper] in GHC.Core.Opt.DmdAnal
+
+  * Worker/wrapper runs if `-fworker-wrapper` is on, and at least one of the analyses
+    has run.
+
+  * The simplifier runs if at least one of the analyses has run, regardless of
+    worker/wrapper.  (Maybe it'd be enough to run the simplifier only if
+    worker/wrapper has run, but that for another day.)
 
 Note [Simplify after SpecConstr]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

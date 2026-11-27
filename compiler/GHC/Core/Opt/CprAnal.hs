@@ -160,38 +160,20 @@ We need to perform strictness analysis before CPR analysis, because that might
 unbox some arguments, in turn leading to more constructed products.
 Ideally, we would want the following pipeline:
 
-1. Strictness
-2. worker/wrapper (for strictness)
-3. CPR
-4. worker/wrapper (for CPR)
+    1. Strictness
+    2. worker/wrapper (for strictness)
+    3. CPR
+    4. worker/wrapper (for CPR)
 
-Currently, we omit 2. and anticipate the results of worker/wrapper.
-See Note [CPR for binders that will be unboxed].
-An additional w/w pass would simplify things, but probably add slight overhead.
-So currently we have
+Currently, we omit 2. and anticipate the results of worker/wrapper.  See
+Note [CPR for binders that will be unboxed].  An additional w/w pass would
+simplify things, but probably add slight overhead.  So currently we have
 
-1. Strictness
-2. CPR
-3. worker/wrapper (for strictness and CPR)
+    1. Strictness
+    2. CPR
+    3. worker/wrapper (for strictness and CPR)
 
-Wrinkles
-
-(CPR1) We have a flag `-fcpr-anal`, which sets `Opt_CprAnal`, enabled in -O1 and
-  -O1.  Strangely, it does /not/ switch off CPR analysis!  Rather, it just
-  switches off the worker/wrapper exploitation of CPR analysis, in `mkWWcpr_entry`.
-  The analysis itself runes whenever `-fstrictness` is on.
-
-  This is peculiar and, I suspect accidental.  It would make more sense to switch
-  off the analysis itself with `-fno-cpr-anal`.
-
-  It goes back to at least
-       commit ecb1752ffa12dfa71053f640e6cce64d15e47e8f
-       Author: Christiaan Baaij <christiaan.baaij@gmail.com>
-       Date:   Wed Aug 5 14:22:14 2015 +0200
-
-           Make -fcpr-off a dynamic flag
-
-  This note is just a breadcrumb to inform the next person who trips over this.
+See Note [Strictness and CPR analysis] in GHC.Core.Opt.Pipeline
 -}
 
 --
@@ -569,13 +551,13 @@ cprAnalBind env id rhs
     rhs_ty'
       -- See Note [CPR for thunks]
       | rhs_ty == topCprType = topCprType -- cheap case first
-      | stays_thunk          = trimCprTy rhs_ty
+      | stays_thunk          = stripCprTy rhs_ty
       | otherwise            = rhs_ty
     -- See Note [Arity trimming for CPR signatures]
     sig  = mkCprSigForArity (idArity id) rhs_ty'
     -- See Note [OPAQUE pragma]
     -- See Note [The OPAQUE pragma and avoiding the reboxing of results]
-    sig' | isOpaquePragma (idInlinePragma id) = topCprSig
+    sig' | isOpaquePragma (idInlinePragma id) = stripCprSig sig
          | otherwise                          = sig
     env' = extendSigEnv env id sig'
 

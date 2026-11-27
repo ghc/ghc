@@ -198,11 +198,16 @@ with the OPAQUE pragma we:
 * It is important that the demand signature and CPR signature do not lie, else
   clients of the function will believe that it has the CPR property etc. But it
   won't, because we've disabled worker/wrapper. To avoid the signatures lying:
+
   * Strip boxity information from the demand signature
-    in GHC.Core.Opt.DmdAnal.finaliseArgBoxities
+    in GHC.Core.Opt.DmdAnal.finaliseArgBoxities, via `stripBoxity`.
+    This stripping leaves behind the semantic strictness information; we just
+    strip the parts that would mislead callers about boxity.
     See Note [The OPAQUE pragma and avoiding the reboxing of arguments]
+
   * Strip CPR information from the CPR signature
-    in GHC.Core.Opt.CprAnal.cprAnalBind
+    in GHC.Core.Opt.CprAnal.cprAnalBind, using `stripCprSig`.  Again, this
+    trimming retains bottom-ness, but trims boxity information.
     See Note [The OPAQUE pragma and avoiding the reboxing of results]
 
 * Do create specialised versions of the function in
