@@ -9,10 +9,10 @@ module GHC.Types.Cpr (
     Cpr (ConCpr), topCpr, botCpr, flatConCpr, asConCpr,
     CprType (..), topCprType, botCprType, flatConCprType,
     cprTypeArity, cprTypeCpr,
-    lubCprType, applyCprTy, abstractCprTy, trimCprTy,
+    lubCprType, applyCprTy, abstractCprTy, stripCprTy,
     UnpackConFieldsResult (..), unpackConFieldsCpr,
     CprSig (..), topCprSig, isTopCprSig, mkCprSigForArity, mkCprSig,
-    seqCprSig, prependArgsCprSig
+    seqCprSig, prependArgsCprSig, isStrippedCprSig
   ) where
 
 import GHC.Prelude
@@ -80,9 +80,9 @@ botCpr = BotCpr
 flatConCpr :: ConTag -> Cpr
 flatConCpr t = FlatConCpr t
 
-trimCpr :: Cpr -> Cpr
-trimCpr BotCpr = botCpr
-trimCpr _      = topCpr
+stripCpr :: Cpr -> Cpr
+stripCpr BotCpr = botCpr
+stripCpr _      = topCpr
 
 asConCpr :: Cpr -> Maybe (ConTag, [Cpr])
 asConCpr (ConCpr t cs)  = Just (t, cs)
@@ -147,8 +147,8 @@ abstractCprTy (CprType n res)
   | res == topCpr = topCprType
   | otherwise     = CprType (n+1) res
 
-trimCprTy :: CprType -> CprType
-trimCprTy (CprType arty res) = CprType arty (trimCpr res)
+stripCprTy :: CprType -> CprType
+stripCprTy (CprType arty res) = CprType arty (stripCpr res)
 
 -- | The result of 'unpackConFieldsCpr'.
 data UnpackConFieldsResult
@@ -196,6 +196,13 @@ mkCprSig arty cpr = CprSig (CprType arty cpr)
 
 seqCprSig :: CprSig -> SeqResult
 seqCprSig (CprSig ty) = seqCprTy ty
+
+isStrippedCprSig :: CprSig -> Bool
+-- True if there is no boxity info in the signature
+isStrippedCprSig (CprSig (CprType _ cpr)) = case cpr of
+                                               BotCpr -> True
+                                               TopCpr -> True
+                                               _      -> False
 
 prependArgsCprSig :: Arity -> CprSig -> CprSig
 -- ^ Add extra value args to CprSig
