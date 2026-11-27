@@ -1634,6 +1634,13 @@ Wrinkles:
    and we really want to inline the (+) on Double; nofib 'hartel/fft' was
    10% worse without that inlining.)
 
+   This remains delicate.  On the one hand `maMB` in T18140 (above) shows that
+   an EvaldArg cannot simply be made more interesting.  On the other, sometimes
+   inlining a tiny function applied to an evaluated argument /is/ very
+   beneficial, because the /result/ is scrutinised downstream; mkSymMCo in the
+   type-family rewriter is an example.  We use INLINE pragmas for those
+   functions: see Note [Inline tiny MCo functions] in GHC.Core.TyCo.Make.
+
    Reason for (b): we want to inline integerCompare here
      integerLt# :: Integer -> Integer -> Bool#
      integerLt# (IS x) (IS y)                  = x <# y
