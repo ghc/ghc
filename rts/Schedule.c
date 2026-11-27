@@ -551,7 +551,11 @@ schedule (Capability *initialCapability, Task *task)
               pushOnRunQueue(cap,t);
           }
 
-          ready_to_gc = scheduleHandleHeapOverflow(cap,t);
+          if (scheduleHandleHeapOverflow(cap,t)) {
+              ready_to_gc = doYouWantToGC(cap);
+          } else {
+              ready_to_gc = false;
+          }
           break;
 
       case StackOverflow:
@@ -1124,7 +1128,7 @@ scheduleHandleHeapOverflow( Capability *cap, StgTSO *t USED_IF_DEBUG)
         }
     }
 
-    return doYouWantToGC(cap);
+    return true;
     /* actual GC is done at the end of the while loop in schedule() */
 }
 
