@@ -563,11 +563,18 @@ schedule (Capability *initialCapability, Task *task)
           break;
 
       case StackOverflow:
-          // just adjust the stack for this thread, then pop it back
-          // on the run queue.
-          threadStackOverflow(cap, t);
-          pushOnRunQueue(cap,t);
-          break;
+          // We might need to GC before we allocate more stack space.
+          if (doYouWantToGC(cap) && !tryGrabNewNursery(cap)) {
+              ready_to_gc = true;
+              pushOnRunQueue(cap,t);
+              break;
+          } else {
+              // Just adjust the stack for this thread, then pop it
+              // back on the run queue.
+              threadStackOverflow(cap, t);
+              pushOnRunQueue(cap,t);
+              break;
+          }
 
       case ThreadYielding:
           if (scheduleHandleYield(t, prev_what_next)) {

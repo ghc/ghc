@@ -395,6 +395,8 @@
 
 /* -------------------------------------------------------------------------
    Allocation and garbage collection
+
+   See also Note [Stack/Heap Check Failure].
    ------------------------------------------------------------------------- */
 
 /*
@@ -455,7 +457,8 @@
 
 // allocate() allocates from the nursery, so we check to see
 // whether the nursery is nearly empty in any function that uses
-// allocate() - this includes many of the primops.
+// allocate() - this includes many of the primops. In the failure case
+// call stg_maybe_gc_fail_noregs to arrange for more nursery space.
 //
 // HACK alert: the __L__ stuff is here to coax the common-block
 // eliminator into commoning up the call stg_gc_noregs() with the same
@@ -472,7 +475,7 @@
         HpAlloc = 0;                            \
         goto __L__;                             \
   __L__:                                        \
-        call stg_gc_noregs();                   \
+        call stg_maybe_gc_fail_noregs();        \
         goto retry;                             \
    }                                            \
    if (0) { goto __L__; }
@@ -514,25 +517,25 @@
 #define MAYBE_GC_(fun)                          \
     if (CHECK_GC()) {                           \
         HpAlloc = 0;                            \
-        GC_PRIM(fun)                            \
+        jump stg_maybe_gc_fail_(fun);           \
    }
 
 #define MAYBE_GC_N(fun,arg)                     \
     if (CHECK_GC()) {                           \
         HpAlloc = 0;                            \
-        GC_PRIM_N(fun,arg)                      \
+        jump stg_maybe_gc_fail_n(arg,fun);      \
    }
 
 #define MAYBE_GC_P(fun,arg)                     \
     if (CHECK_GC()) {                           \
         HpAlloc = 0;                            \
-        GC_PRIM_P(fun,arg)                      \
+        jump stg_maybe_gc_fail_p(arg,fun);      \
    }
 
-#define MAYBE_GC_PP(fun,arg1,arg2)              \
-    if (CHECK_GC()) {                           \
-        HpAlloc = 0;                            \
-        GC_PRIM_PP(fun,arg1,arg2)               \
+#define MAYBE_GC_PP(fun,arg1,arg2)                  \
+    if (CHECK_GC()) {                               \
+        HpAlloc = 0;                                \
+        jump stg_maybe_gc_fail_pp(arg1,arg2,fun);   \
    }
 
 #define STK_CHK_LL(n, fun)                      \
