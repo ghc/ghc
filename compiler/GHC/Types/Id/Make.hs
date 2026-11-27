@@ -776,8 +776,11 @@ mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
                              -- so it not make sure that the CAF info is sane
                          `setLFInfo`            wrap_lf_info
 
-             -- The signature is purely for passes like the Simplifier, not for
-             -- DmdAnal itself; see Note [DmdAnal for DataCon wrappers].
+             -- DmdAnal ignores this signature: see Note [DmdAnal for DataCon
+             -- wrappers] in GHC.Core.Opt.DmdAnal.  So does the Simplifier: see
+             -- Note [Data constructor wrappers are treated as lazy] in
+             -- GHC.Core.Opt.Simplify.Iteration.  It is here for any other
+             -- client of the wrapper's `idDmdSig`.
              wrap_sig = mkClosedDmdSig wrap_arg_dmds topDiv
 
              -- See Note [LFInfo of DataCon workers and wrappers]

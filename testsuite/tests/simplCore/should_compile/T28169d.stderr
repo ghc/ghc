@@ -1,0 +1,4 @@
+            __DEFAULT -> f 0# 0# karg karg1 karg2 karg3;
+            0# -> f 0# 1# karg karg1 karg2 karg3
+            __DEFAULT -> f 1# 0# karg karg1 karg2 karg3;
+            0# -> f 1# 1# karg karg1 karg2 karg3

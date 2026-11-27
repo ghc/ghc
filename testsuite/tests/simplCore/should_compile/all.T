@@ -709,3 +709,8 @@ test('T22439p', [extra_files(['T22439p.hs'])], makefile_test, ['T22439p'])
 test('T22439q', [extra_files(['T22439q.hs'])], makefile_test, ['T22439q'])
 test('T22439s', normal, compile, ['-O -dcore-lint'])
 test('T22439u', normal, compile, ['-O -dcore-lint'])
+# T28169: test that there are no calls to boxed arithmetic,e.g. GHC.Internal.Num.$fNumInt_$c+
+test('T28169', grep_errmsg(r'\$c'), compile, ['-O -ddump-simpl -dsuppress-uniques'])
+# T28169d: the call to `f` should not be duplicated exponentially; we expect
+#   four calls, not 64.  See (KD1) in Note [Keeping demand info in StrictArg Plan A]
+test('T28169d', grep_errmsg(r'-> f '), compile, ['-O -ddump-simpl -dsuppress-all -dsuppress-uniques'])

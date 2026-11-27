@@ -33,11 +33,12 @@ module GHC.Core.Opt.Simplify.Utils (
         pushCast, pushCastMCo, addCastMCo, optOutCoercion,
 
         -- ArgInfo
-        ArgInfo(..), ArgSpec(..), RemainingArgDmds, mkArgInfo,
+        ArgInfo(..), ArgSpec(..), RemainingArgDmds, mkArgInfo, dataConArgInfo,
+        contHasRules, typeArgCbvInfos,
         addValArgTo, addTyArgTo,
         argInfoExpr, argSpecArg,
         pushOutArgs, pushArgSpecs,
-        isStrictArgInfo, lazyArgContext,
+        lazyArgContext, lazyArgCallCtxt,
 
         abstractFloats,
 
@@ -46,7 +47,6 @@ module GHC.Core.Opt.Simplify.Utils (
     ) where
 
 import GHC.Prelude hiding (head, init, last, tail)
-import qualified GHC.Prelude as Partial (head)
 
 import GHC.Core
 import GHC.Types.Literal ( isLitRubbish )
@@ -66,7 +66,9 @@ import GHC.Core.Opt.Simplify.Monad
 import GHC.Core.Type     hiding( substTy )
 import GHC.Core.Coercion hiding( substCo )
 import GHC.Core.Coercion.Opt    ( optCoercion )
-import GHC.Core.DataCon ( dataConWorkId, isNullaryRepDataCon )
+import GHC.Core.DataCon ( DataCon, ArgCbvInfo(..), dataConWorkId, dataConRepArity
+                        , isNullaryRepDataCon, dataConRepArgCbvInfos
+                        , dataConRepIsLazy )
 import GHC.Core.Multiplicity
 import GHC.Core.TyCo.Compare ( eqTypeIgnoringMultiplicity )
 import GHC.Core.Opt.ConstantFold
@@ -156,7 +158,7 @@ Key points:
 data SimplCont
   = Stop                -- ^ Stop[e] = e
         OutType         -- ^ Type of the <hole>
-        CallCtxt        -- ^ Tells if there is something interesting about
+        !CallCtxt       -- ^ Tells if there is something interesting about
                         --          the syntactic context, and hence the inliner
                         --          should be a bit keener (see interestingCallContext)
                         -- Specifically:
@@ -164,7 +166,7 @@ data SimplCont
                         --     Inlining the call might allow the rule to fire
                         -- Never ValAppCxt (use ApplyToVal instead)
                         -- or CaseCtxt (use Select instead)
-        SubDemand       -- ^ The evaluation context of e. Tells how e is evaluated.
+        !SubDemand      -- ^ The evaluation context of e. Tells how e is evaluated.
                         -- This fuels eta-expansion or eta-reduction without looking
                         -- at lambda bodies, for example.
                         --
@@ -220,7 +222,7 @@ data SimplCont
       , sc_fun  :: ArgInfo     -- Specifies f, e1..en, whether f has rules, etc
                                --     plus demands and discount flags for *this* arg
                                --          and further args
-                               --     Invariant: ai_dmds and ai_discs are never empty
+                               --     Invariant: (splitArgDmd ai_dmds) is never Nothing
       , sc_fun_ty :: OutType   -- Type of the function (f e1 .. en),
                                -- presumably (arg_ty -> res_ty)
                                -- where res_ty is expected by sc_cont
@@ -361,7 +363,7 @@ instance Outputable SimplCont where
   ppr (StrictBind { sc_bndr = b, sc_cont = cont })
     = (text "StrictBind" <+> ppr b) $$ ppr cont
   ppr (StrictArg { sc_fun = ai, sc_cont = cont })
-    = (text "StrictArg" <+> ppr (ai_fun ai)) $$ ppr cont
+    = (text "StrictArg" <+> ppr (ai_fun_id ai)) $$ ppr cont
   ppr (Select { sc_env = env, sc_bndr = bndr, sc_alts = alts, sc_cont = cont })
     = (text "Select" <> braces (ppr env) <+> ppr bndr) $$
       whenPprDebug (nest 2 $ ppr alts) $$ ppr cont
@@ -396,9 +398,9 @@ doesn't matter because we'll never compute them all.
 
 data ArgInfo
   = ArgInfo {
-        ai_fun   :: OutId,      -- ^ The function
-        ai_args  :: [ArgSpec],  -- ^ ...applied to these args (which are in *reverse* order)
-                                -- NB: all these argumennts are already simplified
+        ai_fun_id :: OutId,       -- ^ The function
+        ai_args   :: [ArgSpec],   -- ^ ...applied to these args (which are in *reverse* order)
+                                  -- NB: all these argumennts are already simplified
 
         ai_rules :: [CoreRule], -- ^ Rules for this function
         ai_encl  :: Bool,
@@ -409,6 +411,15 @@ data ArgInfo
 
         ai_dmds :: RemainingArgDmds,
           -- ^ Demands on remaining value arguments (beyond 'ai_args')
+          --   Take it apart with 'splitArgDmd'
+          --   These come from the function's demand signature alone, and
+          --   are used only if the call is saturated.  They do /not/ record
+          --   that an unlifted argument is evaluated; that is in 'ai_arg_cbvs'
+
+        ai_arg_cbvs :: Infinite ArgCbvInfo,
+          -- ^ Says which of the remaining value arguments (beyond 'ai_args')
+          --   are evaluated before the call, regardless of 'ai_dmds'.
+          --   See Note [Strict arguments in ArgInfo]
 
         ai_discs :: Infinite Int
           -- ^ Discounts for remaining value arguments (beyond 'ai_args')
@@ -416,12 +427,85 @@ data ArgInfo
           -- A non-zero value means: be keener to inline
     }
 
+  -- | A specialised, much smaller, ArgInfo, used /only/ for data constructor
+  -- workers and wrappers.  They have no rules, no unfolding discounts, never
+  -- diverge, and their argument strictness is completely described by
+  -- 'ai_arg_cbvs'.
+  -- See Note [Simplifying data constructor applications]
+  -- and Note [Data constructor wrappers are treated as lazy], both in
+  -- GHC.Core.Opt.Simplify.Iteration.
+  | ConArgInfo {
+        ai_fun_id   :: OutId,        -- ^ The function
+        ai_app      :: OutExpr,      -- ^ The function applied to
+                                     --   the (simplified) arguments so far
+        ai_encl     :: Bool,         -- ^ An enclosing function has rules;
+                                     --   just as for 'ArgInfo'
+        ai_arg_cbvs :: Infinite ArgCbvInfo
+                                     -- ^ Says which of the remaining value arguments
+                                     --   are evaluated before the call
+                                     --   See Note [Strict arguments in ArgInfo]
+    }
+
+{- Note [Strict arguments in ArgInfo]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+`rebuildCall` gives an argument the StrictArg treatment if the argument
+is sure to be evaluated by the call.  For example
+     f (case x of (a,b) -> e)   -->   case x of (a,b) -> f e
+There are two quite different reasons that an argument might be evaluated:
+
+(SA1) The argument has an /unlifted type/.  Then it is evaluated before
+  the call, come what may.  This is a property of the function's type, and
+  holds /even if/ the call is unsaturated: with  f :: Int# -> Int -> Int,
+  the partial application (f e) evaluates `e`.
+
+(SA2) The function /body/ evaluates the argument: the function's demand
+  signature is strict in that argument; or (for a data constructor) the
+  field has a bang.  This holds only if the call is saturated.  With
+      data T = MkT !Int Int
+  the partial application (MkT e) is a value, and does not evaluate `e`.
+
+These two are recorded separately:
+
+* `ai_arg_cbvs :: Infinite ArgCbvInfo` says ArgCbv for each remaining value
+  argument that is evaluated before the call.  It is `typeArgCbvInfos`
+  of the function's type, which deals with (SA1).  It is infinite: when the
+  argument types run out (e.g. the result type is a type variable) further
+  arguments are lazy, ArgCbn.
+
+* `ai_dmds`, in a general `ArgInfo`, deals with (SA2).  It is the demand type
+  from the function's demand signature if the call is saturated, and
+  `nopDmdType` otherwise.  (Once upon a time we strictified the demands for
+  unlifted arguments instead, but that was messy, was repeated for every call,
+  and was not done at all for unsaturated calls.)
+
+* A `ConArgInfo` has no `ai_dmds`, so for (SA2) we fold the bangs of a
+  /saturated/ data constructor worker application into `ai_arg_cbvs`: see
+  `dataConArgInfo`.
+
+* A data constructor /wrapper/ is special: we treat all its arguments as lazy.
+  See Note [Data constructor wrappers are treated as lazy] in GHC.Core.Opt.Simplify.Iteration.
+
+`rebuildCall` gives an argument the StrictArg treatment if either says so.
+
+The `Demand` that we record for an argument, in `as_dmd`, is the one from
+`ai_dmds` alone; it is not strictified for an unlifted argument.  It is used
+only to decorate a let-binding made by `makeTrivialArg`; and `makeTrivial`
+itself strictifies the demand on a binding of unlifted type, which matters:
+see (KD1) in Note [Keeping demand info in StrictArg Plan A] in
+GHC.Core.Opt.Simplify.Iteration.  Similarly `argInfoNextSubDmd` looks only
+at `ai_dmds`.
+-}
+
 -- | 'RemainingArgDmds' gives the demands on any remaining value arguments.
 --
--- It is usually infinite (with 'topDmd's in the tail), but if it is finite it
--- guarantees that the function diverges after being applied to that number
--- of arguments.
-type RemainingArgDmds = [Demand]
+-- Take it apart with 'splitArgDmd'.  When its 'dt_args' run out, the
+-- Divergence in its 'dt_env' says what happens next:
+--   * if 'isDeadEndDiv', the function diverges after being applied to that
+--     number of arguments; 'splitArgDmd' returns Nothing.
+--   * otherwise all further arguments have demand 'topDmd'
+-- See Note [Trimming the continuation for bottoming functions]
+-- in GHC.Core.Opt.Simplify.Iteration
+type RemainingArgDmds = DmdType
 
 data ArgSpec
   -- | A value argument
@@ -433,39 +517,58 @@ data ArgSpec
           , as_hole_ty :: OutType }   -- ^ Type of the function (presumably @t1 -> t2@ for 'ValArg' or @forall a. blah@ for 'TyArg')
 
 instance Outputable ArgInfo where
-  ppr (ArgInfo { ai_fun = fun, ai_args = args, ai_dmds = dmds, ai_rules = rules })
+  ppr (ArgInfo { ai_fun_id = fun, ai_args = args, ai_dmds = dmds, ai_rules = rules })
     = text "ArgInfo" <+> braces
          (sep [ text "fun =" <+> ppr fun
-              , text "dmds(first 10) =" <+> ppr (take 10 dmds)
+              , text "dmds =" <+> ppr dmds
               , text "args =" <+> ppr args
               , text "rewrite =" <+> ppr rules ])
+  ppr (ConArgInfo { ai_app = app, ai_arg_cbvs = cbvs, ai_encl = encl })
+    = text "ConArgInfo" <+> braces
+         (sep [ text "app =" <+> ppr app
+              , text "encl =" <+> ppr encl
+              , text "arg_cbvs =" <+> ppr (take 6 (Inf.toList cbvs)) <> text "..." ])
 
 instance Outputable ArgSpec where
   ppr (ValArg { as_arg = arg })  = text "ValArg" <+> ppr arg
   ppr (TyArg { as_arg_ty = ty }) = text "TyArg" <+> ppr ty
 
 addValArgTo :: ArgInfo ->  OutExpr -> OutType -> ArgInfo
+addValArgTo ai@(ConArgInfo { ai_app = app, ai_arg_cbvs = cbvs }) arg _hole_ty
+  = ai { ai_app = App app arg, ai_arg_cbvs = Inf.tail cbvs }
+
 addValArgTo ai arg hole_ty
-  | ArgInfo { ai_dmds = dmd:dmds, ai_discs = Inf _ discs } <- ai
-      -- Pop the top demand and and discounts off
+  | ArgInfo { ai_dmds = dmds0, ai_discs = Inf _ discs, ai_arg_cbvs = Inf _ cbvs } <- ai
+  , Just (dmd, dmds) <- splitArgDmd dmds0
+      -- Pop the top demand, cbv-info, and discount off
   , let arg_spec = ValArg { as_arg = arg, as_hole_ty = hole_ty, as_dmd = dmd }
-  = ai { ai_args    = arg_spec : ai_args ai
-       , ai_dmds    = dmds
-       , ai_discs   = discs }
+  = ai { ai_args     = arg_spec : ai_args ai
+       , ai_dmds     = dmds
+       , ai_arg_cbvs = cbvs
+       , ai_discs    = discs }
   | otherwise
   = pprPanic "addValArgTo" (ppr ai $$ ppr arg)
     -- There should always be enough demands and discounts
 
 addTyArgTo :: ArgInfo -> OutType -> OutType -> ArgInfo
-addTyArgTo ai arg_ty hole_ty = ai { ai_args    = arg_spec : ai_args ai }
-  where
-    arg_spec = TyArg { as_arg_ty = arg_ty, as_hole_ty = hole_ty }
+addTyArgTo ai@(ConArgInfo { ai_app = app }) arg_ty _hole_ty
+  = ai { ai_app = App app (Type arg_ty) }
+addTyArgTo ai arg_ty hole_ty
+  = ai { ai_args   = TyArg { as_arg_ty = arg_ty, as_hole_ty = hole_ty } : ai_args ai }
 
-isStrictArgInfo :: ArgInfo -> Bool
--- True if the function is strict in the next argument
-isStrictArgInfo (ArgInfo { ai_dmds = dmds })
-  | dmd:_ <- dmds = isStrUsedDmd dmd
-  | otherwise     = False
+argInfoNextSubDmd :: ArgInfo -> SubDemand
+-- The sub-demand on the next argument, assuming that the argument is evaluated
+-- at all; c.f. `subDemandIfEvaluated`.  The call should not be bottoming.
+argInfoNextSubDmd (ConArgInfo {})
+  = topSubDmd   -- A data constructor
+                -- puts no interesting demand on its arguments
+argInfoNextSubDmd ai@(ArgInfo { ai_dmds = dmds })
+  | Just (dmd,_) <- splitArgDmd dmds = subDemandIfEvaluated dmd
+  | otherwise                        = pprPanic "argInfoNextSubDmd" (ppr ai)
+
+argInfoHasRules :: ArgInfo -> Bool
+-- True <=> this function, or an enclosing one, has rules; see ai_encl
+argInfoHasRules ai = ai_encl ai
 
 pushOutArgs :: Type -> [OutExpr] -> SimplCont -> SimplCont
 pushOutArgs _fun_ty [] cont
@@ -522,7 +625,7 @@ mkRhsStop ty is_rec bndr_dmd = Stop ty (RhsCtxt is_rec) (subDemandIfEvaluated bn
 mkLazyArgStop :: OutType -> ArgInfo -> SimplCont
 mkLazyArgStop ty fun_info = Stop ty (lazyArgContext fun_info) arg_sd
   where
-    arg_sd = subDemandIfEvaluated (Partial.head (ai_dmds fun_info))
+    arg_sd = argInfoNextSubDmd fun_info
 
 -------------------
 contIsRhs :: SimplCont -> Maybe RecFlag
@@ -636,12 +739,18 @@ countArgs (ApplyToVal { sc_cont = cont }) = 1 + countArgs cont
 countArgs (CastIt     { sc_cont = cont }) = countArgs cont
 countArgs _                               = 0
 
-countValArgs :: SimplCont -> Int
--- Count value arguments only
-countValArgs (ApplyToTy  { sc_cont = cont }) = countValArgs cont
-countValArgs (ApplyToVal { sc_cont = cont }) = 1 + countValArgs cont
-countValArgs (CastIt     { sc_cont = cont }) = countValArgs cont
-countValArgs _                               = 0
+saturatedCont :: Arity -> SimplCont -> Bool
+-- (saturatedCont n cont) is True iff `cont` supplies at least n value arguments
+-- A tight, non-allocating loop
+saturatedCont n cont
+  | n <= 0 = True
+  | otherwise
+  = case cont of
+      ApplyToTy  { sc_cont = cont' } -> saturatedCont n     cont'
+      ApplyToVal { sc_cont = cont' } -> saturatedCont (n-1) cont'
+      CastIt     { sc_cont = cont' } -> saturatedCont n     cont'
+      _                              -> False
+
 
 -------------------
 contArgs :: SimplEnv -> SimplCont -> (Bool, [ArgSummary], SimplCont)
@@ -721,7 +830,7 @@ contEvalContext env bndrs cont = go cont
                                               , text "cont:"  <+> ppr cont ])
                                       topSubDmd
 
-    go (StrictArg{sc_fun=fun_info}) = subDemandIfEvaluated (Partial.head (ai_dmds fun_info))
+    go (StrictArg{sc_fun=fun_info}) = argInfoNextSubDmd fun_info
     go (StrictBind{sc_bndr=bndr})   = subDemandIfEvaluated (idDemandInfo bndr)
     go (Select{})                   = topSubDmd
     -- Perhaps reconstruct the demand on the scrutinee by looking at field
@@ -768,25 +877,111 @@ mkEmptyCaseCont hole_ty cont
     stop_cont = contStop cont
 
 -------------------
+dataConArgInfo :: DataCon -> SimplCont -> Maybe ArgInfo
+-- Like mkArgInfo, but specialised for a data constructor worker
+-- See Note [Simplifying data constructor applications]
+--     in GHC.Core.Opt.Simplify.Iteration
+-- Returns Nothing if there is nothing useful for `rebuildCall` to do,
+--   so the caller can go straight to `rebuild`
+{-# INLINE dataConArgInfo #-}  -- One call site (simplInId); inlining
+                               -- avoids allocating the Just
+dataConArgInfo dc cont
+  | arity == 0                     -- Nullary: no arguments to simplify
+  = Nothing
+  | dataConRepIsLazy dc, not encl  -- (SDC1): lazy, and no rules context
+  = Nothing
+  | saturatedCont arity cont       -- (SDC2)
+  = mk_info (listToInfCbvs (dataConRepArgCbvInfos dc))
+  | otherwise                      -- (SDC3): ignore the bangs, but not unlifted-ness
+  = mk_info (typeArgCbvInfos (idType wkr))
+  where
+    arity = dataConRepArity dc
+    encl  = contHasRules cont
+    wkr   = dataConWorkId dc
+
+    -- Choose the ArgCbvInfos before building the record, so that
+    -- we don't allocate a thunk for the ai_arg_cbvs field
+    mk_info !cbvs = Just (ConArgInfo { ai_fun_id   = wkr
+                                     , ai_app      = Var wkr
+                                     , ai_encl     = encl
+                                     , ai_arg_cbvs = cbvs })
+
+dataConWrapArgInfo :: Id -> SimplCont -> ArgInfo
+-- Like dataConArgInfo, but for a data constructor /wrapper/ that has not
+-- been inlined.  A wrapper has no rules, its unfolding has no discounts, and
+-- it does not diverge, so we use a ConArgInfo.
+--
+-- We treat /all/ its arguments as lazy, even banged and unlifted ones:
+-- see Note [Data constructor wrappers are treated as lazy] in GHC.Core.Opt.Simplify.Iteration
+dataConWrapArgInfo wrap_id cont
+  = ConArgInfo { ai_fun_id   = wrap_id
+               , ai_app      = Var wrap_id
+               , ai_encl     = contHasRules cont
+               , ai_arg_cbvs = lazyArgCbvs }
+
+typeArgCbvInfos :: Type -> Infinite ArgCbvInfo
+-- One ArgCbvInfo for each value argument of a function of this type:
+-- ArgCbv if it is definitely unlifted, etc.  We don't instantiate; so
+-- a representation-polymorphic argument gets ArgRepPoly (treated as lazy).
+-- The list is produced lazily.  When the argument types run out (e.g. the
+-- result type is a type variable), further arguments are treated as lazy.
+-- See (SA1) in Note [Strict arguments in ArgInfo]
+typeArgCbvInfos ty
+  | Just (tcv, res_ty) <- splitForAllTyCoVar_maybe ty
+  = if isCoVar tcv then Inf ArgCbv (typeArgCbvInfos res_ty)  -- Coercion args are values
+                   else             typeArgCbvInfos res_ty   -- Type args are not
+  | Just (_, _, arg_ty, res_ty) <- splitFunTy_maybe ty
+  = Inf (arg_cbv arg_ty) (typeArgCbvInfos res_ty)
+  | otherwise
+  = lazyArgCbvs
+  where
+    arg_cbv arg_ty
+      | definitelyLiftedType   arg_ty = ArgCbn
+      | definitelyUnliftedType arg_ty = ArgCbv
+      | otherwise                     = ArgRepPoly
+
+lazyArgCbvs :: Infinite ArgCbvInfo
+-- All arguments are lazy
+lazyArgCbvs = Inf.repeat ArgCbn
+
+listToInfCbvs :: [ArgCbvInfo] -> Infinite ArgCbvInfo
+-- Extend the list with ArgCbn.  Strict, so that we allocate
+-- no thunks; the lists are short
+listToInfCbvs []         = lazyArgCbvs
+listToInfCbvs (cbv:cbvs) = Inf cbv cbvs'
+  where
+    !cbvs' = listToInfCbvs cbvs
+
 mkArgInfo :: SimplEnv -> Id -> [CoreRule] -> SimplCont -> ArgInfo
 mkArgInfo env fun rules_for_fun cont
-  | n_val_args < idArity fun            -- Note [Unsaturated functions]
-  = ArgInfo { ai_fun = fun, ai_args = []
-            , ai_rules = rules_for_fun
-            , ai_encl = False
-            , ai_dmds = vanilla_dmds
-            , ai_discs = vanilla_discounts }
-  | otherwise
-  = ArgInfo { ai_fun   = fun
-            , ai_args  = []
-            , ai_rules = rules_for_fun
-            , ai_encl  = fun_has_rules || contHasRules cont
-            , ai_dmds  = add_type_strictness (idType fun) arg_dmds
-            , ai_discs = arg_discounts }
-  where
-    n_val_args  = countValArgs cont
+  | isDataConWrapId fun           -- See Note [Data constructor wrappers are treated as lazy]
+  = dataConWrapArgInfo fun cont   -- in GHC.Core.Opt.Simplify.Iteration
 
-    fun_has_rules = not (null rules_for_fun)
+  | not (saturatedCont (idArity fun) cont)   -- Note [Unsaturated functions]
+  = ArgInfo { ai_fun_id   = fun
+            , ai_args     = []
+            , ai_rules    = rules_for_fun
+            , ai_encl     = encl
+            , ai_dmds     = nopDmdType
+            , ai_arg_cbvs = arg_cbvs
+            , ai_discs    = vanilla_discounts }
+  | otherwise
+  = ArgInfo { ai_fun_id   = fun
+            , ai_args     = []
+            , ai_rules    = rules_for_fun
+            , ai_encl     = encl
+            , ai_dmds     = arg_dmd_ty
+            , ai_arg_cbvs = arg_cbvs
+            , ai_discs    = arg_discounts }
+  where
+    -- Unlifted arguments are evaluated even if the call is unsaturated
+    -- See (SA1) in Note [Strict arguments in ArgInfo]
+    arg_cbvs :: Infinite ArgCbvInfo
+    arg_cbvs = typeArgCbvInfos (idType fun)
+
+    -- The rules context does not depend on saturation
+    -- See Note [Unsaturated functions]
+    encl = not (null rules_for_fun) || contHasRules cont
 
     vanilla_discounts, arg_discounts :: Infinite Int
     vanilla_discounts = Inf.repeat 0
@@ -795,61 +990,21 @@ mkArgInfo env fun rules_for_fun cont
                               -> discounts Inf.++ vanilla_discounts
                         _     -> vanilla_discounts
 
-    vanilla_dmds :: RemainingArgDmds
-    vanilla_dmds  = repeat topDmd
-
-    arg_dmds :: RemainingArgDmds  -- Used only for saturated calls
-    arg_dmds
+    arg_dmd_ty :: RemainingArgDmds  -- Used only for saturated calls
+    arg_dmd_ty
       | not (seInline env)
-      = vanilla_dmds -- See Note [Do not expose strictness if sm_inline=False]
-      | otherwise
-      = -- add_type_str fun_ty $
-        case splitDmdSig (idDmdSig fun) of
-          (dmds, result_info)
-               | not (dmds `lengthExceeds` n_val_args)
-               -> remaining_dmds     -- Enough args, use the strictness given.
-
-               | otherwise  -- length dmds > n_val_args >= arity
-                  -- This can legitimately happen;
-                  -- see Note [idArity varies independently of dmdTypeDepth]
-                  -- in GHC.Core.Opt.Arity
-               -> vanilla_dmds
-
-                where
-                  remaining_dmds :: RemainingArgDmds
-                  -- isDeadEndDiv: if remaining_dmds is finite, result is bottom
-                  -- See (TC1) in Note [Trimming the continuation for bottoming functions]
-                  remaining_dmds | isDeadEndDiv result_info = dmds
-                                 | otherwise                = dmds ++ vanilla_dmds
-
-    add_type_strictness :: Type -> RemainingArgDmds -> RemainingArgDmds
-    -- If the function arg /types/ are strict, record that in the RemainingArgDmds
-    -- No need to instantiate because unboxed types (which dominate the strict
-    --   types) can't instantiate type variables.
-    -- add_type_strictness is done repeatedly (for each call);
-    --   might be better once-for-all in the function
-    -- But beware primops/datacons with no strictness
-
-    add_type_strictness fun_ty dmds
-      | null dmds = []
-
-      | Just (_, fun_ty') <- splitForAllTyCoVar_maybe fun_ty
-      = add_type_strictness fun_ty' dmds     -- Look through foralls
-
-      | Just (_, _, arg_ty, fun_ty') <- splitFunTy_maybe fun_ty        -- Add strict-type info
-      , dmd : rest_dmds <- dmds
-      , let dmd'
-             | definitelyUnliftedType arg_ty
-             = strictifyDmd dmd
-             | otherwise
-             -- Something that's not definitely unlifted.
-             -- If the type is representation-polymorphic, we can't know whether
-             -- it's strict.
-             = dmd
-      = dmd' : add_type_strictness fun_ty' rest_dmds
-
-      | otherwise
-      = dmds
+      = nopDmdType -- See Note [Do not expose strictness if sm_inline=False]
+      | DmdSig dmd_ty@(DmdType { dt_args = demands }) <- idDmdSig fun
+      = if saturatedCont (length demands) cont
+        then dmd_ty   -- Enough args, use the strictness given.
+                      -- If the divergence isDeadEndDiv, the result is bottom
+                      -- after (length demands) args; see (TC1) in
+                      -- Note [Trimming the continuation for bottoming functions]
+        else nopDmdType
+                      -- length demands > number of value args >= arity
+                      -- This can legitimately happen;
+                      -- see Note [idArity varies independently of dmdTypeDepth]
+                      -- in GHC.Core.Opt.Arity
 
 {- Note [Unsaturated functions]
   ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -859,6 +1014,18 @@ Consider (test eyeball/inline4)
 where f has arity 2.  Then we do not want to inline 'x', because
 it'll just be floated out again.  Even if f has lots of discounts
 on its first argument -- it must be saturated for these to kick in
+
+Similarly the demands in f's demand signature apply only to a saturated
+call.  But an argument of /unlifted type/ is evaluated even if the call is
+unsaturated; see (SA1) in Note [Strict arguments in ArgInfo].
+
+In contrast, `ai_encl` (which says that this function, or an enclosing one,
+has rules) does /not/ depend on saturation.  A rule has its own arity,
+unrelated to the arity of the function: if `f` has arity 2 and
+     RULE  forall x. f (g x) = ...
+then in the unsaturated call (f (k y)) we want to be keen to inline `k`, in
+case that exposes a match.  Similarly, if an enclosing function has rules,
+it makes no difference whether this call is saturated.
 
 Note [Do not expose strictness if sm_inline=False]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1208,12 +1375,23 @@ the incentive to disappear when we inline `f`!
 
 lazyArgContext :: ArgInfo -> CallCtxt
 -- Use this for lazy arguments
+lazyArgContext (ConArgInfo { ai_encl = encl_rules })
+  | encl_rules = RuleArgCtxt
+  | otherwise  = BoringCtxt
 lazyArgContext (ArgInfo { ai_encl = encl_rules, ai_discs = discs })
+  = lazyArgCallCtxt encl_rules discs
+
+lazyArgCallCtxt :: Bool -> Infinite Int -> CallCtxt
+-- Same as lazyArgContext, but taking the relevant pieces of the ArgInfo
+lazyArgCallCtxt encl_rules discs
   | encl_rules                    = RuleArgCtxt
   | Inf disc _ <- discs, disc > 0 = DiscArgCtxt  -- Be keener here
   | otherwise                     = BoringCtxt   -- Nothing interesting
 
 strictArgContext :: ArgInfo -> CallCtxt
+strictArgContext (ConArgInfo { ai_encl = encl_rules })
+  | encl_rules = RuleArgCtxt
+  | otherwise  = RhsCtxt NonRecursive  -- See comments below
 strictArgContext (ArgInfo { ai_encl = encl_rules, ai_discs = discs })
 -- Use this for strict arguments
   | encl_rules                    = RuleArgCtxt
@@ -1294,7 +1472,7 @@ contHasRules cont
     go (ApplyToVal { sc_cont = cont }) = go cont
     go (ApplyToTy  { sc_cont = cont }) = go cont
     go (CastIt { sc_cont = cont })     = go cont
-    go (StrictArg { sc_fun = fun })    = ai_encl fun
+    go (StrictArg { sc_fun = fun })    = argInfoHasRules fun
     go (Stop _ RuleArgCtxt _)          = True
     go (TickIt _ c)                    = go c
     go (Select {})                     = False
@@ -2079,6 +2257,10 @@ postInlineUnconditionally env bind_cxt old_bndr bndr rhs
         | is_demanded
         -> False                            -- No allocation (it'll be a case expression in the end)
                                             -- so inlining duplicates code but nothing more
+                                            -- This guard is essential to avoid exponential code
+                                            -- duplication: see Note [Keeping demand info in
+                                            -- StrictArg Plan A] in GHC.Core.Opt.Simplify.Iteration,
+                                            -- esp (KD1) for bindings of unlifted type
 
         | otherwise
         -> work_ok in_lam int_cxt && (n_br == 1 || smallEnoughToInline uf_opts unfolding)
