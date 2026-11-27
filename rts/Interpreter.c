@@ -1160,7 +1160,7 @@ do_return_pointer:
         ASSERT(get_itbl(obj)->type == BCO);
 
         // Heap check
-        if (doYouWantToGC(cap)) {
+        if (doYouWantToGC(cap) && !tryGrabNewNursery(cap)) {
             Sp_subW(2);
             SpW(1) = (W_)tagged_obj;
             SpW(0) = (W_)&stg_ret_p_info;
@@ -1265,7 +1265,7 @@ do_return_nonpointer:
             ASSERT(get_itbl(obj)->type == BCO);
 
             // Heap check
-            if (doYouWantToGC(cap)) {
+            if (doYouWantToGC(cap) && !tryGrabNewNursery(cap)) {
                 RETURN_TO_SCHEDULER(ThreadInterpret, HeapOverflow);
             }
             else {
@@ -1589,7 +1589,7 @@ run_BCO_fun:
         );
 
     // Heap check
-    if (doYouWantToGC(cap)) {
+    if (doYouWantToGC(cap) && !tryGrabNewNursery(cap)) {
         Sp_subW(2);
         SpW(1) = (W_)obj;
         SpW(0) = (W_)&stg_apply_interp_info; // placeholder, really
