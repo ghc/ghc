@@ -669,3 +669,5 @@ test('T22439p', [extra_files(['T22439p.hs'])], makefile_test, ['T22439p'])
 test('T22439q', [extra_files(['T22439q.hs'])], makefile_test, ['T22439q'])
 test('T22439s', normal, compile, ['-O -dcore-lint'])
 test('T22439u', normal, compile, ['-O -dcore-lint'])
+# T28169: test that there are no calls to boxed arithmetic,e.g. GHC.Internal.Num.$fNumInt_$c+
+test('T28169', grep_errmsg(r'\$c'), compile, ['-O -ddump-simpl -dsuppress-uniques'])
