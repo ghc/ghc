@@ -156,42 +156,24 @@ sharing; see Note [CPR for data structures can destroy sharing].
 
 Note [Phase ordering]
 ~~~~~~~~~~~~~~~~~~~~~
-We need to perform strictness analysis before CPR analysis, because that might
+We need to perform demand analysis before CPR analysis, because that might
 unbox some arguments, in turn leading to more constructed products.
 Ideally, we would want the following pipeline:
 
-1. Strictness
-2. worker/wrapper (for strictness)
-3. CPR
-4. worker/wrapper (for CPR)
+    1. Demand analysis
+    2. worker/wrapper (for strictness)
+    3. CPR analysis
+    4. worker/wrapper (for CPR)
 
-Currently, we omit 2. and anticipate the results of worker/wrapper.
-See Note [CPR for binders that will be unboxed].
-An additional w/w pass would simplify things, but probably add slight overhead.
-So currently we have
+Currently, we omit 2. and anticipate the results of worker/wrapper.  See
+Note [CPR for binders that will be unboxed].  An additional w/w pass would
+simplify things, but probably add slight overhead.  So currently we have
 
-1. Strictness
-2. CPR
-3. worker/wrapper (for strictness and CPR)
+    1. Demand analysis
+    2. CPR analysis
+    3. worker/wrapper (for strictness and CPR)
 
-Wrinkles
-
-(CPR1) We have a flag `-fcpr-anal`, which sets `Opt_CprAnal`, enabled in -O1 and
-  -O1.  Strangely, it does /not/ switch off CPR analysis!  Rather, it just
-  switches off the worker/wrapper exploitation of CPR analysis, in `mkWWcpr_entry`.
-  The analysis itself runes whenever `-fstrictness` is on.
-
-  This is peculiar and, I suspect accidental.  It would make more sense to switch
-  off the analysis itself with `-fno-cpr-anal`.
-
-  It goes back to at least
-       commit ecb1752ffa12dfa71053f640e6cce64d15e47e8f
-       Author: Christiaan Baaij <christiaan.baaij@gmail.com>
-       Date:   Wed Aug 5 14:22:14 2015 +0200
-
-           Make -fcpr-off a dynamic flag
-
-  This note is just a breadcrumb to inform the next person who trips over this.
+See Note [Demand and CPR analysis] in GHC.Core.Opt.Pipeline
 -}
 
 --
@@ -562,25 +544,26 @@ cprAnalBind env id rhs
   = (id,  rhs,  env)
   | otherwise
   = -- pprTrace "cprAnalBind" (ppr id <+> ppr sig <+> ppr sig')
-    (id `setIdCprSig` sig',       rhs', env')
+    (id `setIdCprSig` sig, rhs', env')
   where
     (rhs_ty, rhs')  = cprAnal env rhs
-    -- possibly trim thunk CPR info
-    rhs_ty'
-      -- See Note [CPR for thunks]
-      | rhs_ty == topCprType = topCprType -- cheap case first
-      | stays_thunk          = trimCprTy rhs_ty
-      | otherwise            = rhs_ty
-    -- See Note [Arity trimming for CPR signatures]
+
+    -- Possibly strip CPR info
+    -- stripCprTy: see Note [CPR for thunks]
+    --   and Note [The OPAQUE pragma and avoiding the reboxing of results]
+    rhs_ty' | rhs_ty == topCprType     = topCprType -- cheap case first
+            | stays_thunk || is_opaque = stripCprTy rhs_ty
+            | otherwise                = rhs_ty
+
+    -- mkCprSigForArity: see Note [Arity trimming for CPR signatures]
     sig  = mkCprSigForArity (idArity id) rhs_ty'
+    env' = extendSigEnv env id sig
+
     -- See Note [OPAQUE pragma]
     -- See Note [The OPAQUE pragma and avoiding the reboxing of results]
-    sig' | isOpaquePragma (idInlinePragma id) = topCprSig
-         | otherwise                          = sig
-    env' = extendSigEnv env id sig'
+    is_opaque = isOpaquePragma (idInlinePragma id)
 
-    -- See Note [CPR for thunks]
-    stays_thunk = is_thunk && not_strict
+    stays_thunk = is_thunk && not_strict  -- See Note [CPR for thunks]
     is_thunk    = not (exprIsHNF rhs) && not (isJoinId id)
     not_strict  = not (isStrUsedDmd (idDemandInfo id))
 
@@ -862,8 +845,8 @@ Note that
 
 Note [CPR for thunks]
 ~~~~~~~~~~~~~~~~~~~~~
-If the rhs is a thunk, we usually forget the CPR info, because
-it is presumably shared (else it would have been inlined, and
+If the rhs is a thunk, we usually forget the CPR info, via `stripCprTy`,
+because it is presumably shared (else it would have been inlined, and
 so we'd lose sharing if w/w'd it into a function).  E.g.
 
         let r = case expensive of
@@ -924,16 +907,17 @@ What if the type involved has more than one constructor?  E.g.
         in ... body strict in k ....
 That is good too: see (TS5) in Note [Thunk splitting]
 
-Finally, what about botCpr? Consider
+However `stripCpr` can safely keep bottoming information.
+Consider
     lvl = error "boom"
     fac -1 = lvl
-    fac 0 = 1
-    fac n = n * fac (n-1)
-fac won't have the CPR property here when we trim every thunk! But the
-assumption is that error cases are rarely entered and we are diverging anyway,
-so WW doesn't hurt.
+    fac 0  = 1
+    fac n  = n * fac (n-1)
+fac won't have the CPR property unless we retain the bottoming info on `lvl`,
+which we do.  The assumption is that error cases are rarely entered and we are
+diverging anyway, so WW doesn't hurt.
 
-Should we also trim CPR on DataCon application bindings?
+Should we also strip CPR on DataCon application bindings?
 See Note [CPR for data structures]!
 
 Note [CPR for data structures]

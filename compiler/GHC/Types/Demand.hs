@@ -32,7 +32,7 @@ module GHC.Types.Demand (
     -- ** Predicates on @Card@inalities and @Demand@s
     isAbs, isAtMostOnce, isStrict,
     isAbsDmd, isAtMostOnceDmd, isStrUsedDmd, isStrictDmd,
-    isTopDmd, isWeakDmd, onlyBoxedArguments,
+    isTopDmd, isWeakDmd,
     -- ** Special demands
     evalDmd,
     -- *** Demands used in PrimOp signatures
@@ -65,7 +65,7 @@ module GHC.Types.Demand (
     DmdSig(..), mkDmdSigForArity, mkClosedDmdSig, mkVanillaDmdSig,
     splitDmdSig, dmdSigDmdEnv, hasDemandEnvSig,
     nopSig, botSig, isNopSig, isBottomingSig, isDeadEndSig, isDeadEndAppSig,
-    trimBoxityDmdSig, transferArgBoxityDmdSig,
+    transferArgBoxityDmdSig, isStrippedDmdSig,
 
     -- ** Handling arity adjustments
     prependArgsDmdSig, etaConvertDmdSig,
@@ -74,7 +74,7 @@ module GHC.Types.Demand (
     DmdTransformer, dmdTransformSig, dmdTransformDataConSig, dmdTransformDictSelSig,
 
     -- * Trim to a type shape
-    TypeShape(..), trimToType, trimBoxity,
+    TypeShape(..), trimToType, stripBoxity,
 
     -- * @seq@ing stuff
     seqDemand, seqDemandList, seqDmdType, seqDmdSig,
@@ -2366,8 +2366,9 @@ isBottomingSig :: DmdSig -> Bool
 isBottomingSig (DmdSig (DmdType env _)) = de_div env == botDiv
 
 -- | True when the signature indicates all arguments are boxed
-onlyBoxedArguments :: DmdSig -> Bool
-onlyBoxedArguments (DmdSig (DmdType _ dmds)) = all demandIsBoxed dmds
+-- Holds of the result of `stripBoxity`
+isStrippedDmdSig :: DmdSig -> Bool
+isStrippedDmdSig (DmdSig (DmdType _ dmds)) = all demandIsBoxed dmds
  where
    demandIsBoxed BotDmd    = True
    demandIsBoxed AbsDmd    = True
@@ -2390,15 +2391,12 @@ isDeadEndAppSig :: DmdSig -> Int -> Bool
 isDeadEndAppSig (DmdSig (DmdType env ds)) n
   = isDeadEndDiv (de_div env) && not (lengthExceeds ds n)
 
-trimBoxityDmdEnv :: DmdEnv -> DmdEnv
-trimBoxityDmdEnv (DE fvs div) = DE (mapVarEnv trimBoxity fvs) div
+stripBoxityDmdEnv :: DmdEnv -> DmdEnv
+stripBoxityDmdEnv (DE fvs div) = DE (mapVarEnv stripBoxity fvs) div
 
-trimBoxityDmdType :: DmdType -> DmdType
-trimBoxityDmdType (DmdType env ds) =
-  DmdType (trimBoxityDmdEnv env) (map trimBoxity ds)
-
-trimBoxityDmdSig :: DmdSig -> DmdSig
-trimBoxityDmdSig = coerce trimBoxityDmdType
+stripBoxityDmdType :: DmdType -> DmdType
+stripBoxityDmdType (DmdType env ds) =
+  DmdType (stripBoxityDmdEnv env) (map stripBoxity ds)
 
 -- | Transfers the boxity of the left arg to the demand structure of the right
 -- arg. This only makes sense if applied to new and old demands of the same
@@ -2417,7 +2415,7 @@ transferBoxity from to = go_dmd from to
           (Prod from_b from_ds, _)
             | Just (_, to_ds) <- viewProd (length from_ds) to_sd
             -> to_n :* mkProd from_b (strictZipWith go_dmd from_ds to_ds)
-          _ -> trimBoxity to_dmd
+          _ -> stripBoxity to_dmd
 
 transferArgBoxityDmdType :: DmdType -> DmdType -> DmdType
 transferArgBoxityDmdType _from@(DmdType _ from_ds) to@(DmdType to_env to_ds)
@@ -2426,7 +2424,7 @@ transferArgBoxityDmdType _from@(DmdType _ from_ds) to@(DmdType to_env to_ds)
     DmdType to_env -- Only arg boxity! See Note [Don't change boxity without worker/wrapper]
             (zipWith transferBoxity from_ds to_ds)
   | otherwise
-  = trimBoxityDmdType to
+  = stripBoxityDmdType to
 
 transferArgBoxityDmdSig :: DmdSig -> DmdSig -> DmdSig
 transferArgBoxityDmdSig = coerce transferArgBoxityDmdType
@@ -2649,13 +2647,13 @@ trimToType (n :* sd) ts
     go _           _          = topSubDmd
 
 -- | Drop all boxity
-trimBoxity :: Demand -> Demand
-trimBoxity AbsDmd    = AbsDmd
-trimBoxity BotDmd    = BotDmd
-trimBoxity (n :* sd) = n :* go sd
+stripBoxity :: Demand -> Demand
+stripBoxity AbsDmd    = AbsDmd
+stripBoxity BotDmd    = BotDmd
+stripBoxity (n :* sd) = n :* go sd
   where
     go (Poly _ n)  = Poly Boxed n
-    go (Prod _ ds) = mkProd Boxed (map trimBoxity ds)
+    go (Prod _ ds) = mkProd Boxed (map stripBoxity ds)
     go (Call n sd) = mkCall n $ go sd
 
 {-

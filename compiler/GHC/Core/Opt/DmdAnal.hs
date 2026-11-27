@@ -195,7 +195,8 @@ to transfer over the previous boxity to the new demand signature, in
 `setIdDmdAndBoxSig`.
 
 Why isn't CprAnal configured with a similar flag? Because if we aren't going to
-do worker/wrapper we don't run CPR analysis at all. (see GHC.Core.Opt.Pipeline)
+do worker/wrapper we don't run CPR analysis at all. (see `dmd_cpr_ww` in
+GHC.Core.Opt.Pipeline)
 
 It might be surprising that we only try to preserve *arg* boxity, not boxity on
 FVs. But FV demands won't make it into interface files anyway, so it's a waste
@@ -1371,7 +1372,7 @@ Conclusion:
 (2) A join point's demand-signature arity may exceed the Id's worker/wrapper
     arity.  See the `arity_ok` assertion in `mkWwBodies`.
 
-(3) In `finaliseArgBoxities`, do trimBoxity on any argument demands beyond
+(3) In `finaliseArgBoxities`, do stripBoxity on any argument demands beyond
     the worker/wrapper arity.
 
 (4) In WorkWrap.splitFun, make sure we split based on the worker/wrapper
@@ -1694,7 +1695,7 @@ So here's what we do: while summarising `indexError`'s boxity signature in
   of what the analysis said.
 
 * To address (A), for bottoming functions, in the DontUnbox case when the
-  argument is a type variable, we /refrain/ from using trimBoxity.
+  argument is a type variable, we /refrain/ from using stripBoxity.
   (Remember the previous bullet: we have already doen `unboxDeeplyDmd`.)
 
 Wrinkle:
@@ -1791,7 +1792,7 @@ Demand analysis will infer that the function body puts a demand of `1P(1!L,1!L)`
 on 'p', e.g., Boxed on the outside but Unboxed on the inside. But worker/wrapper
 can't unbox the pair components without unboxing the pair! So we better say
 `1P(1L,1L)` in the demand signature in order not to spread wrong Boxity info.
-That happens via the call to trimBoxity in 'finaliseArgBoxities'/'finaliseLetBoxity'.
+That happens via the call to stripBoxity in 'finaliseArgBoxities'/'finaliseLetBoxity'.
 
 Note [No lazy, Unboxed demands in demand signature]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1818,7 +1819,7 @@ we get
   $wg = ...
 
 Massive reboxing in `$wf`! Solution: Trim boxity on lazy demands in
-'trimBoxity', modulo Note [Unboxing evaluated arguments].
+'stripBoxity', modulo Note [Unboxing evaluated arguments].
 
 Note [Unboxing evaluated arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2093,7 +2094,7 @@ finaliseArgBoxities env fn ww_arity arg_dmds div rhs
   -- In that case, trim off all boxity info from argument demands
   -- See Note [The OPAQUE pragma and avoiding the reboxing of arguments]
   | isOpaquePragma (idInlinePragma fn)
-  = map trimBoxity arg_dmds
+  = map stripBoxity arg_dmds
 
   -- Check that we have enough visible binders to match the
   -- ww arity; if not, we won't do worker/wrapper
@@ -2127,9 +2128,9 @@ finaliseArgBoxities env fn ww_arity arg_dmds div rhs
       where
         mk_triple bndr arg_dmd = (idType bndr, NotMarkedStrict, get_dmd arg_dmd)
 
-    arg_dmds' = ww_arg_dmds ++ map trimBoxity (drop ww_arity arg_dmds)
+    arg_dmds' = ww_arg_dmds ++ map stripBoxity (drop ww_arity arg_dmds)
                 -- If ww_arity < length arg_dmds, the leftover ones
-                -- will not be w/w'd, so trimBoxity them
+                -- will not be w/w'd, so stripBoxity them
                 -- See Note [Worker/wrapper arity and join points] point (3)
 
     -- This is the key line, which uses almost-circular programming
@@ -2158,10 +2159,10 @@ finaliseArgBoxities env fn ww_arity arg_dmds div rhs
           DropAbsent -> (bg, dmd)
 
           DontUnbox | is_bot_fn, isTyVarTy ty -> (retain_budget, dmd)
-                    | otherwise               -> (retain_budget, trimBoxity dmd)
+                    | otherwise               -> (retain_budget, stripBoxity dmd)
             -- If bot: Keep deep boxity even though WW won't unbox
             -- See Note [Boxity for bottoming functions] case (A)
-            -- trimBoxity: see Note [No lazy, Unboxed demands in demand signature]
+            -- stripBoxity: see Note [No lazy, Unboxed demands in demand signature]
             where
               retain_budget = spendTopBudget (unariseArity ty) bg
                 -- spendTopBudget: spend from our budget the cost of the
@@ -2199,7 +2200,7 @@ finaliseArgBoxities env fn ww_arity arg_dmds div rhs
               dmd' = n :* (mkProd Unboxed $! dmds')
               ~(final_bg_inner, final_dmd) -- "~": This match *must* be lazy!
                  | positiveTopBudget bg_inner' = (bg_inner', dmd')
-                 | otherwise                   = (bg_inner,  trimBoxity dmd)
+                 | otherwise                   = (bg_inner,  stripBoxity dmd)
 
 finaliseLetBoxity
   :: AnalEnv
@@ -2217,7 +2218,7 @@ finaliseLetBoxity env ty dmd
     go (ty, str, dmd@(n :* _)) =
       case wantToUnboxArg env ty str dmd of
         DropAbsent      -> dmd
-        DontUnbox       -> trimBoxity dmd
+        DontUnbox       -> stripBoxity dmd
         DoUnbox triples -> n :* (mkProd Unboxed $! map go triples)
 
 wantToUnboxArg :: AnalEnv -> Type -> StrictnessMark -> Demand

@@ -583,8 +583,8 @@ tryWW ww_opts is_rec fn_id rhs
   -- - Note [The OPAQUE pragma and avoiding the reboxing of arguments]
   -- - Note [The OPAQUE pragma and avoiding the reboxing of results]
   | isOpaquePragma (inlinePragInfo fn_info)
-  = assertPpr (onlyBoxedArguments (dmdSigInfo fn_info) &&
-               isTopCprSig (cprSigInfo fn_info))
+  = assertPpr (isStrippedDmdSig (dmdSigInfo fn_info) &&
+               isStrippedCprSig (cprSigInfo fn_info))
               (text "OPAQUE fun with boxity" $$
                ppr new_fn_id $$
                ppr (dmdSigInfo fn_info) $$
@@ -1124,8 +1124,7 @@ splitThunkCpr :: WwOpts -> Var -> CoreExpr -> UniqSM (Maybe CoreExpr)
 --       Just (Just q) }}                             -- Repacking code
 -- Works for multi-constructor data types, where splitThunkStr will fail
 splitThunkCpr ww_opts x rhs
-  | wo_cpr_anal ww_opts   --  See (CPR1) in Note [Phase ordering] on GHC.Opt.CprAnal
-  , isStrUsedDmd (idDemandInfo x) -- See (TS2)
+  | isStrUsedDmd (idDemandInfo x) -- See (TS2)
   = assertPpr (cprTypeArity cpr_type == 0) (ppr x) $   -- It's a thunk
     do { (useful, _transit_vars, rebuild_result, unpacker) <- mkWWcpr_one ww_opts x cpr
             -- Use mkWWcpr_one: see (TS2) in Note [Thunk splitting]
