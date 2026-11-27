@@ -1,0 +1,11 @@
+section: compiler
+synopsis: Fix strictness information for data constructor arguments
+description:
+  Several places in the optimiser used inconsistent information about which
+  arguments of a data constructor are strict.  The strictness marks of a
+  constructor are now always aligned with the value arguments of its worker,
+  including existential coercion variables.  And an application of the
+  constructor of a unary class is considered ok-for-speculation only if its
+  argument is.
+mrs: !17051
+issues: #28186 #28183
