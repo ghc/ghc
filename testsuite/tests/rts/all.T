@@ -882,3 +882,11 @@ test('cloneStackGC',
      [only_ways(['threaded1', 'threaded2']),
       extra_run_opts('+RTS -A16m -n1m -ki1m -AL512k -T -RTS')],
      compile_and_run, [''])
+
+# Test acquires a 70 MB array, thus limit heap to 64 MB.
+# Shouldn't allocate anything from the nursery
+test('largeChunks',
+     [ req_c_rts, only_ways(['normal', 'threaded1'])
+     , extra_run_opts('+RTS -A64m -n4m -T -RTS')
+     ],
+     compile_and_run, ['-O'])

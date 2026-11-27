@@ -320,6 +320,8 @@ These are used in the following circumstances
 
         L: call gc()
            goto K
+
+See also Note [Stack/Heap Check Failure] in the RTS.
 -}
 
 --------------------------------------------------------------
