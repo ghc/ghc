@@ -937,8 +937,11 @@ resizeNurseries (W_ blocks)
     resizeNurseriesEach(blocks / n_nurseries);
 }
 
+// Try to grab an unused nursery chunk and assign it to the current
+// capability. Returns true on success, false on failure. In the false
+// case we almost certainly want to GC.
 bool
-getNewNursery (Capability *cap)
+tryGrabNewNursery (Capability *cap)
 {
     StgWord i;
     uint32_t node = cap->node;

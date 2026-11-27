@@ -63,7 +63,7 @@ void     clearNursery         (Capability *cap);
 void     resizeNurseries      (StgWord blocks);
 void     resizeNurseriesFixed (void);
 StgWord  countNurseryBlocks   (void);
-bool     getNewNursery        (Capability *cap);
+bool     tryGrabNewNursery    (Capability *cap);
 
 /* -----------------------------------------------------------------------------
    Should we GC?
@@ -75,8 +75,11 @@ bool doYouWantToGC(Capability *cap)
     // This is necessarily approximate since otherwise we would need to take
     // SM_LOCK to safely look at n_new_large_words.
     TSAN_ANNOTATE_BENIGN_RACE(&g0->n_new_large_words, "doYouWantToGC(n_new_large_words)");
-    return ((cap->r.rCurrentNursery->link == NULL && !getNewNursery(cap)) ||
+    // This condition is identical to CHECK_GC used in MAYBE_GC:
+    return ((cap->r.rCurrentNursery->link == NULL) ||
             RELAXED_LOAD(&g0->n_new_large_words) >= large_alloc_lim);
+    // We do not consider grabbing extra nursery chunks here. That is done in
+    // the slow path if this condition holds.
 }
 
 /* -----------------------------------------------------------------------------
