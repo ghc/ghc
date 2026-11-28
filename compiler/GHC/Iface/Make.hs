@@ -12,6 +12,8 @@
 module GHC.Iface.Make
    ( mkPartialIface
    , mkFullIface
+   , IfaceCodeGenInfo (..)
+   , ifaceCodeGenInfo
    , mkIfaceTc
    , mkRecompUsageInfo
    , mkIfaceExports
@@ -46,6 +48,7 @@ import GHC.Core.FamInstEnv
 import GHC.Core.Ppr
 import GHC.Core.RoughMap ( RoughMatchTc(..) )
 
+import GHC.Driver.Backend ( backendCodeOutput, DefunctionalizedCodeOutput(..) )
 import GHC.Driver.Config.HsToCore.Usage
 import GHC.Driver.Env
 import GHC.Driver.DynFlags
@@ -137,11 +140,12 @@ mkPartialIface hsc_env core_prog mod_details mod_summary import_decls
 -- Note [Conveying CAF-info and LFInfo between modules] in GHC.StgToCmm.Types.
 mkFullIface :: HscEnv -> PartialModIface -> Maybe StgCgInfos -> Maybe CmmCgInfos -> ForeignStubs -> [(ForeignSrcLang, FilePath)] -> IO ModIface
 mkFullIface hsc_env partial_iface mb_stg_infos mb_cmm_infos stubs foreign_files = do
-    let decls
-          | gopt Opt_OmitInterfacePragmas (hsc_dflags hsc_env)
-          = mi_decls partial_iface
-          | otherwise
-          = updateDecl (mi_decls partial_iface) mb_stg_infos mb_cmm_infos
+    let decls = case ifaceCodeGenInfo (hsc_dflags hsc_env) of
+          IfaceNoCodeGenInfo -> mi_decls partial_iface
+          IfaceStgInfo       -> updateDecl (mi_decls partial_iface) mb_stg_infos
+                                  (fmap without_caf_info mb_cmm_infos)
+          IfaceCmmInfo       -> updateDecl (mi_decls partial_iface) mb_stg_infos mb_cmm_infos
+        without_caf_info infos = infos { cgNonCafs = mempty }
 
     -- See Note [Foreign stubs and TH bytecode linking]
     mi_simplified_core <- for (mi_simplified_core partial_iface) $ \simpl_core -> do
@@ -158,6 +162,95 @@ mkFullIface hsc_env partial_iface mb_stg_infos mb_cmm_infos stubs foreign_files 
       (pprModIface unit_state full_iface)
     final_iface <- shareIface (hsc_NC hsc_env) (flagsToIfCompression $ hsc_dflags hsc_env) full_iface
     return final_iface
+
+-- | Which results of the backend 'mkFullIface' puts into the interface, and
+-- so where in the backend the interface can be completed.
+-- See Note [Interfaces from the final STG].
+data IfaceCodeGenInfo
+  = IfaceNoCodeGenInfo
+      -- ^ None (-fomit-interface-pragmas, -fomit-interface-codegen-info):
+      -- before code generation.
+  | IfaceStgInfo
+      -- ^ The tag signatures and 'LambdaFormInfo's, which the final STG
+      -- gives, without CAF information (-fomit-interface-caf-info): at the
+      -- final STG.
+  | IfaceCmmInfo
+      -- ^ All, with the CAF information of the code generator: after CAF
+      -- analysis, at the end of the Cmm pipeline (Note [The cut after CAF
+      -- analysis] in "GHC.Driver.Main.Compile").
+
+ifaceCodeGenInfo :: DynFlags -> IfaceCodeGenInfo
+ifaceCodeGenInfo dflags
+  | gopt Opt_OmitInterfacePragmas dflags
+  = IfaceNoCodeGenInfo
+  | gopt Opt_OmitInterfaceCodeGenInfo dflags
+  = IfaceNoCodeGenInfo
+  | gopt Opt_OmitInterfaceCafInfo dflags
+  , not js
+  = IfaceStgInfo
+  | otherwise
+  = IfaceCmmInfo
+  where
+    -- The JavaScript backend makes its own 'LambdaFormInfo's.
+    js | Just JSCodeOutput <- backendCodeOutput (backend dflags) = True
+       | otherwise                                              = False
+
+{- Note [Interfaces from the final STG]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Without -fomit-interface-pragmas, a module's interface carries, for each
+top-level Id, information from the backend
+(Note [Conveying CAF-info and LFInfo between modules] in GHC.StgToCmm.Types):
+
+* its tag signature, from tag inference on the STG;
+* its 'LambdaFormInfo', which depends on its final STG right-hand side only
+  (Note [LambdaFormInfos from the final STG] in GHC.StgToCmm);
+* whether it has no CAF references ('HsNoCafRefs'), which only the code
+  generator's SRT analysis knows.
+
+The interface is complete at one of three cuts ('ifaceCodeGenInfo'):
+
+* after tidy, with -fomit-interface-pragmas, which leaves out all three
+  (and everything else of the Core pipeline: unfoldings, strictness), or
+  with -fomit-interface-codegen-info, which leaves out only the three (and
+  wins over -fomit-interface-caf-info);
+* after tag inference, with -fomit-interface-caf-info, which leaves out the
+  last (below);
+* after CAF analysis otherwise, at the end of the Cmm pipeline: under
+  -fearly-interface (Note [The cut after CAF analysis] in
+  GHC.Driver.Main.Compile), else after code generation, where the streamed
+  backend has the CAF information.
+
+With -fomit-interface-caf-info the interface is complete at the final STG:
+'runHscBackendPhase' builds and writes it after 'hscGenStg' and before 'hscGenCodeFromStg' (Note [The backend in two halves]),
+in --make and one-shot mode alike. 'ifaceCodeGenInfo' says which cut applies;
+'mkFullIface' drops any CAF information it is given under 'IfaceStgInfo', so
+the two cannot disagree.
+
+* Importers treat every Id of such an interface as 'MayHaveCafRefs', as they
+  do for any -O0 interface: their SRTs may refer to closures that need none,
+  which is safe. The module's own SRTs are computed as before.
+* The interface depends on source and flags only, never on scheduling: with
+  and without -fearly-interface it is the same file, written once.
+* The flag is in 'codeGenFlags', so toggling it recompiles the module; its
+  dependents follow through the changed declaration hashes.
+* -dynamic-too: the dynamic run completes its interface the same way from its
+  own final STG.
+* Under -fomit-interface-codegen-info importers make up the
+  'LambdaFormInfo's and assume no tag signatures, as for an -O0 interface:
+  'importedIdLFInfo' gives a function 'LFReEntrant' from its arity and
+  anything else a conservative one from its type, and 'argTagInfo' takes
+  an imported Id without a signature as untagged unless its 'LambdaFormInfo'
+  says otherwise. Data constructor workers and wrappers keep their
+  'LambdaFormInfo's, which come from the constructor, not from the
+  interface (Note [Imported unlifted nullary datacon wrappers must have
+  correct LFInfo] in GHC.StgToCmm.Types). The flag applies to every
+  backend: the JavaScript backend's own 'LambdaFormInfo's
+  ('jsCmmCgInfos') say nothing an importer does not make up anyway.
+* No native code generator, no change: byte code passes no backend
+  information, and the JavaScript backend keeps its own 'LambdaFormInfo's
+  ('IfaceCmmInfo'). Under 'stgToCmmHook' the 'LambdaFormInfo's still come
+  from the STG.
+-}
 
 -- | Compress an 'ModIface' and share as many values as possible, depending on the 'CompressionIFace' level.
 -- See Note [Sharing of ModIface].

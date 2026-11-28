@@ -58,6 +58,9 @@ import GHC.Unit.State
 import GHC.Unit.Home
 import GHC.Data.Maybe
 import GHC.Iface.Make
+import GHC.StgToCmm ( stgTopBindingsLFInfos )
+import GHC.StgToCmm.Types ( CmmCgInfos (..) )
+import GHC.Driver.Config.StgToCmm ( initStgToCmmConfig )
 import GHC.Driver.Config.Parser
 import GHC.Parser.Header
 import GHC.Data.StringBuffer
@@ -549,21 +552,79 @@ runHscBackendPhase pipe_env hsc_env mod_name src_flavour location result = do
            else if backendWritesFiles (backend dflags) then
              do
               output_fn <- phaseOutputFilenameNew next_phase pipe_env hsc_env (Just location)
-              (outputFilename, mStub, foreign_files, stg_infos, cg_infos) <-
-                hscGenHardCode hsc_env cgguts mod_location output_fn
-
-              stub_o <- mapM (compileStub hsc_env) mStub
-              foreign_os <-
-                mapM (uncurry (compileForeign hsc_env)) foreign_files
-              let fos = maybe [] return stub_o ++ foreign_os
-                  (iface_stubs, iface_files)
+              let (iface_stubs, iface_files)
                     | gopt Opt_WriteIfSimplifiedCore dflags = (cg_foreign cgguts, cg_foreign_files cgguts)
                     | otherwise = (NoStubs, [])
+                  write_iface stg_infos cg_infos = do
+                    final_iface <- mkFullIface hsc_env partial_iface stg_infos cg_infos iface_stubs iface_files
+                    -- See Note [Writing interface files]
+                    hscMaybeWriteIface logger dflags False final_iface mb_old_iface_hash mod_location
+                    return final_iface
+                  gen_code = hscGenHardCode hsc_env cgguts mod_location output_fn
+                  compile_foreign mStub foreign_files = do
+                    stub_o <- mapM (compileStub hsc_env) mStub
+                    foreign_os <-
+                      mapM (uncurry (compileForeign hsc_env)) foreign_files
+                    return (maybe [] return stub_o ++ foreign_os)
+                  early_parts = EarlyLinkables
+                    { el_bytecode = gopt Opt_ByteCodeAndObjectCode dflags
+                    , el_object   = True }
 
-              final_iface <- mkFullIface hsc_env partial_iface stg_infos cg_infos iface_stubs iface_files
-
-              -- See Note [Writing interface files]
-              hscMaybeWriteIface logger dflags False final_iface mb_old_iface_hash mod_location
+              -- The interface is written where it is complete
+              -- ('ifaceCodeGenInfo'): after tidy (before code generation),
+              -- after tag inference (at the final STG), or after CAF
+              -- analysis (at the end of the Cmm pipeline; for a node not
+              -- published early, the backend streams and that is after code
+              -- generation). It takes the stubs and foreign files from the
+              -- 'CgGuts', not from 'compileStub' and 'compileForeign', so it
+              -- is always final before they run.
+              -- With 'publish_iface', publication follows the write.
+              -- The -dynamic-too run publishes nothing: the first run did.
+              -- 'publish_iface' is only set with 'NoStop', so an object
+              -- follows.
+              -- See Note [Early interfaces in --make] in GHC.Driver.Make,
+              -- Note [Interfaces from the final STG] in GHC.Iface.Make and
+              -- Note [The cut after CAF analysis] in GHC.Driver.Main.Compile.
+              let early = case publish_iface pipe_env of
+                    Just publish | not (dynamicNow dflags) -> Just publish
+                    _                                      -> Nothing
+                  publish_early final_iface =
+                    forM_ early $ \publish -> publish final_iface early_parts
+              (outputFilename, fos, final_iface) <- case ifaceCodeGenInfo dflags of
+                IfaceNoCodeGenInfo | Just _ <- early -> do
+                  final_iface <- write_iface Nothing Nothing
+                  publish_early final_iface
+                  (outputFilename, mStub, foreign_files, _, _) <- gen_code
+                  fos <- compile_foreign mStub foreign_files
+                  return (outputFilename, fos, final_iface)
+                IfaceStgInfo -> do
+                  stg_guts <- hscGenStg hsc_env cgguts mod_location
+                  let lf_infos = CmmCgInfos
+                        { cgNonCafs = mempty
+                        , cgLFInfos = stgTopBindingsLFInfos
+                            (initStgToCmmConfig dflags (scg_module stg_guts))
+                            (scg_binds stg_guts)
+                        , cgIPEStub = mempty }
+                  final_iface <- write_iface (Just (scg_tag_sigs stg_guts)) (Just lf_infos)
+                  publish_early final_iface
+                  (outputFilename, mStub, foreign_files, _, _) <-
+                    hscGenCodeFromStg hsc_env stg_guts mod_location output_fn
+                  fos <- compile_foreign mStub foreign_files
+                  return (outputFilename, fos, final_iface)
+                _ | Just _ <- early -> do
+                  stg_guts <- hscGenStg hsc_env cgguts mod_location
+                  (cg_infos, gen_code_rest) <-
+                    hscGenCmmFromStg hsc_env stg_guts mod_location output_fn
+                  final_iface <- write_iface (Just (scg_tag_sigs stg_guts)) (Just cg_infos)
+                  publish_early final_iface
+                  (outputFilename, mStub, foreign_files, _, _) <- gen_code_rest
+                  fos <- compile_foreign mStub foreign_files
+                  return (outputFilename, fos, final_iface)
+                _ -> do
+                  (outputFilename, mStub, foreign_files, stg_infos, cg_infos) <- gen_code
+                  fos <- compile_foreign mStub foreign_files
+                  final_iface <- write_iface stg_infos cg_infos
+                  return (outputFilename, fos, final_iface)
               mlinkable <-
                 if gopt Opt_ByteCodeAndObjectCode dflags
                   then do
@@ -584,6 +645,11 @@ runHscBackendPhase pipe_env hsc_env mod_name src_flavour location result = do
             do
               final_iface <- mkFullIface hsc_env partial_iface Nothing Nothing NoStubs []
               hscMaybeWriteIface logger dflags True final_iface mb_old_iface_hash location
+              -- See Note [Early interfaces in --make] in GHC.Driver.Make.
+              forM_ (publish_iface pipe_env) $ \publish ->
+                publish final_iface EarlyLinkables
+                  { el_bytecode = True
+                  , el_object   = False }
               bc <- generateAndWriteByteCodeLinkable hsc_env (mkCgInteractiveGuts cgguts) mod_location
               return ([], final_iface, emptyHomeModInfoLinkable { homeMod_bytecode = Just bc } , panic "interpreter")
 

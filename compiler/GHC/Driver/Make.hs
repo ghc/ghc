@@ -132,6 +132,7 @@ import qualified GHC.Data.Maybe as M
 
 import GHC.Data.Graph.Directed.Reachability
 import qualified GHC.Unit.Home.Graph as HUG
+import qualified GHC.LanguageExtensions as LangExt
 import GHC.Unit.Home.PackageTable
 
 -- -----------------------------------------------------------------------------
@@ -976,6 +977,13 @@ waitResult (ResultVar f var) = MaybeT (fmap f <$> awaitResultCell var)
 
 data BuildResult = BuildResult { _resultOrigin :: ResultOrigin
                                , resultVar    :: ResultVar (Maybe HomeModInfo)
+                                 -- ^ The final result: the module and all its
+                                 -- home dependencies are built completely.
+                               , resultEarly  :: ResultVar (Maybe HomeModInfo)
+                                 -- ^ The early result: the interface is final,
+                                 -- the backend may still run. The same as
+                                 -- 'resultVar' unless the node is early.
+                                 -- See Note [Early interfaces in --make].
                                }
 
 -- The origin of this result var, useful for debugging
@@ -984,11 +992,17 @@ data ResultOrigin = NoLoop | Loop ResultLoopOrigin deriving (Show)
 data ResultLoopOrigin = Initialise | Rehydrated | Finalised deriving (Show)
 
 mkBuildResult :: ResultOrigin -> ResultVar (Maybe HomeModInfo) -> BuildResult
-mkBuildResult = BuildResult
+mkBuildResult origin var = BuildResult origin var var
 
 -- | The 'ResultCell' an action depending on this 'BuildResult' must wait on.
 buildResultCell :: BuildResult -> Some ResultCell
 buildResultCell (BuildResult { resultVar = ResultVar _ cell }) = Some cell
+
+-- | The 'ResultCell' of the early result: what an early node waits on for a
+-- dependency whose code it does not run at compile time.
+-- See Note [Early interfaces in --make].
+buildEarlyCell :: BuildResult -> Some ResultCell
+buildEarlyCell (BuildResult { resultEarly = ResultVar _ cell }) = Some cell
 
 data BuildLoopState = BuildLoopState { buildDep :: M.Map NodeKey BuildResult
                                           -- The current way to build a specific TNodeKey, without cycles this just points to
@@ -1068,7 +1082,7 @@ interpretBuildPlan hug mhmi_cache old_hpt plan = do
         SingleModule m -> do
           one_plan <- buildSingleModule Nothing NoLoop m
           (cycle, all_plans) <- buildLoop plans
-          return (cycle, one_plan : all_plans)
+          return (cycle, one_plan ++ all_plans)
 
         -- For a resolved cycle, depend on everything in the loop, then update
         -- the cache to point to this node rather than directly to the module build
@@ -1084,7 +1098,9 @@ interpretBuildPlan hug mhmi_cache old_hpt plan = do
     buildSingleModule :: Maybe [NodeKey]  -- Modules we need to rehydrate before compiling this module
                       -> ResultOrigin
                       -> ModuleGraphNode          -- The node we are compiling
-                      -> BuildM MakeAction
+                      -> BuildM [MakeAction]
+                         -- ^ The node's action; for an early node also the
+                         -- action that makes its final result.
     buildSingleModule rehydrate_nodes origin mod = do
       !build_map <- getBuildMap
       -- 1. Get the direct dependencies of this module
@@ -1093,6 +1109,11 @@ interpretBuildPlan hug mhmi_cache old_hpt plan = do
           -- which would retain all the result variables, preventing us from collecting them
           -- after they are no longer used.
           !build_deps = getDependencies direct_deps build_map
+      -- See Note [Early interfaces in --make]
+      mb_early_cell <- case mod of
+        ModuleNode _ (ModuleNodeCompile ms)
+          | isEarlyNode hug origin ms -> Just <$> liftIO newResultCell
+        _ -> return Nothing
       !build_action <-
             case mod of
               InstantiationNode uid iu -> do
@@ -1103,12 +1124,18 @@ interpretBuildPlan hug mhmi_cache old_hpt plan = do
               ModuleNode _build_deps ms -> do
                 let !old_hmi = M.lookup (mnKey ms) old_hpt
                     rehydrate_mods = mapMaybe nodeKeyModName <$> rehydrate_nodes
+                    publish = fmap publishEarly mb_early_cell
+                    publishEarly early_cell hmi = do
+                      HUG.addHomeModInfoToHug hmi hug
+                      tryFillResultCell early_cell (Just (Just hmi))
                 mod_idx <- nodeId
                 return $ withCurrentUnit (mgNodeUnitId mod) $ do
-                  hmi <- executeCompileNode mod_idx n_mods old_hmi hug rehydrate_mods ms
-                  -- Write the HMI to an external cache (if one exists)
+                  hmi <- executeCompileNode mod_idx n_mods old_hmi hug rehydrate_mods publish ms
+                  -- Write the HMI to an external cache (if one exists); an
+                  -- early node does so in its finalising action.
                   -- See Note [Caching HomeModInfo]
-                  liftIO $ forM mhmi_cache $ \hmi_cache -> addHmiToCache hmi_cache hmi
+                  when (isNothing mb_early_cell) $
+                    liftIO $ forM_ mhmi_cache $ \hmi_cache -> addHmiToCache hmi_cache hmi
                   -- Make sure the result is written to the HPT var
                   liftIO $ HUG.addHomeModInfoToHug hmi hug
                   return (Just hmi)
@@ -1128,23 +1155,55 @@ interpretBuildPlan hug mhmi_cache old_hpt plan = do
           deps = case mod of
             UnitNode {}          -> [] -- no work to do, nothing to await
             InstantiationNode {} -> map buildResultCell build_deps
+            ModuleNode edges (ModuleNodeCompile summary)
+              | Just _ <- mb_early_cell
+              -> map (resultCellFor summary) (zip edges build_deps)
             ModuleNode {}        -> map buildResultCell build_deps
             LinkNode {}          -> map buildResultCell build_deps
-      setModulePipeline (mkNodeKey mod) (mkBuildResult origin result_var)
-      return $! MakeAction deps build_action res_cell
+          -- An early node waits for the early result of a dependency whose
+          -- code it does not run at compile time, and the final one otherwise.
+          resultCellFor summary (edge, dep)
+            | needsFinalResult summary edge = buildResultCell dep
+            | otherwise                     = buildEarlyCell dep
+          compile_action = MakeAction deps build_action res_cell mb_early_cell
+      case (mb_early_cell, mod) of
+        (Just early_cell, ModuleNode edges (ModuleNodeCompile summary)) -> do
+          -- The final result is transitive: once compiled, the node waits for
+          -- the final results of the dependencies it took early.
+          -- See Note [Early interfaces in --make].
+          final_cell <- liftIO newResultCell
+          let late_deps = [ buildResultCell dep
+                          | (edge, dep) <- zip edges build_deps
+                          , not (needsFinalResult summary edge) ]
+              finalise = do
+                mb_hmi <- liftIO $ join <$> atomically (awaitResultCell res_cell)
+                -- Write the HMI to an external cache (if one exists), only
+                -- once its dependencies are complete too.
+                -- See Note [Caching HomeModInfo]
+                liftIO $ forM_ mb_hmi $ \hmi ->
+                  forM_ mhmi_cache $ \hmi_cache -> addHmiToCache hmi_cache hmi
+                return mb_hmi
+              finalise_action =
+                MakeAction (Some res_cell : late_deps) finalise final_cell Nothing
+          setModulePipeline (mkNodeKey mod)
+            (BuildResult origin (mkResultVar final_cell) (mkResultVar early_cell))
+          return [compile_action, finalise_action]
+        _ -> do
+          setModulePipeline (mkNodeKey mod) (mkBuildResult origin result_var)
+          return [compile_action]
 
 
     buildOneLoopyModule :: ModuleGraphNodeWithBootFile -> BuildM [MakeAction]
     buildOneLoopyModule (ModuleGraphNodeWithBootFile mn deps) = do
-      ma <- buildSingleModule (Just deps) (Loop Initialise) mn
+      mas <- buildSingleModule (Just deps) (Loop Initialise) mn
       -- Rehydration (1) from Note [Hydrating Modules], "Loops with multiple boot files"
       rehydrate_action <- rehydrateAction Rehydrated ((GWIB (mkNodeKey mn) IsBoot) : (map (\d -> GWIB d NotBoot) deps))
-      return $ [ma, rehydrate_action]
+      return $ mas ++ [rehydrate_action]
 
 
     buildModuleLoop :: [Either ModuleGraphNode ModuleGraphNodeWithBootFile] -> BuildM [MakeAction]
     buildModuleLoop ms = do
-      build_modules <- concatMapM (either (fmap (:[]) <$> buildSingleModule Nothing (Loop Initialise)) buildOneLoopyModule) ms
+      build_modules <- concatMapM (either (buildSingleModule Nothing (Loop Initialise)) buildOneLoopyModule) ms
       let extract (Left mn) = GWIB (mkNodeKey mn) NotBoot
           extract (Right (ModuleGraphNodeWithBootFile mn _)) = GWIB (mkNodeKey mn) IsBoot
       let loop_mods = map extract ms
@@ -1194,7 +1253,7 @@ interpretBuildPlan hug mhmi_cache old_hpt plan = do
       let deps_i = zip deps [0..]
       mapM_ update_module_pipeline deps_i
 
-      return $! MakeAction (map buildResultCell build_deps) loop_action res_cell
+      return $! MakeAction (map buildResultCell build_deps) loop_action res_cell Nothing
 
       -- Checks that the interfaces returned from hydration match-up with the names of the
       -- modules which were fed into the function.
@@ -1254,13 +1313,14 @@ upsweep_inst hsc_env mHscMessage mod_index nmods uid iuid = do
 -- successful.  If no compilation happened, return the old Linkable.
 upsweep_mod :: HscEnv
             -> Maybe Messager
+            -> Maybe (HomeModInfo -> IO ()) -- ^ publish the early result
             -> Maybe HomeModInfo
             -> ModSummary
             -> Int  -- index of module
             -> Int  -- total number of modules
             -> IO HomeModInfo
-upsweep_mod hsc_env mHscMessage old_hmi summary mod_index nmods =  do
-  compileOne' mHscMessage hsc_env summary
+upsweep_mod hsc_env mHscMessage publish old_hmi summary mod_index nmods =  do
+  compileOneEarly' publish mHscMessage hsc_env summary
               mod_index nmods (hm_iface <$> old_hmi) (maybe emptyHomeModInfoLinkable hm_linkable old_hmi)
 
 
@@ -1603,9 +1663,10 @@ executeCompileNode :: Int
   -> Maybe HomeModInfo
   -> HomeUnitGraph
   -> Maybe [ModuleName] -- List of modules we need to rehydrate before compiling
+  -> Maybe (HomeModInfo -> IO ()) -- Publish the early result
   -> ModuleNodeInfo
   -> RunMakeM HomeModInfo
-executeCompileNode k n !old_hmi hug mrehydrate_mods mni = do
+executeCompileNode k n !old_hmi hug mrehydrate_mods publish mni = do
   make_env <- ask
   -- Rehydrate any dependencies if this module had a boot file or is a signature file.
   lift $ MaybeT (do
@@ -1652,7 +1713,7 @@ executeCompileNode k n !old_hmi hug mrehydrate_mods mni = do
              hscSetFlags lcl_dynflags $
              hsc_env
      wrapAction me_diag_wrapper lcl_hsc_env $ do
-      res <- upsweep_mod lcl_hsc_env me_messager old_hmi mod k n
+      res <- upsweep_mod lcl_hsc_env me_messager publish old_hmi mod k n
       cleanCurrentModuleTempFilesMaybe (hsc_logger hsc_env) (hsc_tmpfs hsc_env) lcl_dynflags
       return res
 
@@ -1895,6 +1956,124 @@ executeLinkNode hug kn uid deps = do
     case linkresult of
       Failed -> fail "Link Failed"
       Succeeded -> return ()
+
+{- Note [Early interfaces in --make]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+With -fearly-interface (experimental), a dependent can start compiling once a
+module's interface is final, while the module's backend still runs.
+
+* An early node (see 'isEarlyNode'): a non-boot, non-signature module, outside
+  of any module loop, in a definite home unit, with the flag set. Its
+  'BuildResult' has a second result cell, 'resultEarly'; for every other node
+  it is 'resultVar'.
+
+* The cut: 'runHscBackendPhase' writes the interface and calls
+  'publish_iface' (a 'PipeEnv' field) where the interface is complete
+  ('ifaceCodeGenInfo'):
+  - after tidy, before 'hscGenHardCode', when it needs nothing from the
+    backend ('IfaceNoCodeGenInfo': -fomit-interface-pragmas, the -O0
+    default, or -fomit-interface-codegen-info);
+  - after tag inference, between 'hscGenStg' and 'hscGenCodeFromStg', when
+    it needs only what the final STG gives ('IfaceStgInfo':
+    -fomit-interface-caf-info; see Note [Interfaces from the final STG] in
+    GHC.Iface.Make);
+  - after CAF analysis otherwise ('IfaceCmmInfo': the code generator's CAF
+    information goes into it): 'hscGenCmmFromStg' runs StgToCmm and the Cmm
+    pipeline to the end of the module before the code output (Note [The cut
+    after CAF analysis] in GHC.Driver.Main.Compile).
+  Each is before the stubs, foreign files, byte code, the assembler, object
+  merging and the -dynamic-too run, and the interface is the one written
+  without the flag: 'mkFullIface' uses exactly the information
+  'ifaceCodeGenInfo' names, and the stubs it records come from the 'CgGuts'.
+  Its fingerprints ('addFingerprints') hash names and declarations, never
+  uniques, so the unique supply the code generator draws on does not reach
+  it.
+
+* Publication ('compileOneEarly''): the callback builds the 'ModDetails', as
+  'compileOne'' does, and a 'HomeModInfo' whose linkable parts are futures over
+  the final linkable; 'publishEarly' puts it into the HUG and fills the early
+  cell. The final 'HomeModInfo' reuses those 'ModDetails'
+  (Note [GHC Heap Invariants]).
+
+* The rest of the pipeline runs in the same worker, under the same token, log
+  queue and temporary files, so nothing about them changes.
+
+* Which result a dependent waits for ('needsFinalResult'):
+  - the final one if it may run the dependency's code at compile time: Template
+    Haskell or quasi-quotes under implicit stage persistence, a splice-level
+    import, a plugin (also a splice-level edge);
+  - the early one otherwise.
+  These are the early node's 'actionDeps'. Nodes that are not early, link
+  nodes and 'collect_results' wait for final results.
+
+* The final result is transitive: an early node has a second 'MakeAction'
+  (see 'buildSingleModule'), whose result cell is the node's 'resultVar'. It is
+  ready once the node's compile and the final results of the dependencies it
+  took early are in, and it is skipped, so fails, if one of them failed. It
+  waits without a token, as every action does. So a code generation error
+  after publication still fails every dependent, and "a completed module has
+  completed dependencies" holds as before.
+  - At the end of 'load'', 'restrictDepsHscEnv' keeps only modules with a
+    final result, so a published module that failed later, and its
+    dependents, leave the HUG as a failed module does today.
+  - The 'ModIfaceCache' is written by the second action, so it only holds
+    complete modules.
+  - On disk, the failed module has a .hi but no .o, or an .o older than
+    its .hi (the recompilation check reports 'MissingObjectFile' in both
+    cases); a dependent's .hi and .o are valid for the published interface,
+    and its usages decide whether it is rebuilt. A failure in code
+    generation, or an interrupted compile, leaves the same state as a
+    failure in the assembler does without the flag.
+
+* A module that runs a dependency's code without any of the above (an ANN
+  pragma) forces a linkable future: it blocks until the dependency's pipeline
+  has produced the linkable, and fails if the pipeline failed. The producer
+  needs nothing from anyone to get there, so this cannot deadlock.
+
+* 'runPipelines' fills the early cell ('makeEarlyResult') with the action's
+  result if the action has not: when the pipeline did not publish (an
+  up-to-date module, no code generation, a phase hook, gHC_PRIM), and when the
+  action failed or was skipped, so a dependent waiting for it never blocks
+  forever.
+
+The interface is the same as without the flag. At -O the cut after tag
+inference needs -fomit-interface-caf-info, which changes the interface; the
+cut after CAF analysis needs no flag, but keeps the module's Cmm in memory
+until the code output.
+-}
+
+-- | Can dependents of this module start on its early result?
+-- See Note [Early interfaces in --make].
+isEarlyNode :: HomeUnitGraph -> ResultOrigin -> ModSummary -> Bool
+isEarlyNode hug origin ms
+  | NoLoop <- origin
+  , gopt Opt_EarlyInterface (ms_hspp_opts ms)
+  , HsSrcFile <- ms_hsc_src ms
+  , Just home_unit <- HUG.lookupHugUnitId (ms_unitid ms) hug >>= HUG.homeUnitEnv_home_unit
+  , isHomeUnitDefinite home_unit
+  , not (isHomeUnitInstantiating home_unit)
+  = True
+  | otherwise
+  = False
+
+-- | Does a module need the final result of the dependency the edge leads to,
+-- rather than its early one?  It does when it may run home code of that
+-- dependency or below at compile time; this mirrors when 'classifyDeps' in
+-- "GHC.Unit.Module.Graph" requires the dependency at the compile stage.
+-- See Note [Early interfaces in --make].
+needsFinalResult :: ModSummary -> ModuleNodeEdge -> Bool
+needsFinalResult ms edge
+  -- An import for splices (explicit level imports) or a plugin.
+  | SpliceLevel <- edgeLevel edge
+  = True
+  -- Template Haskell or quasi-quotes under implicit stage persistence: a
+  -- splice may run code of any import.
+  | isTemplateHaskellOrQQNonBoot ms
+  , xopt LangExt.ImplicitStagePersistence (ms_hspp_opts ms)
+  = True
+  | otherwise
+  = False
+
 
 {- Note [GHC Heap Invariants]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

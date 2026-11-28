@@ -19,7 +19,7 @@ module GHC.Driver.Pipeline (
 
    -- * Interfaces for the compilation manager (interpreted/batch-mode)
    preprocess,
-   compileOne, compileOne',
+   compileOne, compileOne', compileOneEarly',
    compileForeign, compileEmptyStub,
 
    -- * Linking
@@ -122,7 +122,11 @@ import System.Directory
 import System.FilePath
 import System.IO
 import Control.Monad
-import qualified Control.Monad.Catch as MC (handle, mask, onException)
+import qualified Control.Monad.Catch as MC (catch, handle, mask, onException, throwM)
+import Control.Concurrent.MVar
+import Data.IORef
+import System.IO.Unsafe ( unsafeInterleaveIO )
+import GHC.Unit.Module.ModDetails ( ModDetails )
 import Data.Maybe
 import qualified Data.Set as Set
 import qualified Data.List.NonEmpty as NE
@@ -231,7 +235,28 @@ compileOne' :: Maybe Messager
             -> HomeModLinkable
             -> IO HomeModInfo   -- ^ the complete HomeModInfo, if successful
 
-compileOne' mHscMessage
+compileOne' = compileOneEarly' Nothing
+
+-- | 'compileOne'', with an action that is given an early 'HomeModInfo' as
+-- soon as the module's interface is final and written, before the rest of
+-- its backend runs.  The action is called at most once; when it is not, the
+-- caller must publish the result itself.
+--
+-- The early 'HomeModInfo' shares its 'ModDetails' with the result.  Its
+-- linkable parts are futures that block until the pipeline has produced
+-- them, and fail if it does not.
+-- See Note [Early interfaces in --make] in "GHC.Driver.Make".
+compileOneEarly'
+            :: Maybe (HomeModInfo -> IO ()) -- ^ publish the early result
+            -> Maybe Messager
+            -> HscEnv
+            -> ModSummary      -- ^ summary for module being compiled
+            -> Int             -- ^ module N ...
+            -> Int             -- ^ ... of M
+            -> Maybe ModIface  -- ^ old interface, if we have one
+            -> HomeModLinkable
+            -> IO HomeModInfo   -- ^ the complete HomeModInfo, if successful
+compileOneEarly' mb_publish mHscMessage
             hsc_env0 summary mod_index nmods mb_old_iface mb_old_linkable
  = do
 
@@ -246,15 +271,25 @@ compileOne' mHscMessage
 
    -- Initialise plugins here for any plugins enabled locally for a module.
    plugin_hsc_env <- initializePlugins hsc_env
-   let pipe_env = mkPipeEnv NoStop input_fn Nothing pipelineOutput
+   early <- traverse (newEarlyPublish plugin_hsc_env summary) mb_publish
+   let pipe_env = (mkPipeEnv NoStop input_fn Nothing pipelineOutput)
+                    { publish_iface = earlyPublishIface <$> early }
    status <- hscRecompStatus mHscMessage plugin_hsc_env upd_summary
                 mb_old_iface mb_old_linkable (mod_index, nmods)
    let pipeline = hscPipeline pipe_env (setDumpPrefix pipe_env plugin_hsc_env, upd_summary, status)
-   (iface, linkable) <- runPipeline (hsc_hooks plugin_hsc_env) pipeline
-   -- See Note [ModDetails and --make mode]
-   details <- initModDetails plugin_hsc_env iface
-   linkable' <- initWholeCoreBindings plugin_hsc_env iface details linkable
-   return $! HomeModInfo iface details linkable'
+       compile = do
+         (iface, linkable) <- runPipeline (hsc_hooks plugin_hsc_env) pipeline
+         -- See Note [ModDetails and --make mode]
+         details <- maybe (pure Nothing) earlyDetails early
+                      >>= maybe (initModDetails plugin_hsc_env iface) pure
+         linkable' <- initWholeCoreBindings plugin_hsc_env iface details linkable
+         forM_ early $ \ep -> earlyLinkableDone ep (Right linkable')
+         return $! HomeModInfo iface details linkable'
+   case early of
+     Nothing -> compile
+     Just ep -> compile `MC.catch` \(e :: SomeException) -> do
+       earlyLinkableDone ep (Left e)
+       MC.throwM e
 
  where lcl_dflags  = ms_hspp_opts summary
        location    = ms_location summary
@@ -295,6 +330,57 @@ compileOne' mHscMessage
        dflags  = dflags3 { includePaths = offsetIncludePaths dflags3 $ addImplicitQuoteInclude old_paths [current_dir] }
        upd_summary = summary { ms_hspp_opts = dflags }
        hsc_env = hscSetFlags dflags hsc_env0
+
+-- | The state 'compileOneEarly'' keeps for its early result.
+data EarlyPublish = EarlyPublish
+  { ep_publish  :: HomeModInfo -> IO ()
+  , ep_hsc_env  :: HscEnv
+  , ep_summary  :: ModSummary
+  , ep_details  :: IORef (Maybe ModDetails)
+      -- ^ the details of the published result, reused by the final one
+  , ep_linkable :: MVar (Either SomeException HomeModLinkable)
+      -- ^ the final linkable, read by the early result's futures
+  }
+
+newEarlyPublish :: HscEnv -> ModSummary -> (HomeModInfo -> IO ()) -> IO EarlyPublish
+newEarlyPublish hsc_env summary publish =
+  EarlyPublish publish hsc_env summary <$> newIORef Nothing <*> newEmptyMVar
+
+-- | The 'publish_iface' callback of the pipeline.
+earlyPublishIface :: EarlyPublish -> ModIface -> EarlyLinkables -> IO ()
+earlyPublishIface ep iface parts
+  -- 'hscGenBackendPipeline' replaces the interface of gHC_PRIM after the
+  -- backend; that module is published at the end.
+  | this_mod == gHC_PRIM = return ()
+  | otherwise = do
+      -- See Note [ModDetails and --make mode]
+      details <- initModDetails (ep_hsc_env ep) iface
+      writeIORef (ep_details ep) (Just details)
+      bc  <- future (el_bytecode parts) "byte code" homeMod_bytecode
+      obj <- future (el_object parts) "object" homeMod_object
+      ep_publish ep $! HomeModInfo iface details (HomeModLinkable bc obj)
+      debugTraceMsg (hsc_logger (ep_hsc_env ep)) 2 $
+        text "Published the early interface of" <+> ppr this_mod
+  where
+    this_mod = ms_mod (ep_summary ep)
+
+    future :: Bool -> String -> (HomeModLinkable -> Maybe a) -> IO (Maybe a)
+    future False _ _ = return Nothing
+    future True what part = fmap Just $ unsafeInterleaveIO $ do
+      res <- readMVar (ep_linkable ep)
+      case res of
+        Right linkable | Just l <- part linkable -> return l
+        Right _ -> pprPanic "compileOneEarly': no linkable part"
+                     (text what <+> ppr this_mod)
+        Left e -> throwGhcExceptionIO $ ProgramError $
+          "The " ++ what ++ " linkable of " ++ showSDocUnsafe (ppr this_mod)
+            ++ " was not produced: " ++ show e
+
+earlyDetails :: EarlyPublish -> IO (Maybe ModDetails)
+earlyDetails ep = readIORef (ep_details ep)
+
+earlyLinkableDone :: EarlyPublish -> Either SomeException HomeModLinkable -> IO ()
+earlyLinkableDone ep res = void $ tryPutMVar (ep_linkable ep) res
 
 
 -- ---------------------------------------------------------------------------
@@ -783,7 +869,8 @@ mkPipeEnv stop_phase  input_fn start_phase output =
                      src_basename = basename,
                      src_suffix = suffix',
                      start_phase = fromMaybe (startPhase suffix') start_phase,
-                     output_spec = output }
+                     output_spec = output,
+                     publish_iface = Nothing }
   in env
 
 setDumpPrefix :: PipeEnv -> HscEnv -> HscEnv

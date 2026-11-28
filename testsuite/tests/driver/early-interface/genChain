@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# Generates a chain A1 <- A2 <- ... <- A<N>, each module importing the one
+# before it, with F functions each, and a module Chain<N> whose main prints
+# the value of the last one.
+#
+#   genChain N F
+set -e
+N=${1:-8}
+F=${2:-60}
+
+for k in $(seq 1 "$N"); do
+  {
+    echo "module A$k (val$k, step$k) where"
+    if [ "$k" -gt 1 ]; then echo "import A$((k-1))"; fi
+    echo
+    for i in $(seq 1 "$F"); do
+      echo "{-# NOINLINE f${k}_$i #-}"
+      echo "f${k}_$i :: Int -> Int"
+      echo "f${k}_$i x = case x \`mod\` 5 of"
+      echo "  0 -> x * $i + $k"
+      echo "  1 -> f${k}_$i (x - 1) + $i"
+      echo "  2 -> x \`div\` 2 + $((i * k))"
+      echo "  3 -> x - $i"
+      echo "  _ -> x + $k"
+      echo
+    done
+    echo "step$k :: Int -> Int"
+    if [ "$k" -gt 1 ]; then
+      echo "step$k x = step$((k-1)) x + sum [$(for i in $(seq 1 "$F"); do printf 'f%s_%s x' "$k" "$i"; [ "$i" -lt "$F" ] && printf ', '; done)]"
+    else
+      echo "step$k x = sum [$(for i in $(seq 1 "$F"); do printf 'f%s_%s x' "$k" "$i"; [ "$i" -lt "$F" ] && printf ', '; done)]"
+    fi
+    echo
+    echo "val$k :: Int"
+    echo "val$k = step$k 1000"
+  } > "A$k.hs"
+done
+
+{
+  echo "module Main (main) where"
+  echo "import A$N"
+  echo "main :: IO ()"
+  echo "main = print val$N"
+} > "Chain$N.hs"

@@ -1,0 +1,28 @@
+== first build
+[1 of 6] Compiling A1
+[2 of 6] Compiling A2
+[3 of 6] Compiling A3
+[4 of 6] Compiling A4
+[5 of 6] Compiling Main
+== a
+[1 of 6] Compiling A1 [Source file changed]
+[2 of 6] Compiling A2 [A1 changed]
+[3 of 6] Compiling A3 [A2 changed]
+[4 of 6] Compiling A4 [A3 changed]
+[5 of 6] Compiling Main [A4 changed]
+220100
+== b
+[1 of 6] Compiling A1 [Source file changed]
+[2 of 6] Compiling A2 [A1 changed]
+[3 of 6] Compiling A3 [A2 changed]
+[4 of 6] Compiling A4 [A3 changed]
+[5 of 6] Compiling Main [A4 changed]
+220100
+== c
+== d
+[1 of 6] Compiling A1 [Flags changed]
+[2 of 6] Compiling A2 [Flags changed]
+[3 of 6] Compiling A3 [Flags changed]
+[4 of 6] Compiling A4 [Flags changed]
+[5 of 6] Compiling Main [Flags changed]
+220100

@@ -1045,6 +1045,57 @@ as such you shouldn't need to set any of them explicitly. A flag
     need to be recompiled less often (only when M's exports change their
     type, not when they change their implementation).
 
+.. ghc-flag:: -fomit-interface-caf-info
+    :shortdesc: *(experimental)* Leave CAF information out of interface
+        files, so that they are complete before code generation.
+    :type: dynamic
+    :reverse: -fno-omit-interface-caf-info
+    :category:
+
+    :since: 10.1.1
+
+    *Experimental.* Without :ghc-flag:`-fomit-interface-pragmas`, an
+    interface file records for each exported function whether it refers to
+    no CAFs, which only code generation finds out. With this flag the
+    interface leaves that out, so GHC writes it before code generation, and
+    with :ghc-flag:`-fearly-interface` dependents can start compiling
+    earlier. Modules that import the module then assume that each of its
+    functions may refer to CAFs, as they do for a module compiled without
+    optimisation: their code stays correct, with somewhat larger static
+    reference tables.
+
+    The interface does not depend on :ghc-flag:`-fearly-interface` or the
+    number of jobs. Changing the flag recompiles the module, and the modules
+    that import it where its interface changed. It has no effect with :ghc-flag:`-fomit-interface-pragmas`,
+    on byte code or with the JavaScript backend.
+
+.. ghc-flag:: -fomit-interface-codegen-info
+    :shortdesc: *(experimental)* Leave all information from code generation
+        out of interface files, so that they are complete before it.
+    :type: dynamic
+    :reverse: -fno-omit-interface-codegen-info
+    :category:
+
+    :since: 10.1.1
+
+    *Experimental.* Without :ghc-flag:`-fomit-interface-pragmas`, an
+    interface file records for each exported function what code generation
+    found out about it: the shape of its closure, whether its result is
+    tagged, and whether it refers to no CAFs. With this flag the interface
+    leaves all three out, but keeps everything else, such as unfoldings and
+    strictness; GHC writes it before code generation, and with
+    :ghc-flag:`-fearly-interface` dependents can start compiling earlier.
+    Modules that import the module then treat its functions as they do
+    those of a module compiled without optimisation: their code stays
+    correct, but may enter or test closures where the information would
+    have spared it.
+
+    The interface does not depend on :ghc-flag:`-fearly-interface` or the
+    number of jobs. Changing the flag recompiles the module, and the modules
+    that import it where its interface changed. It wins over
+    :ghc-flag:`-fomit-interface-caf-info`, has no effect with
+    :ghc-flag:`-fomit-interface-pragmas`, and none on byte code.
+
 .. ghc-flag:: -fomit-yields
     :shortdesc: Omit heap checks when no allocation is being performed.
     :type: dynamic

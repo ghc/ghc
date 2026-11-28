@@ -60,12 +60,13 @@ import GHC.Utils.Outputable
 
 cgTopRhsCon :: StgToCmmConfig
             -> Id               -- Name of thing bound to this RHS
+            -> LambdaFormInfo   -- From 'GHC.StgToCmm.topRhsLFInfo'
             -> DataCon          -- Id
             -> ConstructorNumber
             -> [NonVoid StgArg] -- Args
             -> (CgIdInfo, FCode ())
-cgTopRhsCon cfg id con mn args
-  | Just static_info <- precomputedStaticConInfo_maybe cfg id con args
+cgTopRhsCon cfg bndr lf_info con mn args
+  | Just static_info <- precomputedStaticConInfo_maybe cfg bndr con args
   , let static_code | isInternalName name = pure ()
                     | otherwise           = gen_code
   = -- There is a pre-allocated static closure available; use it
@@ -74,6 +75,7 @@ cgTopRhsCon cfg id con mn args
     -- since importing modules will refer to it by name;
     -- but for Internal ones we can drop it altogether
     -- See Note [About the NameSorts] in "GHC.Types.Name" for Internal/External
+    -- Its LambdaFormInfo is 'mkConLFInfo con', the same as 'lf_info'.
     (static_info, static_code)
 
   -- Otherwise generate a closure for the constructor.
@@ -82,9 +84,9 @@ cgTopRhsCon cfg id con mn args
 
   where
    platform      = stgToCmmPlatform cfg
-   id_Info       = litIdInfo platform id (mkConLFInfo con) (CmmLabel closure_label)
-   name          = idName id
-   caffy         = idCafInfo id -- any stgArgHasCafRefs args
+   id_Info       = litIdInfo platform bndr lf_info (CmmLabel closure_label)
+   name          = idName bndr
+   caffy         = idCafInfo bndr -- any stgArgHasCafRefs args
    closure_label = mkClosureLabel name caffy
 
    gen_code =

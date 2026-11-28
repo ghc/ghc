@@ -344,7 +344,7 @@ runLlvm logger cfg ver out us m = do
                       , envConfig    = cfg
                       , envLogger    = logger
                       , envOutput    = out
-                      , envTag       = uniqueTag CodeGenTag
+                      , envTag       = uniqueTag (DSM.getTagDUniqSupply us)
                       , envFreshMeta = MetaId 0
                       , envUniqMeta  = emptyUFM
                       }

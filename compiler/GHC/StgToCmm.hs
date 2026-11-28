@@ -6,7 +6,7 @@
 --
 -----------------------------------------------------------------------------
 
-module GHC.StgToCmm ( codeGen ) where
+module GHC.StgToCmm ( codeGen, topRhsLFInfo, stgTopBindingsLFInfos ) where
 
 import GHC.Prelude as Prelude
 
@@ -21,7 +21,7 @@ import GHC.StgToCmm.Utils
 import GHC.StgToCmm.Closure
 import GHC.StgToCmm.Config
 import GHC.StgToCmm.Ticky
-import GHC.StgToCmm.Types (ModuleLFInfos)
+import GHC.StgToCmm.Types (ModuleLFInfos, LambdaFormInfo (..))
 import GHC.StgToCmm.CgUtils (CgStream)
 
 import GHC.Cmm
@@ -38,9 +38,11 @@ import GHC.Types.Id.Info
 import GHC.Types.RepType
 import GHC.Types.Basic
 import GHC.Types.Var.Set ( isEmptyDVarSet )
+import GHC.Types.Var.Env ( IdEnv )
 import GHC.Types.Unique.DFM
 import GHC.Types.Unique.FM
 import GHC.Types.Name.Env
+import GHC.Types.Name ( isExternalName )
 
 import GHC.Core.DataCon
 import GHC.Core.TyCon
@@ -62,6 +64,8 @@ import System.IO.Unsafe
 import qualified Data.ByteString as BS
 import Data.IORef
 import GHC.Utils.Panic
+import GHC.Utils.Constants ( debugIsOn )
+import GHC.Platform ( Platform )
 
 codeGen :: Logger
         -> TmpFs
@@ -112,6 +116,12 @@ codeGen logger tmpfs cfg (InfoTableProvMap denv _ _) tycons
 
         ; cg (mkModuleInit cost_centre_info)
 
+          -- Only for the check below. Forced here, so that it does not keep
+          -- the STG alive during code generation.
+        ; let !stg_lf_infos
+                | debugIsOn = stgTopBindingsLFInfos cfg stg_binds
+                | otherwise = emptyNameEnv
+
         ; mapM_ (cg . cgTopBinding logger tmpfs cfg) stg_binds
                 -- Put datatype_stuff (cgTyCon) after code_stuff (cgTopBinding), because the
                 -- datatype closure table (for enumeration types) to
@@ -139,6 +149,11 @@ codeGen logger tmpfs cfg (InfoTableProvMap denv _ _) tycons
                 = emptyNameEnv
                 | otherwise
                 = mkNameEnv (Prelude.map extractInfo (nonDetEltsUFM cg_id_infos))
+
+          -- See Note [LambdaFormInfos from the final STG]
+        ; when debugIsOn $
+            forM_ (checkTopLFInfos cfg stg_lf_infos cg_id_infos generatedInfo) $
+              pprPanic "codeGen: LambdaFormInfos from the STG differ"
 
         ; rn_mapping <- liftIO (readIORef uniqRnRef)
         ; liftIO $ debugTraceMsg logger 3 (text "DetRnM mapping:" <+> ppr rn_mapping)
@@ -250,14 +265,129 @@ cgTopBinding logger tmpfs cfg = \case
 cgTopRhs :: StgToCmmConfig -> RecFlag -> Id -> CgStgRhs -> (CgIdInfo, FCode ())
         -- The Id is passed along for setting up a binding...
 
-cgTopRhs cfg _rec bndr (StgRhsCon _cc con mn _ts args _typ)
-  = cgTopRhsCon cfg bndr con mn (assertNonVoidStgArgs args)
+cgTopRhs cfg _rec bndr rhs@(StgRhsCon _cc con mn _ts args _typ)
+  = cgTopRhsCon cfg bndr (topRhsLFInfo (stgToCmmPlatform cfg) bndr rhs)
+                con mn (assertNonVoidStgArgs args)
       -- con args are always non-void,
       -- see Note [Post-unarisation invariants] in GHC.Stg.Unarise
 
-cgTopRhs cfg rec bndr (StgRhsClosure fvs cc upd_flag args body _typ)
+cgTopRhs cfg rec bndr rhs@(StgRhsClosure fvs cc _upd_flag args body _typ)
   = assertPpr (isEmptyDVarSet fvs) (text "fvs:" <> ppr fvs) $   -- There should be no free variables
-    cgTopRhsClosure (stgToCmmPlatform cfg) rec bndr cc upd_flag args body
+    cgTopRhsClosure platform rec bndr (topRhsLFInfo platform bndr rhs) cc args body
+  where
+    platform = stgToCmmPlatform cfg
+
+---------------------------------------------------------------
+--      LambdaFormInfos of the top-level bindings
+---------------------------------------------------------------
+
+{-
+Note [LambdaFormInfos from the final STG]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The 'LambdaFormInfo' of a top-level binder depends on its STG right-hand side
+only, not on the code generated for it:
+
+* a constructor application: 'mkConLFInfo', also when 'cgTopRhsCon' uses a
+  precomputed static closure;
+* a closure: 'mkClosureLFInfo' at top level with no free variables, also for
+  the special forms of 'cgTopRhsClosure' (IND_STATIC, unpack-cstring);
+* a string literal: 'mkLFStringLit'.
+
+'topRhsLFInfo' computes the first two, and 'cgTopRhs' uses it, so the code
+generator and 'stgTopBindingsLFInfos' cannot drift apart.
+'stgTopBindingsLFInfos' gives, without running the code generator, the
+entries 'codeGen' puts into its 'ModuleLFInfos' for the top-level binders.
+The driver can thus complete an interface from the final STG (T910).
+
+'codeGen' may record more binders than the top-level ones: the case binders
+of an unpack-cstring thunk at -O0 ('isUnpackCStringClosure'). They have
+Internal names, so 'GHC.Iface.Make' never looks them up.
+
+In a DEBUG compiler 'codeGen' checks, at its end, that:
+
+* every top-level binder has the same 'LambdaFormInfo' in both maps;
+* every other binder it recorded has an Internal name.
+
+The check is skipped under 'stgToCmmHook', which does not call 'codeGen'.
+-}
+
+-- | The 'LambdaFormInfo' of a top-level binder, from its right-hand side.
+-- See Note [LambdaFormInfos from the final STG].
+topRhsLFInfo :: Platform -> Id -> CgStgRhs -> LambdaFormInfo
+topRhsLFInfo _ _ (StgRhsCon _cc con _mn _ts _args _typ)
+  = mkConLFInfo con
+topRhsLFInfo platform bndr (StgRhsClosure _fvs _cc upd_flag args _body _typ)
+  = mkClosureLFInfo platform bndr TopLevel [] upd_flag args
+
+-- | The 'LambdaFormInfo's 'codeGen' returns for the top-level binders of these
+-- bindings, computed from the STG alone. The values are evaluated.
+-- See Note [LambdaFormInfos from the final STG].
+stgTopBindingsLFInfos :: StgToCmmConfig -> [CgStgTopBinding] -> ModuleLFInfos
+stgTopBindingsLFInfos cfg binds
+  -- As in 'codeGen'
+  | stgToCmmOmitIfPragmas cfg = emptyNameEnv
+  | otherwise                 = mkNameEnv (concatMap top_binding binds)
+  where
+    platform = stgToCmmPlatform cfg
+
+    top_binding (StgTopLifted (StgNonRec bndr rhs)) = [top_rhs bndr rhs]
+    top_binding (StgTopLifted (StgRec pairs))       = Prelude.map (uncurry top_rhs) pairs
+    top_binding (StgTopStringLit bndr _)            = [entry bndr mkLFStringLit]
+
+    top_rhs bndr rhs = entry bndr (topRhsLFInfo platform bndr rhs)
+
+    -- Evaluate the value with the pair, so the map does not keep the STG alive
+    entry bndr !lf = (idName bndr, lf)
+
+-- | Compare the result of 'stgTopBindingsLFInfos' with the bindings and
+-- the 'ModuleLFInfos' of 'codeGen'. Just the differences, if any.
+-- See Note [LambdaFormInfos from the final STG].
+checkTopLFInfos :: StgToCmmConfig -> ModuleLFInfos -> IdEnv CgIdInfo -> ModuleLFInfos
+                -> Maybe SDoc
+checkTopLFInfos cfg from_stg cg_id_infos generated
+  | null missing, null differ, null extra = Nothing
+  | otherwise
+  = Just $ vcat
+      [ text "Missing in codeGen:" <+> ppr missing
+      , text "Different:" <+> vcat (Prelude.map ppr_differ differ)
+      , text "External, not top-level:" <+> ppr extra
+      ]
+  where
+    omit = stgToCmmOmitIfPragmas cfg
+
+    -- Top-level binders that codeGen did not record
+    missing = [ u | (u, _) <- nonDetUFMToList from_stg
+                  , not (elemUFM_Directly u generated) ]
+
+    infos = nonDetEltsUFM cg_id_infos
+
+    differ = [ (cg_id info, cg_lf info, lf)
+             | not omit
+             , info <- infos
+             , Just lf <- [lookupNameEnv from_stg (idName (cg_id info))]
+             , not (eqLFInfo lf (cg_lf info)) ]
+
+    extra = [ cg_id info
+            | not omit
+            , info <- infos
+            , let name = idName (cg_id info)
+            , not (elemNameEnv name from_stg)
+            , isExternalName name ]
+
+    ppr_differ (bndr, lf_cg, lf_stg)
+      = ppr bndr <+> text "codeGen:" <+> ppr lf_cg <+> text "STG:" <+> ppr lf_stg
+
+-- | Equality of 'LambdaFormInfo's, for 'checkTopLFInfos'.
+eqLFInfo :: LambdaFormInfo -> LambdaFormInfo -> Bool
+eqLFInfo (LFReEntrant t1 a1 f1 d1) (LFReEntrant t2 a2 f2 d2)
+  = isTopLevel t1 == isTopLevel t2 && a1 == a2 && f1 == f2 && d1 == d2
+eqLFInfo (LFThunk t1 f1 u1 s1 m1) (LFThunk t2 f2 u2 s2 m2)
+  = isTopLevel t1 == isTopLevel t2 && f1 == f2 && u1 == u2 && s1 == s2 && m1 == m2
+eqLFInfo (LFCon c1)    (LFCon c2)    = c1 == c2
+eqLFInfo (LFUnknown m1) (LFUnknown m2) = m1 == m2
+eqLFInfo LFUnlifted    LFUnlifted    = True
+eqLFInfo LFLetNoEscape LFLetNoEscape = True
+eqLFInfo _             _             = False
 
 
 ---------------------------------------------------------------

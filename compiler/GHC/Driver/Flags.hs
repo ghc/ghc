@@ -783,6 +783,15 @@ data GeneralFlag
    | Opt_ExposeInternalSymbols
    | Opt_KeepCAFs
    | Opt_KeepGoing
+   | Opt_EarlyInterface -- ^ --make: dependents start on a module's interface
+                        -- before its backend ends
+                        -- (Note [Early interfaces in --make] in GHC.Driver.Make)
+   | Opt_OmitInterfaceCafInfo -- ^ complete the interface at the final STG,
+                              -- without CAF information
+                              -- (Note [Interfaces from the final STG] in GHC.Iface.Make)
+   | Opt_OmitInterfaceCodeGenInfo -- ^ complete the interface before code
+                                  -- generation, without the backend's information
+                                  -- (Note [Interfaces from the final STG] in GHC.Iface.Make)
    | Opt_ByteCode
    | Opt_ByteCodeAndObjectCode
    | Opt_UnoptimizedCoreForInterpreter
@@ -975,6 +984,8 @@ codeGenFlags = EnumSet.fromList
    , Opt_NoBignumRules
    , Opt_ObjectDeterminism
    , Opt_Haddock
+   , Opt_OmitInterfaceCafInfo -- changes the interface, so dependents' code
+   , Opt_OmitInterfaceCodeGenInfo -- ditto
 
      -- Flags that affect catching of runtime errors
    , Opt_CatchNonexhaustiveCases

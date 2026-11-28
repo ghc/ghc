@@ -1,0 +1,3 @@
+[3.0,6.0,6.0]
+([15,-127],Bin Mul (Bin Sub (Lit 1) (Un Neg (Lit 1))) (Un Neg (Lit 2)))
+[Add,Sub,Mul,Neg]

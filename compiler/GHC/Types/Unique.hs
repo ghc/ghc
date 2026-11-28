@@ -142,6 +142,9 @@ data UniqueTag
   | BuiltinTag
   | CmmTag
   | CodeGenTag
+  | CodeOutputTag
+    -- ^ The backend's uniques under -fobject-determinism, after the cut: see
+    -- Note [The unique domains of code output] in GHC.Driver.CodeOutput.
   | CostCentreTag
   | CTupleDataTag
   | CTupleSelTag
@@ -194,6 +197,7 @@ uniqueTag BoxingTyConTag       = 'b'
 uniqueTag BuiltinTag           = 'B'
 uniqueTag CmmTag               = 'c'
 uniqueTag CodeGenTag           = 'n'
+uniqueTag CodeOutputTag        = 'o'
 uniqueTag CostCentreTag        = 'C'
 uniqueTag CTupleDataTag        = 'm'
 uniqueTag CTupleSelTag         = 'j'
@@ -269,6 +273,7 @@ charToUniqueTag 'L' = BlockIdTag
 charToUniqueTag 'm' = CTupleDataTag
 charToUniqueTag 'M' = RnIfaceTag
 charToUniqueTag 'n' = CodeGenTag
+charToUniqueTag 'o' = CodeOutputTag
 charToUniqueTag 'N' = TcNSTag
 charToUniqueTag 'p' = PluginTag
 charToUniqueTag 'P' = RegPairTag

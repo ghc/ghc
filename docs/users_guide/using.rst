@@ -791,6 +791,45 @@ search path (see :ref:`search-path`).
     number of processors. Note that compilation of a module may not begin
     until its dependencies have been built.
 
+.. ghc-flag:: -fearly-interface
+    :shortdesc: *(experimental)* With :ghc-flag:`--make`, start compiling a
+        module's dependents once its interface is written, before its
+        backend has finished.
+    :type: dynamic
+    :reverse: -fno-early-interface
+    :category: misc
+
+    :since: 10.1.1
+
+    *Experimental.* With :ghc-flag:`--make` and :ghc-flag:`-j[⟨n⟩]`, a module's
+    dependents may start compiling as soon as its interface file is written,
+    while the rest of its backend (C stubs and foreign files, the assembler,
+    the :ghc-flag:`-dynamic-too` objects, byte code with
+    :ghc-flag:`-fbyte-code-and-object-code`) still runs. Where the interface
+    is written depends on what it needs from the code generator:
+
+    - With :ghc-flag:`-fomit-interface-pragmas` (the default without
+      optimisation) or :ghc-flag:`-fomit-interface-codegen-info` it needs
+      nothing, and is written before code generation (after tidy).
+    - With :ghc-flag:`-fomit-interface-caf-info` it is written just before
+      code generation (after tag inference on the final STG).
+    - Otherwise it needs the CAF information of the code generator: the
+      whole module is compiled to Cmm first, the interface is written, and
+      the Cmm is kept in memory until it is compiled further (after CAF
+      analysis).
+
+    The interface is the same as without the flag.
+
+    A module that runs code of its imports at compile time (Template Haskell
+    or quasi-quotes under implicit stage persistence, splice imports, plugins)
+    still waits until those imports are built completely; a module that runs
+    such code through an ``ANN`` pragma waits for the code when it needs it. A
+    failure after the interface was written still fails every module that
+    depends on it.
+
+    The flag has no effect in one-shot mode, on ``.hs-boot`` and ``.hsig``
+    files, on modules in import cycles and in Backpack units.
+
 
 GHC Jobserver Protocol
 ~~~~~~~~~~~~~~~~~~~~~~

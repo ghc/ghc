@@ -23,6 +23,11 @@ module GHC.Driver.Main.Compile
     , hscMaybeWriteIface
     , hscCompileCmmFile
     , hscGenHardCode
+    , hscGenStg
+    , hscGenCodeFromStg
+    , hscGenCmmFromStg
+    , CodeFromStg
+    , StgCgGuts(..)
 
     , hscInteractive
     , mkCgInteractiveGuts
@@ -112,6 +117,7 @@ import GHC.Types.Id
 import GHC.Types.ForeignStubs
 import GHC.Types.Name.Env      ( mkNameEnv )
 import GHC.Types.Var.Set
+import GHC.Types.Unique ( UniqueTag(..) )
 import GHC.Types.Error
 import GHC.Types.CostCentre
 import GHC.Types.IPE
@@ -539,10 +545,66 @@ hscMaybeWriteIface logger dflags is_simple iface old_iface mod_location = do
 --------------------------------------------------------------
 
 -- | Compile to hard-code.
+--
+-- The two halves of the backend run back to back.
+-- See Note [The backend in two halves].
 hscGenHardCode :: HscEnv -> CgGuts -> ModLocation -> FilePath
                -> IO (FilePath, Maybe FilePath, [(ForeignSrcLang, FilePath)], Maybe StgCgInfos, Maybe CmmCgInfos )
                 -- ^ @Just f@ <=> _stub.c is f
 hscGenHardCode hsc_env cgguts mod_loc output_filename = do
+        stg_guts <- hscGenStg hsc_env cgguts mod_loc
+        hscGenCodeFromStg hsc_env stg_guts mod_loc output_filename
+
+{-
+Note [The backend in two halves]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+'hscGenHardCode' is two functions run back to back:
+
+* 'hscGenStg' takes the 'CgGuts' to the final STG: implicit bindings, late
+  cost centres, late plugins, CorePrep, CoreToStg and the STG pipeline. Its
+  result, 'StgCgGuts', holds everything the rest reads.
+* 'hscGenCodeFromStg' takes the final STG to code: the JS backend, or StgToCmm,
+  the Cmm pipeline and 'codeOutput'. It recomputes its configuration from its
+  own 'HscEnv', so it can be called with another one (as @-dynamic-too@ does).
+
+The split forces nothing:
+
+* The fields of 'StgCgGuts' that come from the STG are lazy. They are evaluated
+  when the code generator first demands them, as before the split. See
+  Note [Forcing of stg_binds].
+* The strict fields are strict in 'CgGuts' already.
+
+The timing rows are unchanged:
+
+* "LatePlugins" and "CoreToStg" (with its force function, used only under
+  -v2 or -ddump-timings) are in 'hscGenStg'.
+* "CodeGen" spans all of 'hscGenCodeFromStg', as it spanned the same code
+  before.
+-}
+
+-- | What the code-generating half of the backend needs from the final STG
+-- onwards. See Note [The backend in two halves].
+data StgCgGuts = StgCgGuts
+  { scg_module        :: Module
+  , scg_binds         :: [CgStgTopBinding]
+      -- ^ The final STG.
+  , scg_ipe_map       :: InfoTableProvMap
+  , scg_ccs           :: CollectedCCs
+      -- ^ The late local cost centres and the CAF cost centres.
+  , scg_tycons        :: [TyCon]
+  , scg_foreign       :: !ForeignStubs
+      -- ^ After the late plugins, without the profiling init stub.
+  , scg_foreign_files :: ![(ForeignSrcLang, FilePath)]
+  , scg_dep_pkgs      :: !(S.Set UnitId)
+  , scg_spt_entries   :: [SptEntry]
+      -- ^ Read by the JS backend only.
+  , scg_tag_sigs      :: StgCgInfos
+  }
+
+-- | The first half of 'hscGenHardCode': the final STG.
+-- See Note [The backend in two halves].
+hscGenStg :: HscEnv -> CgGuts -> ModLocation -> IO StgCgGuts
+hscGenStg hsc_env cgguts mod_loc = do
         let CgGuts{ cg_module   = this_mod,
                     cg_binds    = core_binds,
                     cg_ccs      = local_ccs
@@ -624,12 +686,6 @@ hscGenHardCode hsc_env cgguts mod_loc output_filename = do
                 , lateCCState_ccState late_cc_state
                 )
 
-        let
-          hooks  = hsc_hooks hsc_env
-          tmpfs  = hsc_tmpfs hsc_env
-          llvm_config = hsc_llvm_config hsc_env
-          profile = targetProfile dflags
-
         -------------------
         -- PREPARE FOR CODE GENERATION
         -- Do saturation and convert to A-normal form
@@ -655,12 +711,35 @@ hscGenHardCode hsc_env cgguts mod_loc output_filename = do
 
         let (stg_binds,_stg_deps) = unzip stg_binds_with_deps
 
-        let cost_centre_info =
-              (late_local_ccs ++ caf_ccs, caf_cc_stacks)
-            platform = targetPlatform dflags
-            prof_init
-              | sccProfilingEnabled dflags = profilingInitCode platform this_mod cost_centre_info
-              | otherwise = mempty
+        return StgCgGuts
+          { scg_module        = this_mod
+          , scg_binds         = stg_binds
+          , scg_ipe_map       = denv
+          , scg_ccs           = (late_local_ccs ++ caf_ccs, caf_cc_stacks)
+          , scg_tycons        = tycons
+          , scg_foreign       = foreign_stubs0
+          , scg_foreign_files = foreign_files
+          , scg_dep_pkgs      = dependencies
+          , scg_spt_entries   = spt_entries
+          , scg_tag_sigs      = stg_cg_infos
+          }
+
+-- | The second half of 'hscGenHardCode': code from the final STG.
+-- See Note [The backend in two halves].
+hscGenCodeFromStg :: HscEnv -> StgCgGuts -> ModLocation -> FilePath
+                  -> IO CodeFromStg
+                   -- ^ @Just f@ <=> _stub.c is f
+hscGenCodeFromStg hsc_env stg_guts mod_loc output_filename = do
+        let StgCgGuts{ scg_module        = this_mod,
+                       scg_binds         = stg_binds,
+                       scg_ccs           = cost_centre_info,
+                       scg_tycons        = tycons,
+                       scg_foreign       = foreign_stubs0,
+                       scg_spt_entries   = spt_entries,
+                       scg_tag_sigs      = stg_cg_infos
+                       } = stg_guts
+            dflags = hsc_dflags hsc_env
+            logger = hsc_logger hsc_env
 
         ------------------  Code generation ------------------
         -- The back-end is streamed: each top-level function goes
@@ -677,15 +756,7 @@ hscGenHardCode hsc_env cgguts mod_loc output_filename = do
                   -- The JavaScript backend does not create CmmCgInfos like the Cmm backend,
                   -- but it is needed for writing the interface file. Here we compute a very
                   -- conservative but correct value.
-                  lf_infos (StgTopLifted (StgNonRec b _)) = [(idName b, LFUnknown True)]
-                  lf_infos (StgTopLifted (StgRec bs))     = map (\(b,_) -> (idName b, LFUnknown True)) bs
-                  lf_infos (StgTopStringLit b _)          = [(idName b, LFUnlifted)]
-
-                  cmm_cg_infos  = CmmCgInfos
-                    { cgNonCafs = mempty
-                    , cgLFInfos = mkNameEnv (concatMap lf_infos stg_binds)
-                    , cgIPEStub = mempty
-                    }
+                  cmm_cg_infos  = jsCmmCgInfos stg_binds
                   stub_c_exists = Nothing
                   foreign_fps   = []
 
@@ -698,33 +769,155 @@ hscGenHardCode hsc_env cgguts mod_loc output_filename = do
 
             Just _          ->
               do
-              cmms <- {-# SCC "StgToCmm" #-}
-                doCodeGen hsc_env this_mod mod_loc denv tycons
-                cost_centre_info
-                stg_binds
-
-              ------------------  Code output -----------------------
-              rawcmms0 <- {-# SCC "cmmToRawCmm" #-}
-                case cmmToRawCmmHook hooks of
-                  Nothing -> cmmToRawCmm logger profile cmms
-                  Just h  -> h dflags (Just this_mod) cmms
-
-              let dump a = do
-                    unless (null a) $ putDumpFileMaybe logger Opt_D_dump_cmm_raw "Raw Cmm" FormatCMM (pdoc platform a)
-                    return a
-                  rawcmms1 = Stream.mapM (liftIO . dump) rawcmms0
-
-              let foreign_stubs st = foreign_stubs0
-                                     `appendStubC` prof_init
-                                     `appendStubC` cgIPEStub st
-
-              (output_filename, (_stub_h_exists, stub_c_exists), foreign_fps, cmm_cg_infos)
-                  <- {-# SCC "codeOutput" #-}
-                    codeOutput logger tmpfs llvm_config dflags (hsc_units hsc_env) this_mod output_filename mod_loc
-                    foreign_stubs foreign_files dependencies (initDUniqSupply 'n' 0) rawcmms1
-              return  ( output_filename, stub_c_exists, foreign_fps
-                      , Just stg_cg_infos, Just cmm_cg_infos)
+              rawcmms <- hscRawCmmStream hsc_env stg_guts mod_loc
+              hscCodeOutput hsc_env stg_guts mod_loc output_filename (initDUniqSupply 'n' 0) rawcmms
             Nothing -> panic $ "backendCodeOutput: " ++ show (backend dflags) ++ " doesn't support code output"
+
+-- | The result of 'hscGenCodeFromStg': the output file, the C stub, the
+-- foreign files and the backend's information for the interface.
+type CodeFromStg = (FilePath, Maybe FilePath, [(ForeignSrcLang, FilePath)], Maybe StgCgInfos, Maybe CmmCgInfos)
+
+-- | 'hscGenCodeFromStg' cut after CAF analysis: StgToCmm and the Cmm pipeline
+-- run to the end of the module first, and give the 'CmmCgInfos'; the code
+-- output is the continuation, from the kept Cmm.
+-- See Note [The cut after CAF analysis].
+hscGenCmmFromStg :: HscEnv -> StgCgGuts -> ModLocation -> FilePath
+                 -> IO (CmmCgInfos, IO CodeFromStg)
+hscGenCmmFromStg hsc_env stg_guts mod_loc output_filename =
+        case backendCodeOutput (backend dflags) of
+          Just JSCodeOutput -> do
+            -- 'hscGenCodeFromStg' makes the interface's information of the
+            -- JavaScript backend from the STG, before code generation.
+            let code = hscGenCodeFromStg hsc_env stg_guts mod_loc output_filename
+            return (jsCmmCgInfos (scg_binds stg_guts), code)
+          Just _ -> do
+            (groups, infos, dus) <-
+              withTiming logger (text "CodeGen"<+>brackets (ppr this_mod)) (const ()) $ do
+                rawcmms <- hscRawCmmStream hsc_env stg_guts mod_loc
+                ((groups, infos), dus) <-
+                  runUDSMT (newTagDUniqSupply CodeGenTag (initDUniqSupply 'n' 0)) $
+                    setTagUDSMT CodeGenTag $ Stream.collectWithResult rawcmms
+                return (groups, infos, dus)
+            let code = withTiming logger (text "CodeOutput"<+>brackets (ppr this_mod)) (const ()) $
+                  hscCodeOutput hsc_env stg_guts mod_loc output_filename dus
+                    (Stream.fromList groups >> return infos)
+            return (infos, code)
+          Nothing -> panic $ "backendCodeOutput: " ++ show (backend dflags) ++ " doesn't support code output"
+  where
+    dflags  = hsc_dflags hsc_env
+    logger  = hsc_logger hsc_env
+    this_mod = scg_module stg_guts
+
+{-
+Note [The cut after CAF analysis]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+At -O the interface holds the code generator's CAF information
+('IfaceCmmInfo'), which the SRT pass at the end of the Cmm pipeline gives.
+On the streamed path each top-level group goes through StgToCmm, the Cmm
+pipeline and the code output before the next one starts, so the CAF
+information is complete only when the object is.
+
+'hscGenCmmFromStg' runs the stream of raw Cmm to its end first, keeping the
+groups in memory in stream order, and returns its result, the 'CmmCgInfos';
+'runHscBackendPhase' writes and publishes the interface with them, then runs
+the continuation, which feeds the kept groups to 'codeOutput'. Only a node
+published early takes this path (Note [Early interfaces in --make] in
+GHC.Driver.Make); everything else streams as before.
+
+* The interface is the one of the streamed path: the same 'CmmCgInfos',
+  from the same CAF analysis, and fingerprints that never see uniques.
+* Everything at the end of the stream runs at its end, as before: the IPE
+  stub ('generateCgIPEStub'), the module's 'LambdaFormInfo's and their check
+  against the STG ('checkTopLFInfos'). The foreign stubs, the initialiser and
+  finaliser declarations and -dcmm-lint come with 'codeOutput', after the
+  cut.
+* Uniques: the stream runs on the supply 'codeOutput' starts with (tag
+  'CodeGenTag'), and 'codeOutput' continues from what is left of it. Under
+  -fobject-determinism the backend draws from a domain of its own on both
+  paths (Note [The unique domains of code output] in GHC.Driver.CodeOutput),
+  so the object is byte for byte the streamed one, with -g too (tests
+  early-cmm-objects, early-cmm-objects-data). Without the flag the backend
+  continues the stream's supply, and the objects may differ in the names of
+  local symbols made after the first group.
+* The dumps of StgToCmm and the Cmm pipeline (-ddump-cmm*) come before
+  those of the code output (-ddump-asm*), not interleaved with them.
+* Memory: the module's raw Cmm is live at once, as the Note on 'doCodeGen'
+  warns.
+* "CodeGen" of -ddump-timings covers StgToCmm and the Cmm pipeline;
+  "CodeOutput" the rest.
+-}
+
+-- | The conservative 'CmmCgInfos' of the JavaScript backend.
+jsCmmCgInfos :: [CgStgTopBinding] -> CmmCgInfos
+jsCmmCgInfos stg_binds = CmmCgInfos
+  { cgNonCafs = mempty
+  , cgLFInfos = mkNameEnv (concatMap lf_infos stg_binds)
+  , cgIPEStub = mempty
+  }
+  where
+    lf_infos (StgTopLifted (StgNonRec b _)) = [(idName b, LFUnknown True)]
+    lf_infos (StgTopLifted (StgRec bs))     = map (\(b,_) -> (idName b, LFUnknown True)) bs
+    lf_infos (StgTopStringLit b _)          = [(idName b, LFUnlifted)]
+
+-- | StgToCmm, the Cmm pipeline and 'cmmToRawCmm', as a stream.
+hscRawCmmStream :: HscEnv -> StgCgGuts -> ModLocation -> IO (CgStream RawCmmGroup CmmCgInfos)
+hscRawCmmStream hsc_env stg_guts mod_loc = do
+        let StgCgGuts{ scg_module        = this_mod,
+                       scg_binds         = stg_binds,
+                       scg_ipe_map       = denv,
+                       scg_ccs           = cost_centre_info,
+                       scg_tycons        = tycons
+                       } = stg_guts
+            dflags   = hsc_dflags hsc_env
+            logger   = hsc_logger hsc_env
+            hooks    = hsc_hooks hsc_env
+            profile  = targetProfile dflags
+            platform = targetPlatform dflags
+        cmms <- {-# SCC "StgToCmm" #-}
+          doCodeGen hsc_env this_mod mod_loc denv tycons
+          cost_centre_info
+          stg_binds
+
+        ------------------  Code output -----------------------
+        rawcmms0 <- {-# SCC "cmmToRawCmm" #-}
+          case cmmToRawCmmHook hooks of
+            Nothing -> cmmToRawCmm logger profile cmms
+            Just h  -> h dflags (Just this_mod) cmms
+
+        let dump a = do
+              unless (null a) $ putDumpFileMaybe logger Opt_D_dump_cmm_raw "Raw Cmm" FormatCMM (pdoc platform a)
+              return a
+        return (Stream.mapM (liftIO . dump) rawcmms0)
+
+-- | 'codeOutput' of a stream of raw Cmm, from the given unique supply.
+hscCodeOutput :: HscEnv -> StgCgGuts -> ModLocation -> FilePath -> DUniqSupply
+              -> CgStream RawCmmGroup CmmCgInfos -> IO CodeFromStg
+hscCodeOutput hsc_env stg_guts mod_loc output_filename dus rawcmms = do
+        let StgCgGuts{ scg_module        = this_mod,
+                       scg_ccs           = cost_centre_info,
+                       scg_foreign       = foreign_stubs0,
+                       scg_foreign_files = foreign_files,
+                       scg_dep_pkgs      = dependencies,
+                       scg_tag_sigs      = stg_cg_infos
+                       } = stg_guts
+            dflags      = hsc_dflags hsc_env
+            logger      = hsc_logger hsc_env
+            tmpfs       = hsc_tmpfs hsc_env
+            llvm_config = hsc_llvm_config hsc_env
+            platform    = targetPlatform dflags
+            prof_init
+              | sccProfilingEnabled dflags = profilingInitCode platform this_mod cost_centre_info
+              | otherwise = mempty
+            foreign_stubs st = foreign_stubs0
+                               `appendStubC` prof_init
+                               `appendStubC` cgIPEStub st
+
+        (output_filename', (_stub_h_exists, stub_c_exists), foreign_fps, cmm_cg_infos)
+            <- {-# SCC "codeOutput" #-}
+              codeOutput logger tmpfs llvm_config dflags (hsc_units hsc_env) this_mod output_filename mod_loc
+              foreign_stubs foreign_files dependencies dus rawcmms
+        return  ( output_filename', stub_c_exists, foreign_fps
+                , Just stg_cg_infos, Just cmm_cg_infos)
 
 
 -- The part of CgGuts that we need for HscInteractive

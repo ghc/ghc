@@ -71,6 +71,7 @@ module GHC.Driver.Backend
    , backendWritesFiles
    , backendWritesBytecodeFiles
    , backendPipelineOutput
+   , PipelineOutput(..)
    , backendCanReuseLoadedCode
    , backendGeneratesCode
    , backendGeneratesCodeForHsBoot
@@ -119,7 +120,7 @@ import GHC.Driver.Phases
 
 import GHC.Utils.Error
 
-import GHC.Driver.Pipeline.Monad
+import GHC.Utils.TmpFs ( TempFileLifetime )
 import GHC.Platform
 
 
@@ -451,6 +452,25 @@ backendWritesBytecodeFiles (Named ViaC)        = False
 backendWritesBytecodeFiles (Named JavaScript)  = False
 backendWritesBytecodeFiles (Named Bytecode) = True
 backendWritesBytecodeFiles (Named NoBackend)   = False
+
+-- | Where the output of a pipeline goes. Defined here rather than in
+-- "GHC.Driver.Pipeline.Monad", which re-exports it, as that module
+-- imports "GHC.Unit.Module.ModIface", which imports this one.
+data PipelineOutput
+  = Temporary TempFileLifetime
+        -- ^ Output should be to a temporary file: we're going to
+        -- run more compilation steps on this output later.
+  | Persistent
+        -- ^ We want a persistent file, i.e. a file in the current directory
+        -- derived from the input filename, but with the appropriate extension.
+        -- eg. in "ghc -c Foo.hs" the output goes into ./Foo.o.
+  | SpecificFile
+        -- ^ The output must go into the specific outputFile in DynFlags.
+        -- We don't store the filename in the constructor as it changes
+        -- when doing -dynamic-too.
+  | NoOutputFile
+        -- ^ No output should be created, like in Interpreter or NoBackend.
+    deriving Show
 
 -- | When the back end does write files, this value tells
 -- the compiler in what manner of file the output should go:

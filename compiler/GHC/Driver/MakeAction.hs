@@ -8,6 +8,7 @@ module GHC.Driver.MakeAction
    -- ** Result cells
   , ResultCell
   , newResultCell
+  , tryFillResultCell
   , awaitResultCell
   , resultCellFilled
   , resultCellsFilled
@@ -74,6 +75,11 @@ data MakeAction where
       -- ^ The action to run
     , makeResult :: !(ResultCell a)
       -- ^ Where the action's result is put
+    , makeEarlyResult :: !(Maybe (ResultCell a))
+      -- ^ A cell the action may fill before it ends, with
+      -- 'tryFillResultCell'; if it has not, it gets the action's result
+      -- (also a failure or a skip).
+      -- See Note [Early interfaces in --make] in "GHC.Driver.Make".
     } -> MakeAction
 
 type RunMakeM a = ReaderT MakeEnv (MaybeT IO) a
@@ -92,6 +98,10 @@ fillResultCell :: HasDebugCallStack => ResultCell a -> Maybe a -> IO ()
 fillResultCell ( ResultCell var ) res = atomically do
   filled <- tryPutTMVar var res
   unless filled $ panic "fillResultCell: cell already filled"
+
+-- | Fill a result cell unless it is filled already.
+tryFillResultCell :: ResultCell a -> Maybe a -> IO ()
+tryFillResultCell ( ResultCell var ) res = atomically $ void $ tryPutTMVar var res
 
 -- | The result in the cell; retries until it has been filled.
 awaitResultCell :: ResultCell a -> STM ( Maybe a )
@@ -131,7 +141,8 @@ runPipelines hsc_env diag_wrapper mHscMessager all_pipelines = do
   pool <- hscWorkerPool "make_worker" hsc_env
   runCoordinatingWorkers @MakeAction pool
     ( \ (MakeAction { actionDeps = deps } ) -> resultCellsFilled deps )
-    ( \ work_env (MakeAction { actionDeps = deps, makeAction = act, makeResult = res_cell }) -> do
+    ( \ work_env (MakeAction { actionDeps = deps, makeAction = act, makeResult = res_cell
+                             , makeEarlyResult = early_cell }) -> do
         let lcl_hsc_env = setHscWorkerEnv work_env hsc_env
             lcl_env =
               MakeEnv
@@ -155,6 +166,7 @@ runPipelines hsc_env diag_wrapper mHscMessager all_pipelines = do
                 reportError (hsc_logger lcl_hsc_env) neverQualify emptyDiagOpts noSrcSpan
                   (text (show e))
                 pure Nothing
+        mapM_ ( \ cell -> tryFillResultCell cell mres ) early_cell
         fillResultCell res_cell mres )
     all_pipelines
   where

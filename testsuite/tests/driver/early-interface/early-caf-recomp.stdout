@@ -1,0 +1,26 @@
+== -fearly-interface -j4: first build
+[1 of 6] Compiling A1
+[2 of 6] Compiling A2
+[3 of 6] Compiling A3
+[4 of 6] Compiling A4
+[5 of 6] Compiling Main
+== a
+== b
+[2 of 6] Compiling A2 [Source file changed]
+== c
+[2 of 6] Compiling A2 [Source file changed]
+[3 of 6] Compiling A3 [A2 changed]
+220101
+== -j4: first build
+[1 of 6] Compiling A1
+[2 of 6] Compiling A2
+[3 of 6] Compiling A3
+[4 of 6] Compiling A4
+[5 of 6] Compiling Main
+== a
+== b
+[2 of 6] Compiling A2 [Source file changed]
+== c
+[2 of 6] Compiling A2 [Source file changed]
+[3 of 6] Compiling A3 [A2 changed]
+220101

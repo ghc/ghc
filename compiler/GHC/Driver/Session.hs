@@ -2497,6 +2497,9 @@ fFlagsDeps = [
   flagSpec "do-lambda-eta-expansion"          Opt_DoLambdaEtaExpansion,
   flagSpec "do-clever-arg-eta-expansion"      Opt_DoCleverArgEtaExpansion, -- See Note [Eta expansion of arguments in CorePrep]
   flagSpec "eager-blackholing"                Opt_EagerBlackHoling,
+  flagSpec "early-interface"                  Opt_EarlyInterface,
+  flagSpec "omit-interface-caf-info"          Opt_OmitInterfaceCafInfo,
+  flagSpec "omit-interface-codegen-info"      Opt_OmitInterfaceCodeGenInfo,
   flagSpec "orig-thunk-info"                  Opt_OrigThunkInfo,
   flagSpec "embed-manifest"                   Opt_EmbedManifest,
   flagSpec "enable-rewrite-rules"             Opt_EnableRewriteRules,

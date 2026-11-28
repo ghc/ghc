@@ -1,0 +1,23 @@
+== good
+[1 of 6] Compiling A1
+[2 of 6] Compiling A2
+[3 of 6] Compiling Bad
+[4 of 6] Compiling BadDep
+[5 of 6] Compiling Main
+30018
+== broken
+[3 of 6] Compiling Bad [Source file changed]
+== rerun
+[3 of 6] Compiling Bad [Missing object file]
+== fixed
+[3 of 6] Compiling Bad [Source file changed]
+30019
+== fresh broken
+[1 of 6] Compiling A1
+[2 of 6] Compiling A2
+[3 of 6] Compiling Bad
+[4 of 6] Compiling BadDep
+[5 of 6] Compiling Main
+== fixed after fresh
+[3 of 6] Compiling Bad [Source file changed]
+30018

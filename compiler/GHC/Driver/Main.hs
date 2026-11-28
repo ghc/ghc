@@ -55,6 +55,10 @@ module GHC.Driver.Main
     , hscMaybeWriteIface
     , hscCompileCmmFile
     , hscGenHardCode
+    , hscGenStg
+    , hscGenCodeFromStg
+    , hscGenCmmFromStg
+    , StgCgGuts(..)
 
     , hscInteractive
     , mkCgInteractiveGuts

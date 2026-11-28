@@ -8,6 +8,7 @@
 
 module GHC.StgToCmm.Bind (
         cgTopRhsClosure,
+        mkClosureLFInfo,
         cgBind,
         emitBlackHoleCode,
         pushUpdateFrame, emitUpdateFrame
@@ -77,17 +78,16 @@ import Control.Monad
 cgTopRhsClosure :: Platform
                 -> RecFlag              -- member of a recursive group?
                 -> Id
+                -> LambdaFormInfo       -- From 'GHC.StgToCmm.topRhsLFInfo'
                 -> CostCentreStack      -- Optional cost centre annotation
-                -> UpdateFlag
                 -> [Id]                 -- Args
                 -> CgStgExpr
                 -> (CgIdInfo, FCode ())
 
-cgTopRhsClosure platform rec id ccs upd_flag args body =
-  let closure_label = mkClosureLabel (idName id) (idCafInfo id)
-      cg_id_info    = litIdInfo platform id lf_info (CmmLabel closure_label)
-      lf_info       = mkClosureLFInfo platform id TopLevel [] upd_flag args
-  in (cg_id_info, gen_code lf_info closure_label)
+cgTopRhsClosure platform rec bndr top_lf_info ccs args body =
+  let closure_label = mkClosureLabel (idName bndr) (idCafInfo bndr)
+      cg_id_info    = litIdInfo platform bndr top_lf_info (CmmLabel closure_label)
+  in (cg_id_info, gen_code top_lf_info closure_label)
   where
 
   gen_code :: LambdaFormInfo -> CLabel -> FCode ()
@@ -130,10 +130,10 @@ cgTopRhsClosure platform rec id ccs upd_flag args body =
 
   gen_code lf_info _closure_label
    = do { profile <- getProfile
-        ; let name = idName id
+        ; let name = idName bndr
         ; mod_name <- getModuleName
         ; let descr         = closureDescription mod_name name
-              closure_info  = mkClosureInfo profile True id lf_info 0 0 descr
+              closure_info  = mkClosureInfo profile True bndr lf_info 0 0 descr
 
         -- We don't generate the static closure here, because we might
         -- want to add references to static closures to it later.  The
@@ -144,7 +144,7 @@ cgTopRhsClosure platform rec id ccs upd_flag args body =
               header = if isLFThunk lf_info then ThunkHeader else StdHeader
               (_, _, fv_details) = mkVirtHeapOffsets profile header []
         -- Don't drop the non-void args until the closure info has been made
-        ; forkClosureBody (closureCodeBody True id closure_info ccs
+        ; forkClosureBody (closureCodeBody True bndr closure_info ccs
                                 args body fv_details)
 
         ; return () }

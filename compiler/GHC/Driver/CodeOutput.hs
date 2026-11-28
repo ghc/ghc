@@ -58,6 +58,7 @@ import GHC.Types.CostCentre
 import GHC.Types.ForeignStubs
 import GHC.Types.Unique.DSM
 import GHC.Types.Unique.Supply ( UniqueTag(..) )
+import GHC.Types.Unique ( uniqueTag )
 
 import System.IO
 import Data.Set (Set)
@@ -121,17 +122,69 @@ codeOutput logger tmpfs llvm_config dflags unit_state this_mod filenm location g
                   ; emitFinalizerDecls this_mod stubs
                   ; return (stubs, a) }
 
-        ; let dus1 = newTagDUniqSupply CodeGenTag dus0
+        ; (dus1, out_stream) <- codeOutputUniques dflags dus0 final_stream
         ; (stubs, a) <- case backendCodeOutput (backend dflags) of
              Just NcgCodeOutput  -> outputAsm logger dflags this_mod location filenm dus1
-                                              final_stream
-             Just ViaCCodeOutput -> outputC logger dflags filenm dus1 final_stream pkg_deps
-             Just LlvmCodeOutput -> outputLlvm logger llvm_config dflags filenm dus1 final_stream
+                                              out_stream
+             Just ViaCCodeOutput -> outputC logger dflags filenm dus1 out_stream pkg_deps
+             Just LlvmCodeOutput -> outputLlvm logger llvm_config dflags filenm dus1 out_stream
              Just JSCodeOutput   -> outputJS logger llvm_config dflags filenm final_stream
              Nothing             -> panic $ "backendCodeOutput: " ++ show (backend dflags) ++ " doesn't support code output"
         ; stubs_exist <- outputForeignStubs logger tmpfs dflags unit_state this_mod location stubs
         ; return (filenm, stubs_exist, foreign_fps, a)
         }
+
+-- | The supply the backend runs on, and the stream it consumes.
+-- See Note [The unique domains of code output].
+codeOutputUniques :: DynFlags -> DUniqSupply -> CgStream RawCmmGroup a
+                  -> IO (DUniqSupply, CgStream RawCmmGroup a)
+codeOutputUniques dflags dus0 cmm_stream
+  | gopt Opt_ObjectDeterminism dflags = do
+      ((groups, a), _) <- runUDSMT stream_dus (Stream.collectWithResult cmm_stream)
+      return ( initDUniqSupply (uniqueTag CodeOutputTag) 0
+             , Stream.fromList groups >> return a )
+  | otherwise = return (stream_dus, cmm_stream)
+  where
+    stream_dus = newTagDUniqSupply CodeGenTag dus0
+
+{- Note [The unique domains of code output]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The stream of raw Cmm that 'codeOutput' consumes draws uniques as it is
+produced (the Cmm pipeline, 'GHC.Cmm.Info.newStringLit', the IPE stub), and
+the backend draws uniques as it consumes it (the native code generator with
+its DWARF, LLVM, C, Wasm). With one supply threaded through both, the
+uniques the pipeline makes after a group depend on how many the backend drew
+for the groups before. The cut after CAF analysis (Note [The cut after CAF
+analysis] in GHC.Driver.Main.Compile) runs the whole pipeline before the
+backend, so it named local symbols of the object (the constructor
+descriptions' strings) differently from the streamed path.
+
+Under -fobject-determinism the uniques are split into two domains, and the
+pre-cut one is drawn completely before the post-cut one starts:
+
+* Pre-cut: 'codeOutput' runs the stream to its end on the supply it is
+  given and collects the groups: the same draws on both paths, as the cut
+  collects the same stream from the same supply (on the cut path the stream
+  is already a list, and collecting it again is a walk over it).
+* Post-cut: the backend consumes the collected groups, in the same order and
+  with the same boundaries, on a fresh supply with a tag of its own,
+  'CodeOutputTag'. Block ids and labels keep the supply's tag in their key,
+  so the two domains cannot meet.
+
+So the streamed path and the cut give the same object. The cost: under the
+flag the whole raw Cmm of the module is live when the backend starts, also
+without -fearly-interface; the groups become garbage as the backend consumes
+them. Without the flag one supply is shared and the stream is consumed as it
+is produced, in constant space, as before: the objects of the two paths are
+equivalent but may differ in local symbol names.
+
+The JavaScript backend never reaches 'codeOutput' (see 'outputJS'); its case
+takes the stream unchanged.
+
+The backends take the tag from the supply they are given ('outputAsm' sets
+none; LLVM's 'envTag' is the supply's tag), so without the flag their
+uniques are tagged 'CodeGenTag' as before.
+-}
 
 -- | See Note [Initializers and finalizers in Cmm] in GHC.Cmm.InitFini for details.
 emitInitializerDecls, emitFinalizerDecls :: Module -> ForeignStubs -> CgStream RawCmmGroup ()
@@ -213,7 +266,8 @@ outputAsm logger dflags this_mod location filenm dus cmm_stream = do
   {-# SCC "OutputAsm" #-} doOutput filenm $
     \h -> {-# SCC "NativeCodeGen" #-}
       fmap fst $
-      runUDSMT dus $ setTagUDSMT CodeGenTag $
+      -- The tag is the supply's: see Note [The unique domains of code output].
+      runUDSMT dus $
       nativeCodeGen logger (toolSettings dflags) ncg_config location h cmm_stream
 
 {-
