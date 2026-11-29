@@ -1,0 +1,15 @@
+section: ghc-lib
+synopsis: Refactor the definition of ``IEWrappedName``
+issues: #27267
+mrs: !17080
+
+description: {
+Move the constructors ``IEDefault`` and ``IEPattern`` from ``IEWrappedName`` to
+``IE``, reflecting the fact that ``pattern P`` and ``default C`` are never
+legal in subordinate export/import lists. Then simplify ``IEWrappedName`` by
+merging its remaining constructors ``IEName``, ``IEData``, and ``IEType`` into
+one constructor with a ``NamespaceSpecifier`` field.
+
+The ``-ddump-minimal-imports`` output now uses the ``data`` namespace specifier
+instead of the deprecated ``pattern``.
+}

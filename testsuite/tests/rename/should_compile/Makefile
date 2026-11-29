@@ -65,3 +65,9 @@ T18264:
 	$(RM) T18264.hi T18264.o T18264.imports
 	'$(TEST_HC)' $(TEST_HC_OPTS) -ddump-minimal-imports -c T18264.hs
 	cat T18264.imports
+
+T27267:
+	$(RM) T27267_helper.hi T27267_helper.o T27267.hi T27267.o T27267.imports
+	'$(TEST_HC)' $(TEST_HC_OPTS) -c T27267_helper.hs
+	'$(TEST_HC)' $(TEST_HC_OPTS) -c T27267.hs -ddump-minimal-imports
+	cat T27267.imports

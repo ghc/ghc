@@ -2903,6 +2903,8 @@
              []))
            (IEName
             (NoExtField)
+            (NoNamespaceSpecifier
+             (NoExtField))
             (L
              (EpAnn
               (EpaSpan { DumpRenamedAst.hs:7:19-22 })

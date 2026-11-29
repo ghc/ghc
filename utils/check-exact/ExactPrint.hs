@@ -2059,7 +2059,7 @@ instance ExactPrint (WarnDecl GhcPs) where
 
   exact (Warning (o,c) ns_spec lns (WarningTxt src mb_cat ls )) = do
     mb_cat' <- markAnnotated mb_cat
-    ns_spec' <- exactNsSpec ns_spec
+    ns_spec' <- markAnnotated ns_spec
     lns' <- mapM markAnnotated lns
     o' <- markEpToken o
     ls' <- mapM markAnnotated ls
@@ -2067,21 +2067,12 @@ instance ExactPrint (WarnDecl GhcPs) where
     return (Warning (o',c') ns_spec' lns' (WarningTxt src mb_cat' ls'))
 
   exact (Warning (o,c) ns_spec lns (DeprecatedTxt src ls)) = do
-    ns_spec' <- exactNsSpec ns_spec
+    ns_spec' <- markAnnotated ns_spec
     lns' <- mapM markAnnotated lns
     o' <- markEpToken o
     ls' <- mapM markAnnotated ls
     c' <- markEpToken c
     return (Warning (o',c') ns_spec' lns' (DeprecatedTxt src ls'))
-
-exactNsSpec :: (Monad m, Monoid w) => NamespaceSpecifier GhcPs -> EP w m (NamespaceSpecifier GhcPs)
-exactNsSpec (NoNamespaceSpecifier x) = pure (NoNamespaceSpecifier x)
-exactNsSpec (TypeNamespaceSpecifier type_) = do
-  type_' <- markEpToken type_
-  pure (TypeNamespaceSpecifier type_')
-exactNsSpec (DataNamespaceSpecifier data_) = do
-  data_' <- markEpToken data_
-  pure (DataNamespaceSpecifier data_')
 
 -- ---------------------------------------------------------------------
 
@@ -4719,6 +4710,19 @@ instance ExactPrint (IE GhcPs) where
     doc' <- markAnnotated doc
     return (IEThingWith (depr', (op',dd',c',cp')) thing' wc' withs' doc')
 
+  exact (IEDefault (depr, r) n) = do
+    depr' <- markAnnotated depr
+    r' <- markEpToken r
+    n' <- markAnnotated n
+    return (IEDefault (depr', r') n')
+
+  exact (IEPattern (depr, r) n doc) = do
+    depr' <- markAnnotated depr
+    r' <- markEpToken r
+    n' <- markAnnotated n
+    doc' <- markAnnotated doc
+    return (IEPattern (depr', r') n' doc')
+
   exact (IEModuleContents (depr, an) m) = do
     depr' <- markAnnotated depr
     an0 <- markEpToken an
@@ -4746,25 +4750,10 @@ instance ExactPrint (IEWrappedName GhcPs) where
   getAnnotationEntry = const NoEntryVal
   setAnnotationAnchor a _ _ _ = a
 
-  exact (IEName x n) = do
+  exact (IEName x ns_spec n) = do
+    ns_spec' <- markAnnotated ns_spec
     n' <- markAnnotated n
-    return (IEName x n')
-  exact (IEDefault r n) = do
-    r' <- markEpToken r
-    n' <- markAnnotated n
-    return (IEDefault r' n')
-  exact (IEPattern r n) = do
-    r' <- markEpToken r
-    n' <- markAnnotated n
-    return (IEPattern r' n')
-  exact (IEType r n) = do
-    r' <- markEpToken r
-    n' <- markAnnotated n
-    return (IEType r' n')
-  exact (IEData r n) = do
-    r' <- markEpToken r
-    n' <- markAnnotated n
-    return (IEData r' n')
+    return (IEName x ns_spec' n')
 
 -- ---------------------------------------------------------------------
 
