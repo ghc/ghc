@@ -319,6 +319,7 @@ instance HasHaddock (LocatedA (IE GhcPs)) where
             IEThingAbs ext nm _            -> IEThingAbs ext nm mb_ldoc
             IEThingAll ext ns nm _         -> IEThingAll ext ns nm mb_ldoc
             IEThingWith ext nm wild subs _ -> IEThingWith ext nm wild subs mb_ldoc
+            IEPattern ext nm _             -> IEPattern ext nm mb_ldoc
             x                              -> x
       pure $ L l_export ie'
 
