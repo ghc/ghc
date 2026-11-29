@@ -250,12 +250,12 @@ realRegSqueeze cls rr =
     RcFloat ->
       case rr of
         RealRegSingle regNo
-          | regNo <= d31RegNo -> 1
+          | isFloatRegNo regNo -> 1
           | otherwise -> 0
     RcVector ->
       case rr of
         RealRegSingle regNo
-          | regNo <= v31RegNo -> 1
+          | isVectorRegNo regNo -> 1
           | otherwise -> 0
 
 mkVirtualReg :: Unique -> Format -> VirtualReg
