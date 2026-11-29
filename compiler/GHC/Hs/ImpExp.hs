@@ -233,10 +233,6 @@ instance (OutputableBndrId p
 -}
 
 type instance XIEName    (GhcPass _) = NoExtField
-type instance XIEDefault (GhcPass _) = EpToken "default"
-type instance XIEPattern (GhcPass _) = EpToken "pattern"
-type instance XIEType    (GhcPass _) = EpToken "type"
-type instance XIEData    (GhcPass _) = EpToken "data"
 type instance XXIEWrappedName (GhcPass _) = DataConCantHappen
 
 type instance XNoNamespaceSpecifier   (GhcPass _) = NoExtField
@@ -284,6 +280,19 @@ type instance XIEThingWith GhcTc = IEThingWithAnns
 type IEThingWithAnns = (EpToken "(", EpToken "..", EpToken ",", EpToken ")")
 
 -- The additional field of type 'Maybe (WarningTxt pass)' holds information
+-- about export deprecation annotations.
+type instance XIEDefault GhcPs = (Maybe (LWarningTxt GhcPs), EpToken "default")
+type instance XIEDefault GhcRn = Maybe (LWarningTxt GhcRn)
+type instance XIEDefault GhcTc = NoExtField
+
+-- The additional field of type 'Maybe (WarningTxt pass)' holds information
+-- about export deprecation annotations and is thus set to Nothing when `IE`
+-- is used in an import list (since export deprecation can only be used in exports)
+type instance XIEPattern GhcPs = (Maybe (LWarningTxt GhcPs), EpToken "pattern")
+type instance XIEPattern GhcRn = Maybe (LWarningTxt GhcRn)
+type instance XIEPattern GhcTc = NoExtField
+
+-- The additional field of type 'Maybe (WarningTxt pass)' holds information
 -- about export deprecation annotations and is thus set to Nothing when `IE`
 -- is used in an import list (since export deprecation can only be used in exports)
 type instance XIEModuleContents  GhcPs = (Maybe (LWarningTxt GhcPs), EpToken "module")
@@ -309,25 +318,45 @@ type instance XXIE               (GhcPass _) = DataConCantHappen
 type instance Anno (LocatedA (IE (GhcPass p))) = SrcSpanAnnA
 
 ieLIEWrappedName :: IE (GhcPass p) -> LIEWrappedName (GhcPass p)
-ieLIEWrappedName (IEVar _ n _)           = n
-ieLIEWrappedName (IEThingAbs  _ n _)     = n
-ieLIEWrappedName (IEThingWith _ n _ _ _) = n
-ieLIEWrappedName (IEThingAll  _ _ n _)   = n
-ieLIEWrappedName _ = panic "ieLIEWrappedName failed pattern match!"
+ieLIEWrappedName ie =
+  case ieLIEWrappedName_maybe ie of
+    Nothing -> panic "ieLIEWrappedName failed pattern match!"
+    Just name -> name
+
+ieLIEWrappedName_maybe :: IE (GhcPass p) -> Maybe (LIEWrappedName (GhcPass p))
+ieLIEWrappedName_maybe (IEVar _ n _)           = Just n
+ieLIEWrappedName_maybe (IEThingAbs  _ n _)     = Just n
+ieLIEWrappedName_maybe (IEThingWith _ n _ _ _) = Just n
+ieLIEWrappedName_maybe (IEThingAll  _ _ n _)   = Just n
+ieLIEWrappedName_maybe _ = Nothing
 
 ieName :: IE (GhcPass p) -> IdP (GhcPass p)
-ieName = lieWrappedName . ieLIEWrappedName
+ieName (IEPattern _ (L _ n) _) = n
+ieName (IEDefault _ (L _ n)) = n
+ieName ie = lieWrappedName (ieLIEWrappedName ie)
 
 ieNames :: IE (GhcPass p) -> [IdP (GhcPass p)]
 ieNames (IEVar       _ (L _ n) _)      = [ieWrappedName n]
 ieNames (IEThingAbs  _ (L _ n) _)      = [ieWrappedName n]
 ieNames (IEThingAll  _ _ (L _ n) _)    = [ieWrappedName n]
 ieNames (IEThingWith _ (L _ n) _ ns _) = ieWrappedName n : map (ieWrappedName . unLoc) ns
+ieNames (IEDefault _ (L _ n))          = [n]
+ieNames (IEPattern _ (L _ n) _)        = [n]
 ieNames (IEWholeNamespace x _)         = iewn_names x
 ieNames (IEModuleContents {})     = []
 ieNames (IEGroup          {})     = []
 ieNames (IEDoc            {})     = []
 ieNames (IEDocNamed       {})     = []
+
+iePatternNameSpec, ieDataNameSpec :: IE (GhcPass p) -> Bool
+iePatternNameSpec ie =
+  case ie of
+    IEPattern{} -> True
+    _ -> False
+ieDataNameSpec ie =
+  case ieLIEWrappedName_maybe ie of
+    Just (L _ (IEName _ DataNamespaceSpecifier{} _)) -> True
+    _ -> False
 
 ieDeprecation :: forall p. IsPass p => IE (GhcPass p) -> Maybe (WarningTxt (GhcPass p))
 ieDeprecation = fmap unLoc . ie_deprecation (ghcPass @p)
@@ -337,40 +366,32 @@ ieDeprecation = fmap unLoc . ie_deprecation (ghcPass @p)
     ie_deprecation GhcPs (IEThingAbs xie _ _) = xie
     ie_deprecation GhcPs (IEThingAll xie _ _ _) = ieta_warning xie
     ie_deprecation GhcPs (IEThingWith (xie, _) _ _ _ _) = xie
+    ie_deprecation GhcPs (IEDefault (xie, _) _) = xie
+    ie_deprecation GhcPs (IEPattern (xie, _) _ _) = xie
     ie_deprecation GhcPs (IEModuleContents (xie, _) _) = xie
     ie_deprecation GhcRn (IEVar xie _ _) = xie
     ie_deprecation GhcRn (IEThingAbs xie _ _) = xie
     ie_deprecation GhcRn (IEThingAll xie _ _ _) = ieta_warning xie
     ie_deprecation GhcRn (IEThingWith (xie, _) _ _ _ _) = xie
+    ie_deprecation GhcRn (IEDefault xie _) = xie
+    ie_deprecation GhcRn (IEPattern xie _ _) = xie
     ie_deprecation GhcRn (IEModuleContents xie _) = xie
     ie_deprecation _ _ = Nothing
 
 ieWrappedLName :: IEWrappedName (GhcPass p) -> LIdP (GhcPass p)
-ieWrappedLName (IEDefault _ (L l n)) = L l n
-ieWrappedLName (IEName    _ (L l n)) = L l n
-ieWrappedLName (IEPattern _ (L l n)) = L l n
-ieWrappedLName (IEType    _ (L l n)) = L l n
-ieWrappedLName (IEData    _ (L l n)) = L l n
+ieWrappedLName (IEName _ _ n) = n
 
 ieWrappedName :: IEWrappedName (GhcPass p) -> IdP (GhcPass p)
 ieWrappedName = unLoc . ieWrappedLName
 
+ieWrappedNamespaceSpecifier :: IEWrappedName (GhcPass p) -> NamespaceSpecifier (GhcPass p)
+ieWrappedNamespaceSpecifier (IEName _ ns_spec _) = ns_spec
 
 lieWrappedName :: LIEWrappedName (GhcPass p) -> IdP (GhcPass p)
 lieWrappedName (L _ n) = ieWrappedName n
 
 ieLWrappedName :: LIEWrappedName (GhcPass p) -> LIdP (GhcPass p)
 ieLWrappedName (L _ n) = ieWrappedLName n
-
-replaceWrappedName :: IEWrappedName GhcPs -> IdP GhcRn -> IEWrappedName GhcRn
-replaceWrappedName (IEDefault r (L l _)) n = IEDefault r (L l n)
-replaceWrappedName (IEName    x (L l _)) n = IEName    x (L l n)
-replaceWrappedName (IEPattern r (L l _)) n = IEPattern r (L l n)
-replaceWrappedName (IEType    r (L l _)) n = IEType    r (L l n)
-replaceWrappedName (IEData    r (L l _)) n = IEData    r (L l n)
-
-replaceLWrappedName :: LIEWrappedName GhcPs -> IdP GhcRn -> LIEWrappedName GhcRn
-replaceLWrappedName (L l n) n' = L l (replaceWrappedName n n')
 
 exportDocstring :: LHsDoc (GhcPass p) -> SDoc
 exportDocstring doc = braces (text "docstring: " <> ppr doc)
@@ -404,6 +425,13 @@ instance OutputableBndrId p => Outputable (IE (GhcPass p)) where
               IEWildcard pos ->
                 let (bs, as) = splitAt pos (map (ppr . unLoc) withs)
                 in bs ++ [text ".."] ++ as
+    ppr ie@(IEPattern _ (L _ n) doc) =
+      sep $ catMaybes [ ppr <$> ieDeprecation ie
+                      , Just $ text "pattern" <+> pprPrefixOcc n
+                      , exportDocstring <$> doc
+                      ]
+    ppr ie@(IEDefault _ (L _ n))
+        = sep $ catMaybes [ppr <$> ieDeprecation ie, Just $ text "default" <+> pprPrefixOcc n]
     ppr ie@(IEModuleContents _ mod')
         = sep $ catMaybes [ppr <$> ieDeprecation ie, Just $ text "module" <+> ppr mod']
     ppr (IEWholeNamespace _ ns_spec) = ppr ns_spec <+> text ".."
@@ -420,11 +448,7 @@ instance OutputableBndrId p => OutputableBndr (IEWrappedName (GhcPass p)) where
   pprInfixOcc  w = pprInfixOcc  (ieWrappedName w)
 
 instance OutputableBndrId p => Outputable (IEWrappedName (GhcPass p)) where
-  ppr (IEDefault _ (L _ n)) = text "default" <+> pprPrefixOcc n
-  ppr (IEName    _ (L _ n)) = pprPrefixOcc n
-  ppr (IEPattern _ (L _ n)) = text "pattern" <+> pprPrefixOcc n
-  ppr (IEType    _ (L _ n)) = text "type"    <+> pprPrefixOcc n
-  ppr (IEData    _ (L _ n)) = text "data"    <+> pprPrefixOcc n
+  ppr (IEName _ ns_spec (L _ n)) = ppr ns_spec <+> pprPrefixOcc n
 
 pprImpExp :: (HasOccName name, OutputableBndr name) => name -> SDoc
 pprImpExp name = type_pref <+> pprPrefixOcc name

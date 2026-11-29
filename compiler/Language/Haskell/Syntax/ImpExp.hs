@@ -124,6 +124,25 @@ data IE pass
         -- module Mod ( Test(f, g) )
         -- import Mod ( Test(f, g) )
         -- @
+  | IEDefault (XIEDefault pass) (LIdP pass)
+        -- ^ Export of named defaults for a given class. Can only occur in export list.
+        --
+        -- @
+        -- module Mod ( default Cls )
+        -- @
+        --
+        -- See Note [Named default declarations] in GHC.Tc.Gen.Default
+  | IEPattern (XIEPattern pass) (LIdP pass) (Maybe (ExportDoc pass))
+        -- ^ Legacy syntax to import or export a pattern synonym or a data
+        -- constructor using the @pattern@ namespace specifier.
+        --
+        -- @
+        -- module Mod ( pattern P )
+        -- import Mod ( pattern P )
+        -- @
+        --
+        -- This form is deprecated in favour of the @data@ namespace specifier.
+        -- Its use is reported by @-Wpattern-namespace-specifier@.
   | IEModuleContents  (XIEModuleContents pass) (XRec pass HsModuleName)
         -- ^ Export of entire module. Can only occur in export list.
         --
@@ -180,11 +199,9 @@ data IEWildcard
 -- adornments. Used primarily for accurate pretty printing of
 -- ParsedSource, and API Annotation placement.
 data IEWrappedName p
-  = IEName    (XIEName p)    (LIdP p)  -- ^ unadorned name, e.g @myFun@
-  | IEDefault (XIEDefault p) (LIdP p)  -- ^ @default X ()@, see Note [Named default declarations] in GHC.Tc.Gen.Default
-  | IEPattern (XIEPattern p) (LIdP p)  -- ^ @pattern X@
-  | IEType    (XIEType p)    (LIdP p)  -- ^ @type (:+:)@
-  | IEData    (XIEData p)    (LIdP p)  -- ^ @data (:+:)@
+  = IEName (XIEName p) (NamespaceSpecifier p) (LIdP p)
+      -- ^ A name with an optional namespace specifier,
+      --   e.g. @myFun@, @type (:+:)@, @data P@.
   | XIEWrappedName !(XXIEWrappedName p)
 
 -- | Located name with possible adornment
