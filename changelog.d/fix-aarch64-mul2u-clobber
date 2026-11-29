@@ -1,0 +1,10 @@
+section: codegen
+issues: #28223
+mrs: !17078
+synopsis:
+  Fix AArch64 unsigned MUL2 operand clobbering
+description: {
+  MO_U_Mul2 could clobber an input when computing the low word, producing an
+  incorrect high word. The signed MO_S_Mul2 case was already fixed in #27046;
+  this covers the unsigned operation.
+}
