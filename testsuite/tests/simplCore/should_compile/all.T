@@ -715,3 +715,14 @@ test('T28169', grep_errmsg(r'\$c'), compile, ['-O -ddump-simpl -dsuppress-unique
 # T28169d: the call to `f` should not be duplicated exponentially; we expect
 #   four calls, not 64.  See (KD1) in Note [Keeping demand info in StrictArg Plan A]
 test('T28169d', grep_errmsg(r'-> f '), compile, ['-O -ddump-simpl -dsuppress-all -dsuppress-uniques'])
+# T28229a/b: test that we don't allocate S boxes; see the data constructor
+# discussion in Note [Duplicating join points].
+# T28229a: the (S appears in (jump $j (S ...)) in the bad Core.
+test('T28229a', grep_errmsg(r'\(S '), compile,
+     ['-O -ddump-simpl -dsuppress-all -dsuppress-uniques -dno-typeable-binds'])
+# T28229b: the good Core for `f` mentions none of these; each bad outcome
+# we have seen mentions at least one:
+#   (S              a boxed S passed to a join point
+#   tsignum, teq#   tsignum not inlined, or teq# not reduced to ==#
+test('T28229b', [extra_files(['T28229bA.hs']), grep_errmsg(r'\(S |tsignum|teq#')],
+     multimod_compile, ['T28229b', '-O -v0'])

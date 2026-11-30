@@ -14,7 +14,7 @@ module GHC.Core.Opt.Simplify.Env (
         SimplEnv(..), pprSimplEnv,   -- Temp not abstract
         SimplPhase(..), isActive, simplStartPhase, simplEndPhase,
         seArityOpts, seCaseCase, seCaseFolding, seCaseMerge, seCastSwizzle,
-        seDoEtaReduction, seEtaExpand, seFloatEnable, seInline, seNames,
+        seDoEtaReduction, seEtaExpand, seFloatEnable, seInline, seInlineConJoins, seNames,
         seOptCoercionOpts, sePhase, sePlatform, sePreInline,
         seRuleOpts, seRules, seUnfoldingOpts, seModule,
         simplWarnPprTrace,
@@ -261,6 +261,9 @@ simplWarnPprTrace env b s msg x
 seInline :: SimplEnv -> Bool
 seInline env = sm_inline (seMode env)
 
+seInlineConJoins :: SimplEnv -> Bool
+seInlineConJoins env = sm_inline_con_joins (seMode env)
+
 seNames :: SimplEnv -> [String]
 seNames env = sm_names (seMode env)
 
@@ -293,6 +296,9 @@ data SimplMode = SimplMode -- See comments in GHC.Core.Opt.Simplify.Monad
   , sm_names        :: ![String]      -- ^ Name(s) of the phase
   , sm_rules        :: !Bool          -- ^ Whether RULES are enabled
   , sm_inline       :: !Bool          -- ^ Whether inlining is enabled
+  , sm_inline_con_joins :: !Bool      -- ^ Inline join points like @$j x = K x@?
+                                      -- See (DJ3) in Note [Duplicating join points]
+                                      -- in GHC.Core.Opt.Simplify.Iteration
   , sm_eta_expand   :: !Bool          -- ^ Whether eta-expansion is enabled
   , sm_cast_swizzle :: !Bool          -- ^ Do we swizzle casts past lambdas?
   , sm_uf_opts      :: !UnfoldingOpts -- ^ Unfolding options
