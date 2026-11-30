@@ -251,12 +251,10 @@ startTH = do
 --
 -- The references must be created on the caller process.
 runModFinalizerRefs :: Pipe -> InboxId
-                    -> RemoteRef (IORef QState)
-                    -> [RemoteRef (TH.Q ())]
+                    -> (IORef QState)
+                    -> [TH.Q ()]
                     -> IO ()
-runModFinalizerRefs pipe ii rstate qrefs = do
-  qs <- mapM localRef qrefs
-  qstateref <- localRef rstate
+runModFinalizerRefs pipe ii qstateref qs = do
   qstate <- readIORef qstateref
   qstate' <- newIORef $ qstate { qsInboxId = ii, qsPipe = pipe }
   _ <- runGHCiQ (runQinGHCiQ $ sequence_ qs) qstate'
@@ -266,9 +264,9 @@ runModFinalizerRefs pipe ii rstate qrefs = do
 runTH
   :: Pipe
   -> InboxId
-  -> RemoteRef (IORef QState)
+  -> (IORef QState)
       -- ^ The TH state, created by 'startTH'
-  -> HValueRef
+  -> HValue
       -- ^ The splice to run
   -> THResultType
       -- ^ What kind of splice it is
@@ -277,25 +275,22 @@ runTH
   -> IO ByteString
       -- ^ Returns an (encoded) result that depends on the THResultType
 
-runTH pipe ii rstate rhv ty mb_loc = do
-  hv <- localRef rhv
+runTH pipe ii rstate hv ty mb_loc = do
   case ty of
     THExp -> runTHQ pipe ii rstate mb_loc (unsafeCoerce hv :: TH.Q TH.Exp)
     THPat -> runTHQ pipe ii rstate mb_loc (unsafeCoerce hv :: TH.Q TH.Pat)
     THType -> runTHQ pipe ii rstate mb_loc (unsafeCoerce hv :: TH.Q TH.Type)
     THDec -> runTHQ pipe ii rstate mb_loc (unsafeCoerce hv :: TH.Q [TH.Dec])
     THAnnWrapper -> do
-      hv <- unsafeCoerce <$> localRef rhv
-      case hv :: AnnotationWrapper of
+      case unsafeCoerce hv :: AnnotationWrapper of
         AnnotationWrapper thing -> return $!
           LB.toStrict (runPut (put (toSerialized serializeWithData thing)))
 
 -- | Run a Q computation.
 runTHQ
-  :: Binary a => Pipe -> InboxId -> RemoteRef (IORef QState) -> Maybe TH.Loc -> TH.Q a
+  :: Binary a => Pipe -> InboxId -> (IORef QState) -> Maybe TH.Loc -> TH.Q a
   -> IO ByteString
-runTHQ pipe ii rstate mb_loc ghciq = do
-  qstateref <- localRef rstate
+runTHQ pipe ii qstateref mb_loc ghciq = do
   modifyIORef' qstateref (\qstate -> qstate { qsLocation = mb_loc, qsInboxId = ii, qsPipe = pipe })
   r <- runGHCiQ (runQinGHCiQ ghciq) qstateref
   return $! LB.toStrict (runPut (put r))
