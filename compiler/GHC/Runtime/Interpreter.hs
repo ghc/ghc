@@ -118,12 +118,14 @@ import Control.Monad.STM
 import Data.Binary
 import Data.ByteString (ByteString)
 import qualified Data.ByteString.Short as SBS
+import Data.IORef
 import qualified GHC.Exts.Heap as Heap
 import GHC.Stack.CCS (CostCentre,CostCentreStack)
 import System.Directory
 import System.Process
 import System.Timeout (timeout)
 import qualified GHC.InfoProv as InfoProv
+import System.Exit
 
 import GHC.Builtin.Modules( gHC_PRIM, gHC_PRIMOPWRAPPERS )
 import GHC.Types.Name
@@ -235,8 +237,13 @@ withInterp :: ExceptionMonad m => SafeInterp -> (Interp -> m a) -> m a
 withInterp interp0@(SafeInterp interp) k = stopInterpOnPipeClosed $ k interp
   where
     stopInterpOnPipeClosed = MC.handle $ \ (e :: PipeClosedException) -> do
-      liftIO $ stopInterpWhen (atomically . fmap not . isPipeOpen . interpPipe) interp0
-      MC.throwM e
+      mec <- liftIO $ stopInterpWhen (atomically . fmap not . isPipeOpen . interpPipe) interp0
+      maybe (MC.throwM e) (liftIO . throwInterpreterTerminated . Just) mec
+
+throwInterpreterTerminated :: Maybe ExitCode -> IO a
+throwInterpreterTerminated ec = do
+  throwIO $ InstallationError $ "External interpreter terminated"
+          ++ case ec of Just (ExitFailure n) -> " (" ++ show n ++ ")"; _ -> ""
 
 withExtInterp :: ExceptionMonad m => ExtInterp -> (forall d. ExtInterpInstance d -> m a) -> m a
 withExtInterp ext action = case ext of
@@ -284,6 +291,7 @@ spawnInterpMaybe cfg spawn mstatus = do
     -- readMVar first, so when the interp is running we don't take lock.
     -- Removes an interruptible point for concurrent calls.
     readMVar mstatus >>= \case
+      InterpStopped ec   -> throwInterpreterTerminated =<< liftIO (readIORef ec)
       InterpRunning inst -> pure inst
       InterpPending{}    -> modifyMVarMasked mstatus $ \case
         -- start the external iserv process if we haven't done so yet
@@ -293,6 +301,7 @@ spawnInterpMaybe cfg spawn mstatus = do
 
         InterpRunning inst -> do
           pure (InterpRunning inst, inst)
+        InterpStopped ec -> throwInterpreterTerminated =<< liftIO (readIORef ec)
 
   -- free any ForeignRef that have been garbage collected.
   -- or any other pending RemoteResource.
@@ -313,8 +322,9 @@ withExtInterpMaybe
   => ExtInterp -> (forall d. Maybe (ExtInterpInstance d) -> m a) -> m a
 withExtInterpMaybe ext action = withExtInterpStatus ext $ \mstate -> do
   liftIO (readMVar mstate) >>= \case
-    InterpPending {}   -> action Nothing -- already shut down or never launched
+    InterpPending {}   -> action Nothing
     InterpRunning inst -> action (Just inst)
+    InterpStopped {}   -> action Nothing
 
 -- -----------------------------------------------------------------------------
 -- Wrappers around messages
@@ -724,37 +734,45 @@ spawnIServ conf = do
   pure inst
 
 -- | Stop the interpreter
-stopInterp :: SafeInterp -> IO ()
+stopInterp :: SafeInterp -> IO (Maybe ExitCode)
 stopInterp = stopInterpWhen (const $ pure True)
 
 -- | Stop the interpreter if predicate returns 'True'.
-stopInterpWhen :: (InterpProcess -> IO Bool) -> SafeInterp -> IO ()
+stopInterpWhen :: (InterpProcess -> IO Bool) -> SafeInterp -> IO (Maybe ExitCode)
 stopInterpWhen shouldStop (SafeInterp interp) = case interpInstance interp of
 #if defined(HAVE_INTERNAL_INTERPRETER)
-    InternalInterp -> pure ()
+    InternalInterp -> pure Nothing
 #endif
-    ExternalInterp ext -> (maybe (pure ()) throwIO =<<) $ withExtInterpStatus ext $ \mstate -> MC.mask $ \restore -> do
+    ExternalInterp ext -> (either throwIO pure =<<) $ withExtInterpStatus ext $ \mstate -> MC.mask $ \restore -> do
       -- takes interpLoader lock before ExternalInterp lock to avoid deadlocks.
       -- commits emptied values before 'gracefulShutdown' so we don't hold locks
       -- more than necessary.
       mi <- modifyMVar (loader_state (interpLoader interp)) $ \l_st -> do
        modifyMVar mstate $ \state -> do
         case state of
-          InterpPending    -> pure (state, (l_st, Nothing)) -- already stopped
+          InterpStopped{}  -> pure (state, (l_st, Nothing)) -- already stopped
+          InterpPending    -> newIORef Nothing >>= \ec -> pure (InterpStopped ec, (l_st, Nothing))
           InterpRunning i  -> shouldStop (instProcess i) >>= \case
             False -> pure (state, (l_st, Nothing))
             True  -> do
               purgeInterpSymbolCache (interpSymbolCache interp)
               modifyMVar_ (interpStringCache interp) (const $ pure emptyFsEnv)
-              pure (InterpPending,(Nothing,Just i))
+              ec <- newIORef Nothing
+              pure (InterpStopped ec,(Nothing,Just (i,ec)))
       case mi of
-        Nothing -> pure Nothing
-        Just i  -> getProcessExitCode (interpHandle (instProcess i)) >>= \case
-          Just _exitCode -> closePipe (interpPipe (instProcess i)) >> pure Nothing
-          Nothing        -> gracefulShutdown i restore
+        Nothing -> pure $ Right Nothing
+        Just (i,ecRef) -> getProcessExitCode (interpHandle (instProcess i)) >>= \case
+          Just exitCode -> do
+            writeExitCode ecRef (Just exitCode)
+            closePipe (interpPipe (instProcess i))
+            pure (Right $ Just exitCode)
+          Nothing       -> gracefulShutdown i ecRef restore
 
   where
-    gracefulShutdown i restore = do
+    writeExitCode _ref Nothing = pure ()
+    writeExitCode ref (Just ec) = atomicWriteIORef ref (Just ec)
+    gracefulShutdown :: ExtInterpInstance c -> IORef (Maybe ExitCode) -> (forall a. IO a -> IO a) -> IO (Either SomeException (Maybe ExitCode))
+    gracefulShutdown i ecRef restore = do
       x <- try (liftM2 (>>) (timeLimited restore (sendMessage i Shutdown)) (timeLimited restore (closePipe (interpPipe (instProcess i)))))
       let ph = interpHandle (instProcess i)
       e <- case x of
@@ -768,8 +786,9 @@ stopInterpWhen shouldStop (SafeInterp interp) = case interpInstance interp of
         Left e -> do
           terminateProcess ph
           returnUnexpectedException e
-      void $ timeLimited restore $ void $ waitForProcess ph
-      pure e
+      mexitCode <- timeLimited restore $ waitForProcess ph
+      writeExitCode ecRef mexitCode
+      pure $ maybe (Right mexitCode) Left e
     timeLimited restore m = timeout 1_000_000 (restore m)
     returnUnexpectedException e
       | Just (_ :: PipeClosedException) <- fromException e = return Nothing
