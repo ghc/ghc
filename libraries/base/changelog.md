@@ -1,6 +1,6 @@
 # Changelog for [`base` package](http://hackage.haskell.org/package/base)
 
-## 4.22.1.0 *July 2026*
+## 4.22.1.0 *December 2026*
   * Shipped with GHC 9.14.2
   * Evaluate backtraces for "error" exceptions at the moment they are thrown ([CLC proposal #383](https://github.com/haskell/core-libraries-committee/issues/383), [#26751](https://gitlab.haskell.org/ghc/ghc/-/issues/26751))
   * `throwSTM` now carries a `HasCallStack` constraint and attaches a backtrace to the thrown exception ([CLC proposal #297](https://github.com/haskell/core-libraries-committee/issues/297), [#25365](https://gitlab.haskell.org/ghc/ghc/-/issues/25365))

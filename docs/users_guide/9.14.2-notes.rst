@@ -26,7 +26,6 @@ Compiler
 - Reinstated the Template Haskell level check when reporting out-of-scope identifiers, fixing misleading errors caused by staging errors (:ghc-ticket:`26099`)
 - Fixed a compiler panic when computing reachability to a module graph node that does not exist (:ghc-ticket:`26568`)
 - Fixed an incorrect optimisation that folded multiplication, division, or remainder by an out-of-range power-of-2 literal into a shift (:ghc-ticket:`25664`)
-- Bumped the maximum supported LLVM version to 21
 - Enabled a Cmm comparison-folding optimisation on all architectures, previously restricted to x86/x86-64 (:ghc-ticket:`26664`)
 - Fixed five register allocation bugs relating to register formats, some of which could corrupt vector register contents when spilling and reloading (:ghc-ticket:`26411`, :ghc-ticket:`26526`)
 - Fixed associated type family changes not triggering recompilation in dependent modules (:ghc-ticket:`26183`)
@@ -100,7 +99,7 @@ Compiler
 - Fix a panic on a required type argument in a pattern synonym RHS (:ghc-ticket:`27586`)
 - Stop representation-polymorphism checks from producing a coercion that fails Core Lint. (:ghc-ticket:`27639`)
 - Fixed an issue that caused the specializer to sometimes loop on recursive dictionary superclasses. (:ghc-ticket:`27705`)
-- Bumped the maximum supported LLVM version to 23 (:ghc-ticket:`27764`)
+- Bumped the maximum supported LLVM version to 23. The LLVM backend now supports LLVM 13 to 23 (:ghc-ticket:`27764`)
 - Recognise ``considerAccessible`` under ticks (``-g``, ``-finfo-table-map``, ``-fhpc`` etc) (:ghc-ticket:`27360`)
 - Fix spurious ``-Wincomplete-uni-patterns`` warning under ``-finfo-table-map``. (:ghc-ticket:`27314`)
 - Fix a scoping bug in the type-class specialiser (:ghc-ticket:`27629`)
@@ -258,3 +257,57 @@ Packaging and Build System
 - Hadrian no longer passes the target's ``libffi`` directories to the stage 0 build of ``ghci`` when cross compiling, which could make linking the stage 1 compiler pick up the target's ``libffi`` (:ghc-ticket:`28053`)
 - Fixed building with the ``+werror`` flavour transformer on glibc 2.43 (:ghc-ticket:`27076`)
 - Bumped ``containers`` submodule to 0.8.1
+
+Included libraries
+~~~~~~~~~~~~~~~~~~
+
+The package database provided with this distribution also contains a number of
+packages other than GHC itself. See the changelogs provided with these packages
+for further change information.
+
+.. ghc-package-list::
+
+    libraries/array/array.cabal:                         Dependency of ``ghc`` library
+    libraries/base/base.cabal:                           Core library
+    libraries/binary/binary.cabal:                       Dependency of ``ghc`` library
+    libraries/bytestring/bytestring.cabal:               Dependency of ``ghc`` library
+    libraries/Cabal/Cabal/Cabal.cabal:                   Dependency of ``ghc-pkg`` utility
+    libraries/Cabal/Cabal-syntax/Cabal-syntax.cabal:     Dependency of ``ghc-pkg`` utility
+    libraries/containers/containers/containers.cabal:    Dependency of ``ghc`` library
+    libraries/deepseq/deepseq.cabal:                     Dependency of ``ghc`` library
+    libraries/directory/directory.cabal:                 Dependency of ``ghc`` library
+    libraries/exceptions/exceptions.cabal:               Dependency of ``ghc`` and ``haskeline`` library
+    libraries/filepath/filepath.cabal:                   Dependency of ``ghc`` library
+    compiler/ghc.cabal:                                  The compiler itself
+    libraries/ghci/ghci.cabal:                           The REPL interface
+    libraries/ghc-bignum/ghc-bignum.cabal:               Core library.
+    libraries/ghc-boot/ghc-boot.cabal:                   Internal compiler library
+    libraries/ghc-boot-th/ghc-boot-th.cabal:             Internal compiler library
+    libraries/ghc-compact/ghc-compact.cabal:             Core library
+    libraries/ghc-experimental/ghc-experimental.cabal:   Core library.
+    libraries/ghc-heap/ghc-heap.cabal:                   Core library.
+    libraries/ghc-internal/ghc-internal.cabal:           Internal implementation.
+    libraries/ghc-platform/ghc-platform.cabal:           Internal compiler library.
+    libraries/ghc-prim/ghc-prim.cabal:                   Core library
+    utils/ghc-toolchain/ghc-toolchain.cabal:             Internal compiler library.
+    utils/haddock/haddock-api/haddock-api.cabal:         Dependency of ``haddock`` executable
+    utils/haddock/haddock-library/haddock-library.cabal: Dependency of ``haddock`` executable
+    libraries/haskeline/haskeline.cabal:                 Dependency of ``ghci`` executable
+    libraries/hpc/hpc.cabal:                             Dependency of ``hpc`` executable
+    libraries/file-io/file-io.cabal:                     Dependency of ``directory`` library
+    libraries/integer-gmp/integer-gmp.cabal:             Core library
+    libraries/mtl/mtl.cabal:                             Dependency of ``Cabal`` library
+    libraries/os-string/os-string.cabal:                 Dependency of ``filepath`` library
+    libraries/parsec/parsec.cabal:                       Dependency of ``Cabal`` library
+    libraries/pretty/pretty.cabal:                       Dependency of ``ghc`` library
+    libraries/process/process.cabal:                     Dependency of ``ghc`` library
+    libraries/stm/stm.cabal:                             Dependency of ``haskeline`` library
+    libraries/template-haskell/template-haskell.cabal:   Core library
+    libraries/terminfo/terminfo.cabal:                   Dependency of ``haskeline`` library
+    libraries/text/text.cabal:                           Dependency of ``Cabal`` library
+    libraries/time/time.cabal:                           Dependency of ``ghc`` library
+    libraries/transformers/transformers.cabal:           Dependency of ``ghc`` library
+    libraries/semaphore-compat/semaphore-compat.cabal:   Dependency of ``ghc`` library
+    libraries/unix/unix.cabal:                           Dependency of ``ghc`` library
+    libraries/Win32/Win32.cabal:                         Dependency of ``ghc`` library
+    libraries/xhtml/xhtml.cabal:                         Dependency of ``haddock`` executable
