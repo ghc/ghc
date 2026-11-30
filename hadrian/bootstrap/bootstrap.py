@@ -131,7 +131,8 @@ def package_cabal_url(package: PackageName, version: Version, revision: int) -> 
 
 def verify_sha256(expected_hash: SHA256Hash, f: Path):
     print(f"Verifying {f}...")
-    h = hash_file(hashlib.sha256(), f.open('rb'))
+    with f.open('rb') as fh:
+        h = hash_file(hashlib.sha256(), fh)
     if h != expected_hash:
         raise BadTarball(f, expected_hash, h)
 
@@ -330,9 +331,62 @@ def make_archive(hadrian_path):
 
     return archivename
 
-def fetch_from_plan(plan : FetchPlan, output_dir : Path):
+def fetch_url(url : str, output_path : Path, expected_sha256 : SHA256Hash,
+              attempts : int = 5, timeout : float = 60):
+  """Download url to output_path and check its sha256 hash.
+
+  Retry after a failure that can be transient:
+
+  - OSError: a network error or a timeout ('timeout' seconds for each
+    connect or read). A local file error is also an OSError; a retry does
+    not repair it, but does no harm.
+  - HTTPException: a truncated or malformed response, for example the
+    IncompleteRead of #26787.
+  - BadTarball (hash mismatch): urllib does not detect all truncated
+    bodies. If the connection closes cleanly before Content-Length bytes
+    arrive, read(n), which shutil.copyfileobj uses, returns b'' and raises
+    no exception.
+  - HTTP status 408 (Request Timeout), 429 (Too Many Requests) or 5xx.
+    Other HTTP errors show a client error, for example a wrong URL, and a
+    retry does not change them.
+
+  Make at most 'attempts' attempts. The wait between two attempts starts
+  at 1 s and doubles each time. The download goes to a .part file, which
+  replaces output_path only after the hash check, so a failed attempt
+  never leaves a bad file under the final name.
+  """
+  import http.client
+  import time
+  import urllib.error
   import urllib.request
 
+  print(f'Fetching {url}...')
+  tmp_path = output_path.with_name(output_path.name + '.part')
+  delay = 1
+  for attempt in range(1, attempts + 1):
+    try:
+      with urllib.request.urlopen(url, timeout=timeout) as resp, tmp_path.open('wb') as out:
+        shutil.copyfileobj(resp, out)
+      verify_sha256(expected_sha256, tmp_path)
+      tmp_path.replace(output_path)
+      return
+    except (OSError, http.client.HTTPException, BadTarball) as e:
+      # Best effort: the file can be missing, or locked on Windows.
+      # (unlink(missing_ok=True) needs Python 3.8.)
+      try:
+        tmp_path.unlink()
+      except OSError:
+        pass
+      if isinstance(e, urllib.error.HTTPError) and e.code < 500 \
+         and e.code not in (408, 429):
+        raise
+      if attempt == attempts:
+        raise
+      print(f'Could not fetch {url}; retry in {delay}s ({attempt}/{attempts}):\n{e}')
+      time.sleep(delay)
+      delay *= 2
+
+def fetch_from_plan(plan : FetchPlan, output_dir : Path):
   output_dir.resolve()
   output_dir.mkdir(parents=True, exist_ok=True)
 
@@ -340,11 +394,17 @@ def fetch_from_plan(plan : FetchPlan, output_dir : Path):
     output_path = output_dir / path
     url = plan[path].url
     sha = plan[path].sha256
-    if not output_path.exists():
-      print(f'Fetching {url}...')
-      with urllib.request.urlopen(url) as resp:
-        shutil.copyfileobj(resp, output_path.open('wb'))
-    verify_sha256(sha, output_path)
+    if output_path.exists():
+      # The file can have a bad hash. A .cabal file has no version in its
+      # name, so it can come from an older plan. Also, an older version of
+      # this script wrote to the final name, so an interrupted run can have
+      # left a truncated file. Fetch it again.
+      try:
+        verify_sha256(sha, output_path)
+        continue
+      except BadTarball as e:
+        print(e)
+    fetch_url(url, output_path, sha)
 
 def gen_fetch_plan(info : BootstrapInfo) -> FetchPlan :
     sources_dict = {}
