@@ -160,8 +160,8 @@ mkPipeFromContinuations getSome putAll pipeCloseRead pipeCloseWrite = mdo
 -- too.
 closePipe :: Pipe -> IO ()
 closePipe Pipe{..} = do
-  throwTo (asyncFillTid pipeAsyncMngr) PipeWriteClosedException
-    `finally` throwTo (asyncDrainTid pipeAsyncMngr) PipeReadClosedException
+  throwTo (asyncFillTid pipeAsyncMngr) (PipeWriteClosedException Nothing)
+    `finally` throwTo (asyncDrainTid pipeAsyncMngr) (PipeReadClosedException Nothing)
 
 isPipeOpen :: Pipe -> STM Bool
 isPipeOpen pipe = liftM2 (&&)
@@ -190,12 +190,11 @@ closingPipe p = atomically $ do
 
 -- | Exception thrown/reported when attempting to read or write on a closed pipe.
 --
--- Errors occurring while reading or writing will show up as the original
--- exception instead (e.g. IOException).
+-- Errors occurring while reading or writing are wrapped with this.
 data PipeClosedException
-  = PipeReadClosedException  -- ^ We've closed the pipe read end on this process
+  = PipeReadClosedException {inner :: Maybe SomeException} -- ^ We've closed the pipe read end on this process
 
-  | PipeWriteClosedException -- ^ We've closed the pipe write end on this process
+  | PipeWriteClosedException {inner :: Maybe SomeException} -- ^ We've closed the pipe write end on this process
   deriving Show
 instance Exception PipeClosedException
 
@@ -287,7 +286,7 @@ handleAsyncReq pipe getit mii k = mask $ \restore -> do
   (uq,bs) <- atomically $ do
     readTVar (pipeWriteStatus pipe) >>= \ s -> case isActive s of
       -- We will not be able to write the reply, so no point in continuiting.
-      False -> throwSTM PipeWriteClosedException
+      False -> throwSTM $ PipeWriteClosedException Nothing
       True  -> pure ()
     taken <- case mii of
       Nothing -> tryReadTQueue  $  requestsQueue am
@@ -295,7 +294,7 @@ handleAsyncReq pipe getit mii k = mask $ \restore -> do
     case taken of
       Just req            -> pure req
       Nothing  -> isActive <$> readTVar (pipeReadStatus pipe) >>= \case
-        False -> throwSTM PipeReadClosedException -- can't expect reqs
+        False -> throwSTM $ PipeReadClosedException Nothing -- can't expect reqs
         True  -> retry
 
   let
@@ -364,9 +363,9 @@ remoteAsyncReqWithResponse pipe msg ii = do
   wv <- newEmptyTMVarIO
 
   atomically $ readTVar (pipeReadStatus pipe) >>= \ readEnd -> case isActive readEnd of
-    False  -> pure $ NotWritten PipeReadClosedException
+    False  -> pure $ NotWritten $ PipeReadClosedException Nothing
     True -> writePipeAsync pipe (Request uq ii (runPut msg)) >>= \case
-      Nothing -> pure $ NotWritten PipeWriteClosedException
+      Nothing -> pure $ NotWritten $ PipeWriteClosedException Nothing
       Just waitWritten -> do
         -- request queued, so we register a pending reply. After this tx we
         -- always expect a reply, and when it arrives 'drainPipe' will clean up 'pendingReplies'.
@@ -562,7 +561,7 @@ newAsyncManager pipe = do
 --
 -- Closes the Pipe read end when done reading
 drainPipe :: Pipe -> (forall x. IO x -> IO x) -> IO ()
-drainPipe p unmask = catch loop (void . replyToPendings) where
+drainPipe p unmask = catch loop (void . replyToPendings . toException . PipeReadClosedException . Just) where
   loop = do
     unmask (readPipe p) >>= \case
       Just msg -> do
@@ -571,7 +570,7 @@ drainPipe p unmask = catch loop (void . replyToPendings) where
       -- EOF on read handle
       Nothing -> do
         -- exit loop
-        throwIO PipeReadClosedException
+        throwIO $ PipeReadClosedException Nothing
   handleMsg = \case
     -- Receive a reply to a pending notification
     Reply uq bs -> do
@@ -676,9 +675,9 @@ fillPipe p unmask = loop `catch` cleanup Nothing where
         Nothing -> pure ()
         Just var -> do
           -- report exception to the originating write
-          putTMVar var . Left $ if isOpen s then e0 else toException PipeWriteClosedException
+          putTMVar var . Left . toException $ PipeWriteClosedException $ if isOpen s then Just e0 else Nothing
       -- real exception already reported once
-      failPendingWrites p $ toException PipeWriteClosedException
+      failPendingWrites p $ toException $ PipeWriteClosedException Nothing
 
 failPendingWrites :: Pipe -> SomeException -> STM ()
 failPendingWrites p e = do
@@ -714,7 +713,7 @@ data ReplyResult
 
 replyResultMaybeThrow :: ReplyResult -> IO ()
 replyResultMaybeThrow = \case
-  ReplyNotWritten -> throwIO PipeWriteClosedException
+  ReplyNotWritten -> throwIO $ PipeWriteClosedException Nothing
   ReplyWritingError e -> throwIO e
   ReplyWritingSuccess -> pure ()
 
