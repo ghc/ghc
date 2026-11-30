@@ -1,7 +1,7 @@
 module GHC.Driver.Main.Compile where
 
 import GHC.Driver.Env.Types (HscEnv)
-import GHC.Linker.Types (Linkable)
+import GHC.Linker.Types (Linkable, LinkableWith, ModuleByteCode)
 import GHC.Prelude.Basic
 import GHC.Types.TypeEnv (TypeEnv)
 import GHC.Unit.Module.Location (ModLocation)
@@ -15,6 +15,13 @@ loadIfaceByteCode ::
   ModLocation ->
   TypeEnv ->
   Maybe (IO Linkable)
+
+loadIfaceByteCodeLazy ::
+  HscEnv ->
+  ModIface ->
+  ModLocation ->
+  TypeEnv ->
+  IO (Maybe (LinkableWith ModuleByteCode))
 
 data CgInteractiveGuts
 

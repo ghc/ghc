@@ -37,6 +37,7 @@ module GHC.Iface.Load (
         flagsToIfCompression,
         moduleFreeHolesPrecise,
         needWiredInHomeIface, loadWiredInHomeIface,
+        lookupInKnotVars,
 
         WhereFrom(..),
         ModuleLookupScope(..),
@@ -56,17 +57,19 @@ import GHC.Data.FastString (fastStringToShortText)
 
 import {-# SOURCE #-} GHC.IfaceToCore
    ( tcIfaceDecls, tcIfaceRules, tcIfaceInst, tcIfaceFamInst
-   , tcIfaceAnnotations, tcIfaceCompleteMatches, tcIfaceDefaults)
+   , tcIfaceAnnotations, tcIfaceCompleteMatches, tcIfaceDefaults
+   , typecheckIface
+   )
 
 import GHC.Hs.Extension (GhcPass)
 import GHC.Hs.Doc
 
+import {-# SOURCE #-} GHC.Driver.Main.Compile (loadIfaceByteCodeLazy)
 import GHC.Driver.DynFlags
 import GHC.Driver.Env
 import GHC.Driver.Env.KnotVars
 import GHC.Driver.Errors.Types
 import GHC.Driver.Hooks
-import {-# source #-} GHC.Driver.Main.Compile (loadIfaceByteCode)
 import GHC.Driver.Plugins
 
 import GHC.Iface.Warnings
@@ -100,7 +103,6 @@ import GHC.Builtin.PrimOps.Ids
 import GHC.Builtin.WiredIn.Prim
 import GHC.Builtin.WiredIn.Ids( seqId )
 
-import GHC.Core (CoreRule)
 import GHC.Core.FamInstEnv
 import GHC.Core.InstEnv
 import GHC.Core.Rules
@@ -110,7 +112,6 @@ import GHC.Parser.Annotation (noAnn, noLocA)
 
 import GHC.Types.Annotations
 import GHC.Types.Avail
-import GHC.Types.DefaultEnv (DefaultEnv)
 import GHC.Types.Fixity
 import GHC.Types.Fixity.Env
 import GHC.Types.Id
@@ -135,9 +136,8 @@ import GHC.Unit.External
 import GHC.Unit.Finder
 import GHC.Unit.Home
 import GHC.Unit.Home.Graph qualified as HUG
-import GHC.Unit.Home.ModInfo (HomeModInfo (..), emptyHomeModInfoLinkable)
+import GHC.Unit.Home.ModInfo (HomeModInfo (..), HomeModLinkable (..))
 import GHC.Unit.Home.PackageTable
-import GHC.Unit.Home.PackageTable qualified as HomePackageTable
 import GHC.Unit.Module
 import GHC.Unit.Module.Deps
 import GHC.Unit.Module.Graph
@@ -151,7 +151,6 @@ import GHC.Data.Maybe
 
 import Language.Haskell.Syntax.Lit (StringLiteral(..))
 
-import Control.Applicative ((<|>))
 import Control.Monad
 import Data.Foldable qualified as Foldable
 import Data.Function ((&))
@@ -392,30 +391,33 @@ loadGlobalName :: forall lcl.
                -> Module  -- Use this for non-External Names (maybe Backpack-related?)
                -> IfM lcl (MaybeErr IfaceMessage TyThing)
 -- Only works for External Names that have a Module
-loadGlobalName name mod
+loadGlobalName name _mod
   = do  { env <- getGblEnv
-        ; case lookupKnotVars (if_rec_types env) mod of
-               -- Note [Tying the knot]
-            Just get_type_env
-                -> do           -- It's defined in a module in the hs-boot loop
-                { type_env <- setLclEnv () get_type_env         -- yuk
-                ; traceIf (text "loadGlobalName1" <+> ppr name)
-                ; case lookupNameEnv type_env name of
-                    Just thing -> do { traceIf (text "loadGlobalName2" <+> ppr thing)
-                                     ; return (Succeeded thing) }
-                    -- See Note [Knot-tying fallback on boot]
-                    Nothing   -> do { traceIf (text "loadGlobalName3" <+> ppr name)
-                                    ; via_external }
-                }
-
-            _ -> do { traceIf (text "loadGlobalName4" <+> ppr name $$ ppr (if_rec_types env) $$ text "stack" <+> callStackDoc)
-                    ; via_external } }
+        ; res <- lookupInKnotVars name
+        ; case res of
+            Just thing -> pure $ Succeeded thing
+            Nothing ->
+              do { traceIf (text "loadGlobalName4" <+> ppr name $$ ppr (if_rec_types env) $$ text "stack" <+> callStackDoc)
+                 ; via_external } }
   where
     via_external = do { hsc_env <- getTopEnv
                       ; mb_thing <- liftIO (lookupType hsc_env name)
                       ; case mb_thing of
                           Just thing -> return (Succeeded thing)
                           Nothing    -> importDecl name }
+
+lookupInKnotVars :: Name -> IfM lcl (Maybe TyThing)
+lookupInKnotVars name = do
+  env <- getGblEnv
+  case lookupKnotVars (if_rec_types env) =<< (nameModule_maybe name)  of     -- Note [Tying the knot]
+    Just (get_type_env, _) -> do
+      -- It's defined in a module in the hs-boot loop
+      type_env <- setLclEnv () get_type_env         -- yuk
+      case lookupNameEnv type_env name of
+        Just thing -> pure (Just thing)
+        -- See Note [Knot-tying fallback on boot]
+        Nothing   -> pure Nothing
+    Nothing -> pure Nothing
 
 -- Note [Tying the knot]
 -- ~~~~~~~~~~~~~~~~~~~~~
@@ -511,7 +513,10 @@ importDecl name
     do  { logger <- getLogger
         ; liftIO $ trace_if logger nd_doc
 
-        -- Load the interface, which should populate the PTE
+        -- Load the interface, which will end up in one of three places.
+        -- 1. KnotVar
+        -- 2. HPT
+        -- 3. PTE
         ; mb_iface <- assertPpr (isExternalName name) (ppr name) $
                       loadInterface nd_doc (nameModule name) ImportBySystem
         ; case mb_iface of
@@ -520,13 +525,18 @@ importDecl name
           ; Succeeded _ -> do
 
         -- Now look it up again; this time we should find it
-        { eps <- getEps -- @fendor: DONE
-        ; mb_home_thing <- queryHpt (`HomePackageTable.hptLookupLoadedType` name)
-        ; case mb_home_thing <|> lookupTypeEnv (eps_PTE eps) name of
+        { res <- lookupInKnotVars name
+        ; case res of
             Just thing -> return $ Succeeded thing
-            Nothing    -> return $ Failed $
-              Can'tFindNameInInterface name
-              (filter is_interesting $ nonDetNameEnvElts $ eps_PTE eps)
+            Nothing -> do
+              hsc_env <- getTopEnv
+              eps <- getEps
+              res <- liftIO $ lookupType hsc_env name
+              case res of
+                Just thing -> return $ Succeeded thing
+                Nothing    -> return $ Failed $
+                                Can'tFindNameInInterface name
+                                  (filter is_interesting $ nonDetNameEnvElts $ eps_PTE eps)
     }}}
   where
     nd_doc = text "Need decl for" <+> ppr name
@@ -834,8 +844,29 @@ loadInterface doc_str mod from
             then do -- TODO @fendor: document that we don't want/need 'dontLeakTheHUG' here
               massertPpr (moduleUnitId mod `Set.member` hsc_all_home_unit_ids hsc_env)
                       (text "Attempting to load non-home package interface into the Home Loader State" $$ ppr (HUG.allUnits $ hsc_HUG hsc_env) $$ doc_str $$ ppr mod $$ ppr (moduleUnitId mod))
-              tcParts <- tcPartsOfTheIface mod iface
-              addModIfacePartsToHpt gbl_env mod loc iface tcParts
+              hsc_env <- getTopEnv
+              let
+                bad_boot = mi_boot iface == IsBoot
+                              && isJust (lookupKnotVars (if_rec_types gbl_env) mod)
+                                -- Warn against an HPT-updating import
+                                -- of one's own boot file! (one-shot only)
+                                -- See Note [Loading your own hi-boot file]
+
+                final_iface = stripLoadedIface "home package table" iface
+
+              warnPprTrace bad_boot "loadInterface" (ppr mod) $ do
+                hpt <- getHpt
+                if bad_boot
+                  then
+                    initIfaceLcl (mi_semantic_module iface) (text (ml_hi_file loc)) (mi_boot iface) $ do
+                      loadHiBootSelf iface
+                  else do
+                    details <- liftIfG $ typecheckIface iface
+                    mb_object <- liftIO $ findObjectLinkableMaybe (mi_module iface) loc
+                    mb_bytecode <- liftIO $ loadIfaceByteCodeLazy hsc_env iface loc (md_types details)
+                    let hm_linkable = HomeModLinkable mb_bytecode mb_object
+
+                    liftIO $ addOnDemandHomeModule hpt (HomeModInfo final_iface details hm_linkable)
             else dontLeakTheHUG $ do
               --      Load the new ModIface into the External Package State
               --
@@ -856,8 +887,7 @@ loadInterface doc_str mod from
               massertPpr
                     (moduleUnitId mod `Set.notMember` hsc_all_home_unit_ids hsc_env)
                       (text "Attempting to load home package interface into the EPS" $$ ppr (HUG.allUnits $ hsc_HUG hsc_env) $$ doc_str $$ ppr mod $$ ppr (moduleUnitId mod))
-              tcParts <- tcPartsOfTheIface mod iface
-              addModIfacePartsToEps mod iface tcParts
+              addModIfacePartsToEps mod iface
 
         ; -- invoke plugins with *full* interface, not final_iface, to ensure
           -- that plugins have access to declarations, etc.
@@ -865,8 +895,25 @@ loadInterface doc_str mod from
         ; return (Succeeded res)
     }}}}
 
-tcPartsOfTheIface :: Module -> ModIface -> IfL ([(Name, TyThing)], [ClsInst], DefaultEnv, [FamInst], [CoreRule], [Annotation], CompleteMatches)
-tcPartsOfTheIface mod iface = do
+loadHiBootSelf :: ModIface -> IfL ()
+loadHiBootSelf iface
+  = do  { env <- getGblEnv
+        ; ignore_prags      <- goptM Opt_IgnoreInterfacePragmas
+        ; new_eps_decls     <- tcIfaceDecls ignore_prags (mi_decls iface)
+        ; case lookupKnotVars (if_rec_types env) (mi_module iface)  of
+              Just (get_types, write_types) -> liftIfG $ do
+                ty_env <- get_types
+                write_types (addDeclsToPTE ty_env new_eps_decls)
+              Nothing -> pprPanic "Could not load self-boot" (ppr (mi_module iface))
+        }
+
+liftIfG :: IfG a -> IfM lcl a
+liftIfG x = setLclEnv () x
+
+addModIfacePartsToEps :: Module -> ModIface -> IfL ()
+addModIfacePartsToEps mod iface = do
+  purged_hsc_env <- getTopEnv
+
   ignore_prags  <- goptM Opt_IgnoreInterfacePragmas
   new_decls     <- tcIfaceDecls ignore_prags (mi_decls iface)
   new_insts     <- mapM tcIfaceInst (mi_insts iface)
@@ -875,50 +922,6 @@ tcPartsOfTheIface mod iface = do
   new_rules     <- tcIfaceRules ignore_prags (mi_rules iface)
   new_anns      <- tcIfaceAnnotations (mi_anns iface)
   new_complete_matches <- tcIfaceCompleteMatches (mi_complete_matches iface)
-  pure
-    ( new_decls
-    , new_insts
-    , new_defaults
-    , new_fam_insts
-    , new_rules
-    , new_anns
-    , new_complete_matches
-    )
-
-addModIfacePartsToHpt :: IfGblEnv -> Module -> ModLocation -> ModIface -> ([(Name, TyThing)], [ClsInst], DefaultEnv, [FamInst], [CoreRule],  [Annotation], [CompleteMatch]) -> IfL ()
-addModIfacePartsToHpt gbl_env mod loc iface (new_decls, new_insts, new_defaults, new_fam_insts, new_rules, new_anns, new_complete_matches) = do
-  hsc_env <- getTopEnv
-  let
-    details = ModDetails
-      { md_types            = mkNameEnv new_decls
-      , md_exports          = mi_exports iface
-      , md_defaults         = new_defaults
-      , md_insts            = mkInstEnv new_insts
-      , md_fam_insts        = new_fam_insts
-      , md_rules            = new_rules
-      , md_anns             = new_anns
-      , md_complete_matches = new_complete_matches
-      }
-
-    bad_boot = mi_boot iface == IsBoot
-                  && isJust (lookupKnotVars (if_rec_types gbl_env) mod)
-                    -- Warn against an HPT-updating import
-                    -- of one's own boot file! (one-shot only)
-                    -- See Note [Loading your own hi-boot file]
-
-    mb_bytecode = loadIfaceByteCode hsc_env iface loc (md_types details)
-
-    final_iface = stripLoadedIface "home package table" iface
-
-  warnPprTrace bad_boot "loadInterface" (ppr mod) $ do
-    hpt <- getHpt
-    liftIO $ if bad_boot
-      then hptAddOwnBootTypes hpt new_decls
-      else addOnDemandHomeModule hpt (HomeModInfo final_iface details emptyHomeModInfoLinkable) mb_bytecode
-
-addModIfacePartsToEps :: Module -> ModIface -> ([(Name, TyThing)], [ClsInst], DefaultEnv, [FamInst], [CoreRule],  [Annotation], [CompleteMatch]) -> IfL ()
-addModIfacePartsToEps mod iface (new_decls, new_insts, new_defaults, new_fam_insts, new_rules, new_anns, new_complete_matches) = do
-  purged_hsc_env <- getTopEnv
 
   let
     final_iface = stripLoadedIface "PIT" iface

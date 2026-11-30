@@ -2044,7 +2044,7 @@ tcUnfoldingRhs is_compulsory toplvl name expr
     get_in_scope
         = do { (gbl_env, lcl_env) <- getEnvs
              ; let type_envs = knotVarElems (if_rec_types gbl_env)
-             ; top_level_vars <- concat <$> mapM (fmap typeEnvIds . setLclEnv ())  type_envs
+             ; top_level_vars <- concat <$> mapM (fmap typeEnvIds . setLclEnv () . fst)  type_envs
              ; return (bindingsVars (if_tv_env lcl_env) `unionVarSet`
                        bindingsVars (if_id_env lcl_env) `unionVarSet`
                        mkVarSet top_level_vars) }

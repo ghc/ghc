@@ -560,10 +560,15 @@ mkDsEnvs unit_env mod rdr_env type_env fam_inst_env tcm_plugins ptc msg_var
                   -- of all the interactive modules.
                   -- See Note [Why is KnotVars not a ModuleEnv]
 
-        knot_var_fun :: Module -> Maybe (IfG TypeEnv)
+        knot_var_fun :: Module -> Maybe (IfG TypeEnv, TypeEnv -> IfG ())
         knot_var_fun that_mod
-          | that_mod == mod || isInteractiveModule mod = Just (return type_env)
-          | otherwise                                  = Nothing
+          | that_mod == mod || isInteractiveModule mod =
+              Just
+                ( return type_env
+                , panic "mkDsEnvs:knotVars: attempting to write to type env variable"
+                )
+          | otherwise                                  =
+              Nothing
 
         if_lenv = mkIfLclEnv mod (text "GHC error in desugarer lookup in" <+> ppr mod)
                              NotBoot

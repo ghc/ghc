@@ -42,7 +42,6 @@ module GHC.Unit.Home.PackageTable
   , addHomeModInfoToHpt
   , addHomeModInfosToHpt
   , addOnDemandHomeModule
-  , hptAddOwnBootTypes
 
     -- * Restrict the HPT
   , restrictHpt
@@ -120,7 +119,6 @@ import GHC.Unit.Module.ModDetails
 import GHC.Unit.Module.ModIface
 import GHC.Utils.Outputable
 import GHC.Types.Name
-import GHC.Types.Name.Env (extendNameEnvList)
 
 -- | Helps us find information about modules in the home package
 data HomePackageTable
@@ -157,7 +155,6 @@ data HomeLoaderState = HomeLoaderState
   { hls_table            :: DModuleNameEnv HomeModInfo
   , hls_indices          :: !LoaderIndices
   , hls_is_boot          :: InstalledModuleEnv ModuleNameWithIsBoot
-  , hls_boot_type_env    :: !TypeEnv
   , hls_iface_bytecode   :: !(ModuleEnv (IO Linkable))
   , hls_stats            :: !HptStats
   }
@@ -196,7 +193,6 @@ emptyHomeLoaderState =
     { hls_table = emptyUDFM
     , hls_indices = emptyLoaderIndices
     , hls_is_boot = emptyInstalledModuleEnv
-    , hls_boot_type_env = emptyTypeEnv
     , hls_iface_bytecode = emptyModuleEnv
     , hls_stats = emptyHptStats
     }
@@ -252,13 +248,13 @@ hptLoadedIsBoot = queryOnDemandHpt emptyInstalledModuleEnv hls_is_boot
 
 hptLookupLoadedType :: HomePackageTable -> Name -> IO (Maybe TyThing)
 hptLookupLoadedType HPT_Make{} _ = pure Nothing
-hptLookupLoadedType hpt@HPT_OneShot{loader} name = do
+hptLookupLoadedType hpt@HPT_OneShot{} name = do
   mb_hmi <- case nameModule_maybe name of
     Just modl -> lookupHptByModule hpt modl
     Nothing  -> pure Nothing
   case mb_hmi of
     Just hmi -> pure $! lookupTypeEnv (md_types (hm_details hmi)) name
-    Nothing  -> (`lookupTypeEnv` name) . hls_boot_type_env <$> readIORef loader
+    Nothing  -> pure Nothing
 
 hptLoadedModFamInsts :: HomePackageTable -> Module -> IO (Maybe FamInstEnv)
 hptLoadedModFamInsts HPT_Make{} _ = pure Nothing
@@ -386,23 +382,13 @@ restrictHpt HPT_OneShot{} _ = pure ()
 addListToHpt :: HomePackageTable -> [(ModuleName, HomeModInfo)] -> IO ()
 addListToHpt hpt = mapM_ (uncurry (addToHpt hpt))
 
-addOnDemandHomeModule :: HomePackageTable -> HomeModInfo -> Maybe (IO Linkable) -> IO ()
-addOnDemandHomeModule hpt@HPT_Make{} hmi _ = addHomeModInfoToHpt hmi hpt
-addOnDemandHomeModule HPT_OneShot{loader} hmi mb_bytecode =
+addOnDemandHomeModule :: HomePackageTable -> HomeModInfo -> IO ()
+addOnDemandHomeModule hpt@HPT_Make{} hmi = addHomeModInfoToHpt hmi hpt
+addOnDemandHomeModule HPT_OneShot{loader} hmi =
   atomicModifyIORef' loader $ \hls ->
-    let hls' = insertLoadedHomeModInfo (moduleName modl) hmi hls
-    in ( case mb_bytecode of
-           Nothing     -> hls'
-           Just action -> hls' { hls_iface_bytecode = extendModuleEnv (hls_iface_bytecode hls') modl action }
-       , () )
+    (insertLoadedHomeModInfo (moduleName modl) hmi hls , () )
   where
     modl = mi_module (hm_iface hmi)
-
-hptAddOwnBootTypes :: HomePackageTable -> [(Name, TyThing)] -> IO ()
-hptAddOwnBootTypes HPT_Make{} _ = pure ()
-hptAddOwnBootTypes HPT_OneShot{loader} decls =
-  atomicModifyIORef' loader $ \hls ->
-    (hls { hls_boot_type_env = extendNameEnvList (hls_boot_type_env hls) decls }, ())
 
 hptSetBootInfo :: HomePackageTable -> InstalledModuleEnv ModuleNameWithIsBoot -> IO ()
 hptSetBootInfo HPT_Make{} _ = pure ()
