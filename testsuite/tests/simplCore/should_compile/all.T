@@ -643,3 +643,14 @@ test('T28158', normal, compile, ['-O -dno-typeable-binds -dsuppress-all -dsuppre
 
 # T28169: test that there are no calls to boxed arithmetic,e.g. GHC.Internal.Num.$fNumInt_$c+
 test('T28169', grep_errmsg(r'\$c'), compile, ['-O -ddump-simpl -dsuppress-uniques'])
+# T28229a/b: test that we don't allocate S boxes; see the data constructor
+# discussion in Note [Duplicating join points].
+# T28229a: the (S appears in (jump $j (S ...)) in the bad Core.
+test('T28229a', grep_errmsg(r'\(S '), compile,
+     ['-O -ddump-simpl -dsuppress-all -dsuppress-uniques -dno-typeable-binds'])
+# T28229b: the good Core for `f` mentions none of these; each bad outcome
+# we have seen mentions at least one:
+#   (S              a boxed S passed to a join point
+#   tsignum, teq#   tsignum not inlined, or teq# not reduced to ==#
+test('T28229b', [extra_files(['T28229bA.hs']), grep_errmsg(r'\(S |tsignum|teq#')],
+     multimod_compile, ['T28229b', '-O -v0'])

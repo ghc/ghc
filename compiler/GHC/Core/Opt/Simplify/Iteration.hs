@@ -3548,7 +3548,7 @@ simplAlts (saf,env0) scrut case_bndr alts cont'
         ; let alts_ty' = contResultType cont'
         -- See Note [Avoiding space leaks in OutType]
         ; seqType alts_ty' `seq`
-          mkCase (seMode env0) scrut' case_bndr' alts_ty' alts' }
+          mkCase (seMode env0) (seInScope env2) scrut' case_bndr' alts_ty' alts' }
 
 
 ------------------------------------
@@ -4323,7 +4323,7 @@ mkDupableContWithDmds env _
 mkDupableStrictBind :: SimplEnv -> OutId -> OutExpr -> OutType
                     -> SimplM (SimplFloats, SimplCont)
 mkDupableStrictBind env arg_bndr join_rhs res_ty
-  | uncondInlineJoin [arg_bndr] join_rhs
+  | uncondInlineJoin join_rhs
      -- See point (DJ2) of Note [Duplicating join points]
   = return (emptyFloats env
            , StrictBind { sc_bndr = arg_bndr
@@ -4352,7 +4352,7 @@ mkDupableAlt :: SimplEnv -> OutId
              -> JoinFloats -> OutAlt
              -> SimplM (JoinFloats, OutAlt)
 mkDupableAlt _env case_bndr jfloats (Alt con alt_bndrs alt_rhs_in)
-  | uncondInlineJoin alt_bndrs alt_rhs_in
+  | uncondInlineJoin alt_rhs_in
     -- See point (DJ2) of Note [Duplicating join points]
   = return (jfloats, Alt con alt_bndrs alt_rhs_in)
 
@@ -4544,20 +4544,20 @@ don't need a new join point for `blah` and we'll get
 This can make a /massive/ difference, because `blah` can see
 what `f` is, instead of lambda-abstracting over it.
 
-If instead the RHS of the join point is a simple application that has no free
-variables, as in
+The same applies even if the RHS of the join point is a data constructor
+application with no free variables (#28229), such as
+    join $j a = K a
+in case v of { p1 -> $j e1; p2 -> $j e2 }
+If we inline $j we get (case v of { p1 -> K e1; p2 -> K e2 }).  Now an
+enclosing (case <> of x -> blah[x]) does case-of-case, and makes a join point
+that abstracts over `x`; so `blah` can no longer see that `x` is (K a).
+(#28229; tests simplCore/should_compile/T28229a,b.)  If we keep $j, we get instead
+    join $j a = case K a of x -> blah[x]
+and case-of-known-constructor does the rest.
 
-    case (join $j x f = K f x )
-         (in case v of      )
-         (     p1 -> $j x1 f1 ) of
-         (     p2 -> $j x2 f2 )
-         (     p3 -> $j x3 f3 )
-      K g y -> blah[g,y]
-
-then no information can be gained by preserving the join point (c.f. `f` being
-free in the join point above and being useful to `blah`). In this case, it's
-more beneficial to inline the join point (see (DJ3)(c)) to allow further
-optimisations to fire. An example where failing to do this went wrong is #25723.
+Once upon a time we did inline such join points, to allow the case-of-identity
+transformation (#25723); but that is now done by looking through the join point:
+see (EIC4) in Note [Eliminate Identity Case] in GHC.Core.Opt.Simplify.Utils.
 
 Beyond this, not-inlining join points reduces duplication.  In the above
 example, if `blah` was small enough we'd inline it, but that duplicates code,
@@ -4589,20 +4589,8 @@ unconditional-inlining for join points.
    (b) The RHS is a call ($j x y z), where the arguments are all trivial and $j
      is a join point: there is no point in creating an indirection.
 
-   (c) The RHS is a data constructor application (K x y z) where
-
-      - all the args x,y,z are trivial
-      - the free LocalIds of `f x y z` are a subset of the join point binders
-
-      Examples that return True
-        $j x y = K y (x |> co)
-        $j x y = x (y @Int)
-      Examples that return False
-        $j x = K y x    -- y is free
-        $j y = f y      -- f is free
-
-      Not duplicating these join points has no benefits and blocks other important
-      optimisations from firing (see #25723)
+   But /not/ for a data constructor application ($j x y = K x y), #28229: see the
+   discussion above.
 
 (DJ4) By the same token we want to use Plan B in Note [Duplicating StrictArg] when
    the RHS of the new join point is a data constructor application.  We achieve
@@ -4628,7 +4616,7 @@ unconditional-inlining for join points.
    application
 
 (DJ5) You might worry that $j = K x y might look so small that it is inlined
-   by the call site inliner, defeating (DJ3). But in fact
+   by the call site inliner, defeating the above. But in fact
 
    - The UnfoldingGuidance for a join point is only UnfWhen (unconditional)
      if `uncondInlineJoin` is true; see GHC.Core.Unfold.uncondInline
