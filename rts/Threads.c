@@ -575,6 +575,73 @@ isThreadBound(StgTSO* tso USED_IF_THREADS)
 }
 
 /* -----------------------------------------------------------------------------
+   Large heap allocation requests from generated code.
+
+   A thread has asked for a large allocation, via normal heap allocation,
+   i.e. not via one of the primitives for allocating variable-sized
+   arrays. This is failrly rare: it will happen for example for
+   individual constructors that exceed BLOCK_SIZE.
+   -------------------------------------------------------------------------- */
+
+bool
+threadHeapOverflowLargeAlloc (Capability *cap, StgWord rHpAlloc)
+{
+    // The thread has asked for a large block. Get one and push it on
+    // the front of the nursery.
+    //
+    // Precondition: the existing nursery block must have been closed using
+    // CLOSE_NURSERY.
+
+    ASSERT(rHpAlloc > BLOCK_SIZE);
+
+    W_ blocks = (W_)BLOCK_ROUND_UP(rHpAlloc) / BLOCK_SIZE;
+
+    if (RTS_UNLIKELY(blocks > BLOCKS_PER_MBLOCK)) {
+        barf("allocation of %ld bytes too large (GHC should have "
+             "complained at compile-time)", (long)rHpAlloc);
+    }
+
+    // don't do this if the nursery is (nearly) full, we'll GC first.
+    if (cap->r.rCurrentNursery->link == NULL &&
+        // We check n_blocks != 1 out of paranoia to prevent an
+        // infinite loop if the nursery has only one block.
+        cap->r.rNursery->n_blocks != 1) {
+
+        return false; // failure: must now GC
+    }
+
+    bdescr *bd = allocGroupOnNode_lock(cap->node,blocks);
+    cap->r.rNursery->n_blocks += blocks;
+
+    // link the new group after CurrentNursery
+    dbl_link_insert_after(bd, cap->r.rCurrentNursery);
+
+    // initialise it as a nursery block.  We initialise the step, gen_no,
+    // and flags field of *every* sub-block in this large block, because
+    // this is easier than making sure that we always find the block head
+    // of a large block whenever we call Bdescr() (eg. evacuate() and
+    // isAlive() in the GC would both have to do this, at least).
+    for (bdescr *x = bd; x < bd + blocks; x++) {
+        initBdescr(x,g0,g0);
+        x->free = x->start;
+        x->flags = 0;
+    }
+
+    // This assert can be a performance killer if the app is doing lots
+    // of large block allocations.
+    IF_DEBUG(sanity, checkNurserySanity(cap->r.rNursery));
+
+    // now update the nursery to point to the new block
+    finishedNurseryBlock(cap, cap->r.rCurrentNursery);
+    cap->r.rCurrentNursery = bd;
+
+    return true; // success: no need to GC
+
+    // The caller should now use OPEN_NURSERY to use the new block.
+}
+
+
+/* -----------------------------------------------------------------------------
    Stack overflow
 
    If the thread has reached its maximum stack size, then raise the
