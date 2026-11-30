@@ -653,7 +653,7 @@ data CLabelTargetLibrary
     -- | The entity (that the name\/label points to) is in an unknown shared
     -- library. In particular it could either be in the current library (where
     -- the label is used) or an external one. This case is used for all
-    -- user-written Haskell FFI ccall\/capi imports, because in this case we do
+    -- user-written Haskell FFI ccall imports, because in this case we do
     -- not know where the entity the name refers to lives.
   = CLabelTargetUnknown
 
@@ -661,6 +661,14 @@ data CLabelTargetLibrary
     -- and thus the shared library corresponding to the unit. Uses of this
     -- label within the same unit will be intra-library, and inter-library
     -- otherwise.
+    --
+    -- All prim (cmm) calls use this constructor with a know UnitId as the unit
+    -- is either specified in the FFI import explicitly, or defaults to the home
+    -- package.
+    --
+    -- The constructor is also used in FFI imports that generate c wrapper
+    -- functions because they are in a known unit (the home unit). This includes
+    -- capi and "wrapper" (perviously "dynamic") imports.
   | CLabelTargetInUnit !UnitId
   deriving (Data, Eq)
 
