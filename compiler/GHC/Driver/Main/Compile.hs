@@ -1,5 +1,6 @@
 {-# LANGUAGE NondecreasingIndentation #-}
 {-# LANGUAGE MultiWayIf #-}
+{-# LANGUAGE OverloadedRecordDot #-}
 
 {-# OPTIONS_GHC -fprof-auto-top #-}
 
@@ -215,7 +216,7 @@ loadIfaceByteCode hsc_env iface location type_env =
   where
     compile decls = do
       bco <- compileWholeCoreBindings hsc_env type_env decls
-      return $! Linkable (gbc_hash bco) (mi_module iface) (pure (DotGBC bco))
+      return $! Linkable (gbc_hash bco) (decls.wcb_module) (pure (DotGBC bco))
 
 loadIfaceByteCodeLazy ::
   HscEnv ->

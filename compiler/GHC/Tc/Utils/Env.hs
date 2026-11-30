@@ -386,8 +386,7 @@ tcGetClsDefaults :: [Module] -> TcM [DefaultEnv]
 tcGetClsDefaults mods = do
   hug <- hsc_HUG <$> getTopEnv
   module_env_defaults <- eps_defaults <$> getEps
-  more_env_defaults <- queryHpt HomePackageTable.hptLoadedDefaults
-  liftIO $ mapMaybeM (lookupClsDefault hug (module_env_defaults `plusModuleEnv` more_env_defaults)) mods
+  liftIO $ mapMaybeM (lookupClsDefault hug module_env_defaults) mods
 
 lookupClsDefault :: HomeUnitGraph -> ModuleEnv DefaultEnv -> Module -> IO (Maybe DefaultEnv)
 lookupClsDefault hug module_env_defaults mod =

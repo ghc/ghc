@@ -61,6 +61,8 @@ module GHC.Unit.Home.Graph
   , unitEnv_foldWithKey
   , unitEnv_singleton
   , unitEnv_adjust
+  , unitEnv_adjustA
+  , unitEnv_alterF
   , unitEnv_keys
   , unitEnv_insert
   , unitEnv_new
@@ -319,6 +321,17 @@ unitEnv_adjust :: (v -> v) -> UnitEnvGraphKey -> UnitEnvGraph v -> UnitEnvGraph 
 unitEnv_adjust f uid unitEnv = unitEnv
   { unitEnv_graph = Map.adjust f uid (unitEnv_graph unitEnv)
   }
+
+unitEnv_adjustA :: Applicative f => (v -> f v) -> UnitEnvGraphKey -> UnitEnvGraph v -> f (UnitEnvGraph v)
+unitEnv_adjustA f uid unitEnv =
+  unitEnv_alterF go uid unitEnv
+  where
+    go Nothing = pure Nothing
+    go (Just v) = Just <$> f v
+
+unitEnv_alterF :: Functor f => (Maybe v -> f (Maybe v)) -> UnitEnvGraphKey -> UnitEnvGraph v -> f (UnitEnvGraph v)
+unitEnv_alterF f uid unitEnv =
+  UnitEnvGraph <$> Map.alterF f uid (unitEnv_graph unitEnv)
 
 unitEnv_singleton :: UnitEnvGraphKey -> v -> UnitEnvGraph v
 unitEnv_singleton active m = UnitEnvGraph

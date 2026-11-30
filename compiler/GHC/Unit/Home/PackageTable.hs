@@ -21,13 +21,18 @@
 -- Or, do you really need a function to traverse all modules in the HPT? It is
 -- often better to keep the computation internal to this module, such as in
 -- 'hptCollectObjects'...
+{-# OPTIONS_GHC -Wall -Wincomplete-record-selectors #-}
 module GHC.Unit.Home.PackageTable
   (
-    HomePackageTable(..)
+    HomePackageTable
   , emptyHomePackageTable
+  , emptyOnDemandHomePackageTable
 
-  , HomeLoaderState -- TODO: should this be opaque? Probably
-  , emptyHomeLoaderState
+  , isOneShotMode
+  , isHptEmpty
+
+  -- , HomeLoaderState -- TODO: should this be opaque? Probably
+  -- , emptyHomeLoaderState
 
     -- * Lookups in the HPT
   , lookupHpt
@@ -37,27 +42,31 @@ module GHC.Unit.Home.PackageTable
   , addHomeModInfoToHpt
   , addHomeModInfosToHpt
   , addOnDemandHomeModule
+  , hptAddOwnBootTypes
 
     -- * Restrict the HPT
   , restrictHpt
 
     -- * Queries about home modules
+  , listHptIfaces
   , hptCompleteSigs
   , hptAllInstances
   , hptAllFamInstances
   , hptAllAnnotations
-  , hlsIsModuleNameWithBoot
-  , hlsIsBoot
-  , hlsSetBootInfo
+  , hptSetBootInfo
   , hptLoadedIsBoot
-  , hptLoadedTypeEnv
+  , hptLookupLoadedType
   , hptLoadedInstEnv
   , hptLoadedFamInstEnv
-  , hptLoadedModFamInstEnv
+  , hptLoadedModFamInsts
   , hptLoadedRuleBase
   , hptLoadedAnnEnv
   , hptLoadedCompleteMatches
-  , hptLoadedDefaults
+  , hptLoadedByteCode
+  , HptStats(..)
+  , hptLoadedStats
+  , hptBumpDeclsOut
+  , pprHptStats
 
     -- ** More Traversal-based queries
   , hptCollectDependencies
@@ -78,9 +87,8 @@ module GHC.Unit.Home.PackageTable
     --
     -- In GHC itself these should be avoided, and other uses should justify why
     -- it is not sufficient to go through the intended insert-only API.
-  , hptInternalTableRef
+  -- , hptInternalTableRef
   , hptInternalTableFromRef
-  , hptLoaderState
     -- * Legacy API
     --
     -- | This API is deprecated and meant to be removed.
@@ -113,28 +121,21 @@ import GHC.Unit.Module.ModIface
 import GHC.Utils.Outputable
 import GHC.Types.Name
 import GHC.Types.Name.Env (extendNameEnvList)
-import GHC.Types.DefaultEnv (DefaultEnv)
-import GHC.Core
 
 -- | Helps us find information about modules in the home package
-data HomePackageTable = HPT {
+data HomePackageTable
+  = HPT_Make { table :: {-# UNPACK #-} !(IORef (DModuleNameEnv HomeModInfo)) }
+  | HPT_OneShot { loader :: {-# UNPACK #-} !(IORef HomeLoaderState) }
 
-    table :: IORef (DModuleNameEnv HomeModInfo),
-    -- ^ Domain = modules in this home unit
-    --
-    -- This is an IORef because we want to avoid leaking HPTs (see the particularly bad #25511).
-    -- Moreover, the HPT invariant allows mutability in this table without compromising thread safety or soundness.
-    -- To recall:
-    --   A query to the HPT should depend only on data relevant to that query, such that
-    --   there being more or less unrelated entries in the HPT does not influence the result in any way.
-    --
-    -- Note that the HPT increases monotonically, except at certain barrier
-    -- points like when 'restrictHpt' is called. At these barriers, it is safe
-    -- to temporarily violate the HPT monotonicity.
-    --
-    -- The elements of this table may be updated (e.g. on rehydration).
-    loader :: IORef HomeLoaderState
-  }
+isOneShotMode :: HomePackageTable -> Bool
+isOneShotMode = \ case
+  HPT_OneShot{} -> True
+  HPT_Make{} -> False
+
+isHptEmpty :: HomePackageTable -> IO Bool
+isHptEmpty = \ case
+  HPT_OneShot{loader} -> null . hls_table <$> readIORef loader
+  HPT_Make{table} -> isNullUDFM <$> readIORef table
 
 -- | Create a new 'HomePackageTable'.
 --
@@ -145,38 +146,80 @@ emptyHomePackageTable :: IO HomePackageTable
 -- romes:todo: use a MutableArray directly?
 emptyHomePackageTable = do
   table <- newIORef emptyUDFM
+  return HPT_Make{table}
+
+emptyOnDemandHomePackageTable :: IO HomePackageTable
+emptyOnDemandHomePackageTable = do
   loader <- newIORef emptyHomeLoaderState
-  return HPT{table, loader}
+  return HPT_OneShot{loader}
 
 data HomeLoaderState = HomeLoaderState
-  { hls_modules          :: ModuleEnv ()
+  { hls_table            :: DModuleNameEnv HomeModInfo
+  , hls_indices          :: !LoaderIndices
   , hls_is_boot          :: InstalledModuleEnv ModuleNameWithIsBoot
-  , hls_type_env         :: !TypeEnv
+  , hls_boot_type_env    :: !TypeEnv
   , hls_iface_bytecode   :: !(ModuleEnv (IO Linkable))
-  , hls_inst_env         :: !InstEnv
-  , hls_fam_inst_env     :: !FamInstEnv
-  , hls_mod_fam_inst_env :: !(ModuleEnv FamInstEnv)
-  , hls_rule_base        :: !RuleBase
-  , hls_ann_env          :: !AnnEnv
-  , hls_complete_matches :: !CompleteMatches
-  , hls_defaults         :: ModuleEnv DefaultEnv
+  , hls_stats            :: !HptStats
   }
+
+data LoaderIndices = LoaderIndices
+  { li_inst_env         :: !InstEnv
+  , li_fam_inst_env     :: !FamInstEnv
+  , li_rule_base        :: !RuleBase
+  , li_ann_env          :: !AnnEnv
+  , li_complete_matches :: !CompleteMatches
+  }
+
+emptyLoaderIndices :: LoaderIndices
+emptyLoaderIndices = LoaderIndices
+  { li_inst_env         = emptyInstEnv
+  , li_fam_inst_env     = emptyFamInstEnv
+  , li_rule_base        = emptyRuleBase
+  , li_ann_env          = emptyAnnEnv
+  , li_complete_matches = []
+  }
+
+extendLoaderIndices :: LoaderIndices -> HomeModInfo -> LoaderIndices
+extendLoaderIndices li hmi = LoaderIndices
+  { li_inst_env         = extendInstEnvList (li_inst_env li) (instEnvElts (md_insts details))
+  , li_fam_inst_env     = extendFamInstEnvList (li_fam_inst_env li) (md_fam_insts details)
+  , li_rule_base        = extendRuleBaseList (li_rule_base li) (md_rules details)
+  , li_ann_env          = extendAnnEnvList (li_ann_env li) (md_anns details)
+  , li_complete_matches = li_complete_matches li ++ md_complete_matches details
+  }
+  where
+    details = hm_details hmi
 
 emptyHomeLoaderState :: HomeLoaderState
 emptyHomeLoaderState =
   HomeLoaderState
-    { hls_modules = emptyModuleEnv
+    { hls_table = emptyUDFM
+    , hls_indices = emptyLoaderIndices
     , hls_is_boot = emptyInstalledModuleEnv
-    , hls_type_env = emptyTypeEnv
+    , hls_boot_type_env = emptyTypeEnv
     , hls_iface_bytecode = emptyModuleEnv
-    , hls_inst_env = emptyInstEnv
-    , hls_fam_inst_env = emptyFamInstEnv
-    , hls_mod_fam_inst_env = emptyModuleEnv
-    , hls_rule_base = emptyRuleBase
-    , hls_ann_env = emptyAnnEnv
-    , hls_complete_matches = []
-    , hls_defaults = emptyModuleEnv
+    , hls_stats = emptyHptStats
     }
+
+insertLoadedHomeModInfo :: ModuleName -> HomeModInfo -> HomeLoaderState -> HomeLoaderState
+insertLoadedHomeModInfo mn hmi hls
+  | mn `elemUDFM` hls_table hls
+  = hls { hls_table   = table'
+        , hls_indices = foldl' extendLoaderIndices emptyLoaderIndices (eltsUDFM table')
+        , hls_stats   = stats'
+        }
+  | otherwise
+  = hls { hls_table   = table'
+        , hls_indices = extendLoaderIndices (hls_indices hls) hmi
+        , hls_stats   = stats'
+        }
+  where
+    table' = addToUDFM (hls_table hls) mn hmi
+    details = hm_details hmi
+    stats' = addHptInStats (hls_stats hls)
+                           (length (typeEnvElts (md_types details)))
+                           (length (instEnvElts (md_insts details)))
+                           (length (md_rules details))
 
 --------------------------------------------------------------------------------
 -- * Lookups in the HPT
@@ -184,46 +227,114 @@ emptyHomeLoaderState =
 
 -- | Lookup the 'HomeModInfo' of a module in the HPT, given its name.
 lookupHpt :: HomePackageTable -> ModuleName -> IO (Maybe HomeModInfo)
-lookupHpt HPT{table=hpt} mn = (`lookupUDFM` mn) <$!> readIORef hpt
+lookupHpt HPT_Make{table=hpt} mn = (`lookupUDFM` mn) <$!> readIORef hpt
+lookupHpt HPT_OneShot{loader=hpt} mn = (`lookupUDFM` mn) . hls_table <$!> readIORef hpt
 
 -- | Lookup the 'HomeModInfo' of a 'Module' in the HPT.
 lookupHptByModule :: HomePackageTable -> Module -> IO (Maybe HomeModInfo)
-lookupHptByModule hpt mod
+lookupHptByModule hpt modl
   = -- The HPT is indexed by ModuleName, not Module,
     -- we must check for a hit on the right Module
-    lookupHpt hpt (moduleName mod) >>= pure . \case
-      Just hm | mi_module (hm_iface hm) == mod -> Just hm
+    lookupHpt hpt (moduleName modl) >>= pure . \case
+      Just hm | mi_module (hm_iface hm) == modl -> Just hm
       _otherwise                               -> Nothing
 
-hptLoaderState :: HomePackageTable -> IO HomeLoaderState
-hptLoaderState = readIORef . loader
+queryOnDemandHpt :: a -> (HomeLoaderState -> a) -> HomePackageTable -> IO a
+queryOnDemandHpt a f hpt =
+  case hpt of
+    HPT_Make{} ->
+      pure a
+    HPT_OneShot{loader} ->
+      f <$> readIORef loader
 
 hptLoadedIsBoot :: HomePackageTable -> IO (InstalledModuleEnv ModuleNameWithIsBoot)
-hptLoadedIsBoot hpt = hls_is_boot <$> readIORef (loader hpt)
+hptLoadedIsBoot = queryOnDemandHpt emptyInstalledModuleEnv hls_is_boot
 
-hptLoadedTypeEnv :: HomePackageTable -> IO TypeEnv
-hptLoadedTypeEnv hpt = hls_type_env <$> readIORef (loader hpt)
+hptLookupLoadedType :: HomePackageTable -> Name -> IO (Maybe TyThing)
+hptLookupLoadedType HPT_Make{} _ = pure Nothing
+hptLookupLoadedType hpt@HPT_OneShot{loader} name = do
+  mb_hmi <- case nameModule_maybe name of
+    Just modl -> lookupHptByModule hpt modl
+    Nothing  -> pure Nothing
+  case mb_hmi of
+    Just hmi -> pure $! lookupTypeEnv (md_types (hm_details hmi)) name
+    Nothing  -> (`lookupTypeEnv` name) . hls_boot_type_env <$> readIORef loader
+
+hptLoadedModFamInsts :: HomePackageTable -> Module -> IO (Maybe FamInstEnv)
+hptLoadedModFamInsts HPT_Make{} _ = pure Nothing
+hptLoadedModFamInsts hpt@HPT_OneShot{} modl =
+  fmap (extendFamInstEnvList emptyFamInstEnv . md_fam_insts . hm_details)
+    <$> lookupHptByModule hpt modl
 
 hptLoadedInstEnv :: HomePackageTable -> IO InstEnv
-hptLoadedInstEnv hpt = hls_inst_env <$> readIORef (loader hpt)
+hptLoadedInstEnv = queryOnDemandHpt emptyInstEnv (li_inst_env . hls_indices)
 
 hptLoadedFamInstEnv :: HomePackageTable -> IO FamInstEnv
-hptLoadedFamInstEnv hpt = hls_fam_inst_env <$> readIORef (loader hpt)
-
-hptLoadedModFamInstEnv :: HomePackageTable -> IO (ModuleEnv FamInstEnv)
-hptLoadedModFamInstEnv hpt = hls_mod_fam_inst_env <$> readIORef (loader hpt)
+hptLoadedFamInstEnv = queryOnDemandHpt emptyFamInstEnv (li_fam_inst_env . hls_indices)
 
 hptLoadedRuleBase :: HomePackageTable -> IO RuleBase
-hptLoadedRuleBase hpt = hls_rule_base <$> readIORef (loader hpt)
+hptLoadedRuleBase = queryOnDemandHpt emptyRuleBase (li_rule_base . hls_indices)
 
 hptLoadedAnnEnv :: HomePackageTable -> IO AnnEnv
-hptLoadedAnnEnv hpt = hls_ann_env <$> readIORef (loader hpt)
+hptLoadedAnnEnv = queryOnDemandHpt emptyAnnEnv (li_ann_env . hls_indices)
 
 hptLoadedCompleteMatches :: HomePackageTable -> IO CompleteMatches
-hptLoadedCompleteMatches hpt = hls_complete_matches <$> readIORef (loader hpt)
+hptLoadedCompleteMatches = queryOnDemandHpt [] (li_complete_matches . hls_indices)
 
-hptLoadedDefaults :: HomePackageTable -> IO (ModuleEnv DefaultEnv)
-hptLoadedDefaults hpt = hls_defaults <$> readIORef (loader hpt)
+hptLoadedByteCode :: HomePackageTable -> Module -> IO (Maybe (IO Linkable))
+hptLoadedByteCode hpt modl =
+  queryOnDemandHpt Nothing (\ hls -> lookupModuleEnv (hls_iface_bytecode hls) modl) hpt
+
+hptLoadedStats :: HomePackageTable -> IO (Maybe HptStats)
+hptLoadedStats = queryOnDemandHpt Nothing (Just . hls_stats)
+
+hptBumpDeclsOut :: HomePackageTable -> IO ()
+hptBumpDeclsOut HPT_Make{} = pure ()
+hptBumpDeclsOut HPT_OneShot{loader} =
+  atomicModifyIORef' loader $ \ hls ->
+    let stats = hls_stats hls
+    in (hls { hls_stats = stats { hpt_n_decls_out = hpt_n_decls_out stats + 1 } }, ())
+
+data HptStats = HptStats
+  { hpt_n_ifaces_in :: !Int
+  , hpt_n_decls_in  :: !Int
+  , hpt_n_decls_out :: !Int
+  , hpt_n_insts_in  :: !Int
+  , hpt_n_rules_in  :: !Int
+  }
+
+emptyHptStats :: HptStats
+emptyHptStats = HptStats
+  { hpt_n_ifaces_in = 0
+  , hpt_n_decls_in  = 0
+  , hpt_n_decls_out = 0
+  , hpt_n_insts_in  = 0
+  , hpt_n_rules_in  = 0
+  }
+
+addHptInStats :: HptStats -> Int -> Int -> Int -> HptStats
+addHptInStats stats n_decls n_insts n_rules
+  = stats { hpt_n_ifaces_in = hpt_n_ifaces_in stats + 1
+          , hpt_n_decls_in  = hpt_n_decls_in stats + n_decls
+          , hpt_n_insts_in  = hpt_n_insts_in stats + n_insts
+          , hpt_n_rules_in  = hpt_n_rules_in stats + n_rules }
+
+pprHptStats :: HptStats -> SDoc
+pprHptStats stats
+  = hcat [text "Home interface stats: ", msg]
+  where
+    msg = vcat
+        [int (hpt_n_ifaces_in stats) <+> text "interfaces read",
+         hsep [ int (hpt_n_decls_out stats), text "type/class/variable imported, out of",
+                int (hpt_n_decls_in stats), text "read"],
+         hsep [ int (hpt_n_insts_in stats), text "instance decls read"],
+         hsep [ int (hpt_n_rules_in stats), text "rule decls read"]
+        ]
+
+listHptIfaces :: HomePackageTable -> IO (DModuleNameEnv HomeModInfo)
+listHptIfaces = \ case
+  HPT_Make{table} -> readIORef table
+  HPT_OneShot{loader} -> hls_table <$> readIORef loader
 
 --------------------------------------------------------------------------------
 -- * Extending the HPT
@@ -244,10 +355,12 @@ addHomeModInfoToHpt hmi hpt = addToHpt hpt (moduleName (mi_module (hm_iface hmi)
 {-# DEPRECATED addToHpt "Deprecated in favour of 'addHomeModInfoToHpt', as the module at which a 'HomeModInfo' is inserted should always be derived from the 'HomeModInfo' itself." #-}
 -- After deprecation cycle, move `addToHpt` to a `where` clause inside `addHomeModInfoToHpt`.
 addToHpt :: HomePackageTable -> ModuleName -> HomeModInfo -> IO ()
-addToHpt HPT{table=hptr} mn hmi = do
+addToHpt HPT_Make{table=hptr} mn hmi = do
   atomicModifyIORef' hptr (\hpt -> (addToUDFM hpt mn hmi, ()))
   -- If the key already existed in the map, this insertion is overwriting
   -- the HMI of a previously loaded module (likely in rehydration).
+addToHpt HPT_OneShot{loader} mn hmi =
+  atomicModifyIORef' loader (\hls -> (insertLoadedHomeModInfo mn hmi hls, ()))
 
 -- | 'addHomeModInfoToHpt' for multiple module infos.
 addHomeModInfosToHpt :: HomePackageTable -> [HomeModInfo] -> IO ()
@@ -262,64 +375,39 @@ addHomeModInfosToHpt hpt = mapM_ (flip addHomeModInfoToHpt hpt)
 -- called at barrier points, such as the end of upsweep, when all threads are
 -- done and we want to clean up failed entries.
 restrictHpt :: HomePackageTable -> [HomeModInfo] -> IO ()
-restrictHpt HPT{table=hptr} hmis =
+restrictHpt HPT_Make{table=hptr} hmis =
   let key_set = map (getKey . getUnique . hmi_mod) hmis
       hmi_mod hmi = moduleName (mi_module (hm_iface hmi))
   in atomicModifyIORef' hptr (\hpt -> (udfmRestrictKeysSet hpt (W64.fromList key_set), ()))
+restrictHpt HPT_OneShot{} _ = pure ()
 
 {-# DEPRECATED addListToHpt "Deprecated in favour of 'addHomeModInfosToHpt', as the module at which a 'HomeModInfo' is inserted should always be derived from the 'HomeModInfo' itself." #-}
 -- After deprecation cycle, remove.
 addListToHpt :: HomePackageTable -> [(ModuleName, HomeModInfo)] -> IO ()
 addListToHpt hpt = mapM_ (uncurry (addToHpt hpt))
 
-addOnDemandHomeModule :: HomePackageTable -> Module -> Bool -> ([(Name, TyThing)], [ClsInst], DefaultEnv, [FamInst], [CoreRule], [Annotation], [CompleteMatch]) -> Maybe (IO Linkable) -> IO ()
-addOnDemandHomeModule hpt mn bad_boot (new_hls_decls, new_hls_insts, new_hls_defaults, new_hls_fam_insts, new_hls_rules, new_hls_anns, new_hls_complete_matches) bytecode = do
-  atomicModifyIORef (loader hpt) $ \hls ->
-    ( if mn `elemModuleEnv` hls_modules hls
-        then hls -- If already loaded, don't add twice
-        else
-          if bad_boot
-            then addHomeModTypeEnv hls
-            else addHomeModData hls
-    , ()
-    )
+addOnDemandHomeModule :: HomePackageTable -> HomeModInfo -> Maybe (IO Linkable) -> IO ()
+addOnDemandHomeModule hpt@HPT_Make{} hmi _ = addHomeModInfoToHpt hmi hpt
+addOnDemandHomeModule HPT_OneShot{loader} hmi mb_bytecode =
+  atomicModifyIORef' loader $ \hls ->
+    let hls' = insertLoadedHomeModInfo (moduleName modl) hmi hls
+    in ( case mb_bytecode of
+           Nothing     -> hls'
+           Just action -> hls' { hls_iface_bytecode = extendModuleEnv (hls_iface_bytecode hls') modl action }
+       , () )
   where
-    addHomeModTypeEnv hls = hls
-      { hls_type_env = extendNameEnvList   (hls_type_env hls) new_hls_decls
-      }
+    modl = mi_module (hm_iface hmi)
 
-    addHomeModData hls = hls {
-      hls_modules        =  extendModuleEnv (hls_modules hls) mn (),
-      hls_type_env       = extendNameEnvList (hls_type_env hls) new_hls_decls,
-      hls_iface_bytecode = case bytecode of
-        Nothing -> hls_iface_bytecode hls
-        Just bc -> extendModuleEnv (hls_iface_bytecode hls) mn bc,
-      hls_rule_base      = extendRuleBaseList (hls_rule_base hls)
-                                            new_hls_rules,
-      hls_complete_matches
-                         = hls_complete_matches hls ++ new_hls_complete_matches,
-      hls_inst_env       = extendInstEnvList (hls_inst_env hls)
-                                            new_hls_insts,
-      hls_fam_inst_env   = extendFamInstEnvList (hls_fam_inst_env hls)
-                                              new_hls_fam_insts,
-      hls_ann_env        = extendAnnEnvList (hls_ann_env hls)
-                                          new_hls_anns,
-      hls_mod_fam_inst_env
-                         =
-                          let
-                            fam_inst_env =
-                              extendFamInstEnvList emptyFamInstEnv
-                                                  new_hls_fam_insts
-                          in
-                          extendModuleEnv (hls_mod_fam_inst_env hls)
-                                          mn
-                                          fam_inst_env,
-      hls_defaults       =  extendModuleEnv (hls_defaults hls) mn new_hls_defaults
-  }
+hptAddOwnBootTypes :: HomePackageTable -> [(Name, TyThing)] -> IO ()
+hptAddOwnBootTypes HPT_Make{} _ = pure ()
+hptAddOwnBootTypes HPT_OneShot{loader} decls =
+  atomicModifyIORef' loader $ \hls ->
+    (hls { hls_boot_type_env = extendNameEnvList (hls_boot_type_env hls) decls }, ())
 
-hlsSetBootInfo :: HomePackageTable -> InstalledModuleEnv ModuleNameWithIsBoot -> IO ()
-hlsSetBootInfo hpt is_boot_env =
-  atomicModifyIORef' (loader hpt) $ \ hls ->
+hptSetBootInfo :: HomePackageTable -> InstalledModuleEnv ModuleNameWithIsBoot -> IO ()
+hptSetBootInfo HPT_Make{} _ = pure ()
+hptSetBootInfo HPT_OneShot{loader} is_boot_env =
+  atomicModifyIORef' loader $ \ hls ->
     (hls { hls_is_boot = is_boot_env }, ())
 
 ----------------------------------------------------------------------------------
@@ -329,11 +417,15 @@ hlsSetBootInfo hpt is_boot_env =
 -- | Get all 'CompleteMatches' (arising from COMPLETE pragmas) present in all
 -- modules from this unit's HPT.
 hptCompleteSigs :: HomePackageTable -> IO CompleteMatches
-hptCompleteSigs = concatHpt (md_complete_matches . hm_details)
+hptCompleteSigs HPT_OneShot{loader} = li_complete_matches . hls_indices <$> readIORef loader
+hptCompleteSigs hpt@HPT_Make{} = concatHpt (md_complete_matches . hm_details) hpt
 
 -- | Find all the instance declarations (of classes and families) from this Home Package Table
 hptAllInstances :: HomePackageTable -> IO (InstEnv, [FamInst])
-hptAllInstances hpt = do
+hptAllInstances HPT_OneShot{loader} = do
+  li <- hls_indices <$> readIORef loader
+  return (li_inst_env li, famInstEnvElts (li_fam_inst_env li))
+hptAllInstances hpt@HPT_Make{} = do
   hits <- flip concatHpt hpt $ \mod_info -> do
      let details = hm_details mod_info
      return (md_insts details, md_fam_insts details)
@@ -350,13 +442,8 @@ hptAllFamInstances = fmap mkModuleEnv . concatHpt (\hmi -> [(hmiModule hmi, hmiF
 
 -- | All annotations from the HPT
 hptAllAnnotations :: HomePackageTable -> IO AnnEnv
-hptAllAnnotations = fmap mkAnnEnv . concatHpt (md_anns . hm_details)
-
-hlsIsBoot :: HomeLoaderState -> InstalledModule -> Maybe IsBootInterface
-hlsIsBoot hls mn = gwib_isBoot <$> hlsIsModuleNameWithBoot hls mn
-
-hlsIsModuleNameWithBoot :: HomeLoaderState -> InstalledModule -> Maybe ModuleNameWithIsBoot
-hlsIsModuleNameWithBoot hls mn = lookupInstalledModuleEnv (hls_is_boot hls) mn
+hptAllAnnotations HPT_OneShot{loader} = li_ann_env . hls_indices <$> readIORef loader
+hptAllAnnotations hpt@HPT_Make{} = mkAnnEnv <$> concatHpt (md_anns . hm_details) hpt
 
 --------------------------------------------------------------------------------
 -- * Traversal-based queries
@@ -370,7 +457,11 @@ hlsIsModuleNameWithBoot hls mn = lookupInstalledModuleEnv (hls_is_boot hls) mn
 -- currently takes all dependencies only to then filter them with an ad-hoc transitive closure check.
 -- See #25639
 hptCollectDependencies :: HomePackageTable -> IO (Set.Set (IfaceImportLevel, UnitId))
-hptCollectDependencies HPT{table} = do
+hptCollectDependencies HPT_OneShot{loader} = do
+  hpt <- readIORef loader
+  return $
+    foldr (Set.union . dep_direct_pkgs . mi_deps . hm_iface) Set.empty (hls_table hpt)
+hptCollectDependencies HPT_Make{table} = do
   hpt <- readIORef table
   return $
     foldr (Set.union . dep_direct_pkgs . mi_deps . hm_iface) Set.empty hpt
@@ -380,7 +471,11 @@ hptCollectDependencies HPT{table} = do
 --
 -- $O(n)$ in the number of modules in the HPT.
 hptCollectHomeModInfo :: HomePackageTable -> IO [HomeModInfo]
-hptCollectHomeModInfo HPT{table} = do
+hptCollectHomeModInfo HPT_OneShot{loader} = do
+  hpt <- readIORef loader
+  return $
+    foldr (:) [] (hls_table hpt)
+hptCollectHomeModInfo HPT_Make{table} = do
   hpt <- readIORef table
   return $
     foldr (:) [] hpt
@@ -398,7 +493,13 @@ hptCollectHomeModInfo HPT{table} = do
 -- unit map in failed lookups.
 pprHPT :: HomePackageTable -> IO SDoc
 -- A bit arbitrary for now
-pprHPT HPT{table=hptr} = do
+pprHPT HPT_OneShot{loader=hptr} = do
+  hpt <- readIORef hptr
+  return $!
+    pprUDFM (hls_table hpt) $ \hms ->
+      vcat [ ppr (mi_module (hm_iface hm))
+           | hm <- hms ]
+pprHPT HPT_Make{table=hptr} = do
   hpt <- readIORef hptr
   return $!
     pprUDFM hpt $ \hms ->
@@ -437,7 +538,12 @@ pprHPT HPT{table=hptr} = do
 -- If this function is ever exposed from the HPT module, make sure the
 -- argument function doesn't introduce leaks.
 concatHpt :: (HomeModInfo -> [a]) -> HomePackageTable -> IO [a]
-concatHpt f HPT{table} = do
+concatHpt f HPT_OneShot{loader} = do
+  hpt <- readIORef loader
+  return $ concat . eltsUDFM . mapMaybeUDFM g $ hls_table hpt
+  where
+    g hmi = case f hmi of { [] -> Nothing; as -> Just as }
+concatHpt f HPT_Make{table} = do
   hpt <- readIORef table
   return $ concat . eltsUDFM . mapMaybeUDFM g $ hpt
   where
@@ -449,15 +555,15 @@ concatHpt f HPT{table} = do
 
 -- | Gets the internal 'IORef' which holds the 'HomeModInfo's of this HPT.
 -- Use with care.
-hptInternalTableRef :: HomePackageTable -> IORef (DModuleNameEnv HomeModInfo)
-hptInternalTableRef = table
+-- hptInternalTableRef :: HomePackageTable -> IORef (DModuleNameEnv HomeModInfo)
+-- hptInternalTableRef = \ case
+--   HPT_Make{table} -> table
+--   HPT_OneShot{} ->  -- TODO: @fendor how does this make sense?
 
 -- | Construct a HomePackageTable from the IORef.
 -- Use with care, only if you can really justify going around the intended insert-only API.
 hptInternalTableFromRef :: IORef (DModuleNameEnv HomeModInfo) -> IO HomePackageTable
 hptInternalTableFromRef ref = do
-  loader <- newIORef emptyHomeLoaderState
-  return HPT {
-    table = ref,
-    loader
+  return HPT_Make {
+    table = ref
   }

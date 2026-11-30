@@ -401,7 +401,7 @@ lookupRuleBase = lookupUFM
 
 unionRuleBase :: RuleBase -> RuleBase -> RuleBase
 unionRuleBase
-  = plusUFM
+  = plusUFM_C (++)
 
 pprRuleBase :: RuleBase -> SDoc
 pprRuleBase rules = pprUFM rules $ \rss ->

@@ -191,7 +191,7 @@ import qualified Data.Map as M
 import Data.Foldable ( for_ )
 import Data.Traversable ( for )
 import Data.IORef( newIORef )
-import GHC.Unit.Home.PackageTable (hlsSetBootInfo)
+import GHC.Unit.Home.PackageTable (hptSetBootInfo, isOneShotMode)
 
 {-
 ************************************************************************
@@ -501,21 +501,19 @@ tcRnImports hsc_env import_decls
           -- modules batch (@--make@) compiled before this one, but
           -- which are not below this one.
         ; (home_insts, home_fam_insts) <- liftIO $
-              hugInstancesBelow hsc_env unitId mnwib
+              hugInstancesBelow (hsc_unit_env hsc_env) unitId mnwib
 
           -- We use 'unsafeInterleaveIO' to avoid redundant memory allocations
           -- See Note [Lazily loading COMPLETE pragmas] from GHC.HsToCore.Monad
           -- and see https://gitlab.haskell.org/ghc/ghc/-/merge_requests/14274#note_620545
         ; completeSigsBelow <- liftIO $ unsafeInterleaveIO $
-              hugCompleteSigsBelow hsc_env unitId mnwib
+              hugCompleteSigsBelow (hsc_unit_env hsc_env) unitId mnwib
 
-          -- Record boot-file info in the EPS, so that it's
+          -- Record boot-file info in the HPT, so that it's
           -- visible to loadHiBootInterface in tcRnSrcDecls,
           -- and any other incrementally-performed imports
-        ; when (isOneShot (ghcMode (hsc_dflags hsc_env))) $ do {
-            ; hpt <- getHpt
-            ; liftIO $ hlsSetBootInfo hpt (imp_boot_mods imports)
-         }
+        ; hpt <- getHpt
+        ; liftIO $ hptSetBootInfo hpt (imp_boot_mods imports)
 
                 -- Update the gbl env
         ; updGblEnv ( \ gbl ->
@@ -2177,7 +2175,10 @@ runTcInteractive tcm_plugin_handling hsc_env thing_inside
                                          (renameRawPkgQual (hsc_unit_env hsc_env) (hsModuleName $ unLoc $ ideclName i) (ideclPkgQual i))
 
 
-       ; (home_insts, home_fam_insts) <- liftIO $ UnitEnv.hugAllInstances (hsc_unit_env hsc_env)
+       ; (home_insts, home_fam_insts) <-
+           if isOneShotMode (hsc_HPT hsc_env)
+             then pure (emptyInstEnv, [])
+             else liftIO $ UnitEnv.hugAllInstances (hsc_unit_env hsc_env)
 
        ; let imports = emptyImportAvails { imp_orphs = orphs }
 

@@ -90,7 +90,7 @@ import GHC.Utils.TmpFs
 
 import GHC.Unit.Env
 import GHC.Unit.Home.ModInfo
-import GHC.Unit.External (ExternalPackageState (..))
+import GHC.Unit.Home.PackageTable (hptLoadedByteCode)
 import GHC.Unit.Module
 import GHC.Unit.Module.ModNodeKey
 import GHC.Unit.Module.Graph
@@ -666,8 +666,8 @@ findWholeCoreBindings hsc_env mod = do
       _ <- initIfaceLoad hsc_env $
              loadInterface (text "get_reachable_nodes" <+> parens (ppr mod))
                  mod ImportBySystem
-      EPS {eps_iface_bytecode} <- hscEPS hsc_env
-      sequence (lookupModuleEnv eps_iface_bytecode mod)
+      mb_action <- hptLoadedByteCode (hsc_HPT hsc_env) mod
+      sequence mb_action
 
 
 findBytecodeLinkableMaybe :: HscEnv -> ModLocation -> IO (Maybe Linkable)

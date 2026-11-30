@@ -102,7 +102,7 @@ core2core hsc_env guts@(ModGuts { mg_module  = mod
     logger         = hsc_logger hsc_env
     unit_env       = hsc_unit_env hsc_env
     extra_vars     = interactiveInScope (hsc_IC hsc_env)
-    home_pkg_rules = hugRulesBelow hsc_env (moduleUnitId mod)
+    home_pkg_rules = hugRulesBelow (hsc_unit_env hsc_env) (moduleUnitId mod)
                       (GWIB { gwib_mod = moduleName mod, gwib_isBoot = NotBoot })
     name_ppr_ctx   = mkNamePprCtx ptc unit_env rdr_env
     ptc            = initPromotionTickContext dflags
@@ -468,7 +468,7 @@ doCorePass pass guts = do
   p_fam_env <- getPackageFamInstEnv
   l_fam_env <- getLazyHomeFamInstEnv
   let platform = targetPlatform dflags
-  let fam_envs = (p_fam_env `unionFamInstEnv` l_fam_env, mg_fam_inst_env guts)
+  let fam_envs = (p_fam_env, mg_fam_inst_env guts `unionFamInstEnv` l_fam_env)
   let updateBinds  f = return $ guts { mg_binds = f (mg_binds guts) }
   let updateBindsM f = f (mg_binds guts) >>= \b' -> return $ guts { mg_binds = b' }
   let updateBindsAndRulesM f = f (mg_binds guts) (mg_rules guts) >>= \(b',r') -> return $ guts { mg_binds = b', mg_rules = r' }

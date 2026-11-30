@@ -442,13 +442,14 @@ import GHC.Types.PkgQual
 import GHC.Unit
 import GHC.Unit.Env as UnitEnv
 import GHC.Unit.Finder
-import GHC.Unit.Module.ModIface
-import GHC.Unit.Module.ModGuts
-import GHC.Unit.Module.ModDetails
-import GHC.Unit.Module.ModSummary
-import GHC.Unit.Module.Graph
+import GHC.Unit.Home.Graph qualified as HUG
 import GHC.Unit.Home.ModInfo
-import qualified GHC.Unit.Home.Graph as HUG
+import GHC.Unit.Home.PackageTable qualified as HPT
+import GHC.Unit.Module.Graph
+import GHC.Unit.Module.ModDetails
+import GHC.Unit.Module.ModGuts
+import GHC.Unit.Module.ModIface
+import GHC.Unit.Module.ModSummary
 
 import Control.Applicative ((<|>))
 import Control.Monad
@@ -693,14 +694,43 @@ setUnitDynFlagsNoCheck uid dflags1 = do
   (unit_state,home_unit,mconstants) <- liftIO $ initUnits logger dflags1 (hscUIC hsc_env) (hsc_all_home_unit_ids hsc_env)
   updated_dflags <- liftIO $ updatePlatformConstants dflags1 mconstants
 
-  let upd hue =
-       hue
-          { homeUnitEnv_units = unit_state
-          , homeUnitEnv_dflags = updated_dflags
-          , homeUnitEnv_home_unit = Just home_unit
-          }
+  let
+    upd hue = do
+      let
+        warnOnNonEmptyTable =
+          whenM (not <$> HPT.isHptEmpty (homeUnitEnv_hpt hue)) $ do
+            logInfo logger
+              ( text "Changed the ghc mode" <+> ppr (ghcMode $ homeUnitEnv_dflags hue) <+> text "to" <+> ppr (ghcMode updated_dflags) $$
+                text "The home package table was not empty!" $$
+                text "The table was cleared any way."
+              )
+      the_hpt <-
+        case (HPT.isOneShotMode (homeUnitEnv_hpt hue), ghcMode updated_dflags) of
+          (True,  OneShot) ->
+            pure $ homeUnitEnv_hpt hue
+          (True,  CompManager) -> do
+            warnOnNonEmptyTable
+            HPT.emptyHomePackageTable
+          (True,  MkDepend) -> do
+            warnOnNonEmptyTable
+            HPT.emptyHomePackageTable
+          (False, OneShot) -> do
+            warnOnNonEmptyTable
+            HPT.emptyOnDemandHomePackageTable
+          (False, CompManager) ->
+            pure $ homeUnitEnv_hpt hue
+          (False, MkDepend) ->
+            pure $ homeUnitEnv_hpt hue
+      pure hue
+        { homeUnitEnv_units = unit_state
+        , homeUnitEnv_dflags = updated_dflags
+        , homeUnitEnv_home_unit = Just home_unit
+        , homeUnitEnv_hpt = the_hpt
+        }
 
-  let unit_env = UnitEnv.ue_updateHomeUnitEnv upd uid (hsc_unit_env hsc_env)
+
+
+  unit_env <- liftIO $ UnitEnv.ue_adjustHomeUnitEnvA upd uid (hsc_unit_env hsc_env)
 
   let dflags = updated_dflags
 

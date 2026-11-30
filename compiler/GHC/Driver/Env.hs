@@ -99,6 +99,7 @@ import Data.IORef
 import qualified Data.Set as Set
 import GHC.Types.Name.Reader (ExactRdrName(..))
 import qualified GHC.Unit.Home.PackageTable as HomePackageTable
+import qualified GHC.Unit.Home.PackageTable as HPT
 
 runHsc :: HscEnv -> Hsc a -> IO a
 runHsc hsc_env hsc = do
@@ -259,26 +260,26 @@ hscUIC hsc_env = ue_uic (hsc_unit_env hsc_env)
 
 -- | Find all rules in modules that are in the transitive closure of the given
 -- module.
-hugRulesBelow :: HscEnv -> UnitId -> ModuleNameWithIsBoot -> IO RuleBase
-hugRulesBelow hsc_env uid mn = foldr (flip extendRuleBaseList) emptyRuleBase <$>
-  hugSomeThingsBelowUs (md_rules . hm_details) False hsc_env uid mn
+hugRulesBelow :: UnitEnv -> UnitId -> ModuleNameWithIsBoot -> IO RuleBase
+hugRulesBelow unit_env uid mn = foldr (flip extendRuleBaseList) emptyRuleBase <$>
+  hugSomeThingsBelowUs (md_rules . hm_details) False unit_env uid mn
 
 -- | Get annotations from all modules "below" this one (in the dependency
 -- sense) within the home units. If the module is @Nothing@, returns /all/
 -- annotations in the home units.
-hugAnnsBelow :: HscEnv -> UnitId -> ModuleNameWithIsBoot -> IO AnnEnv
-hugAnnsBelow hsc_env uid mn = foldr (flip extendAnnEnvList) emptyAnnEnv <$>
-  hugSomeThingsBelowUs (md_anns . hm_details) False hsc_env uid mn
+hugAnnsBelow :: UnitEnv -> UnitId -> ModuleNameWithIsBoot -> IO AnnEnv
+hugAnnsBelow unit_env uid mn = foldr (flip extendAnnEnvList) emptyAnnEnv <$>
+  hugSomeThingsBelowUs (md_anns . hm_details) False unit_env uid mn
 
 -- | Find all COMPLETE pragmas in modules that are in the transitive closure of the
 -- given module.
-hugCompleteSigsBelow :: HscEnv -> UnitId -> ModuleNameWithIsBoot -> IO CompleteMatches
-hugCompleteSigsBelow hsc uid mn = foldr (++) [] <$>
-  hugSomeThingsBelowUs (md_complete_matches . hm_details) False hsc uid mn
+hugCompleteSigsBelow :: UnitEnv -> UnitId -> ModuleNameWithIsBoot -> IO CompleteMatches
+hugCompleteSigsBelow unit_env uid mn = foldr (++) [] <$>
+  hugSomeThingsBelowUs (md_complete_matches . hm_details) False unit_env uid mn
 
 -- | Find instances visible from the given set of imports
-hugInstancesBelow :: HscEnv -> UnitId -> ModuleNameWithIsBoot -> IO (InstEnv, [FamInst])
-hugInstancesBelow hsc_env uid mnwib = do
+hugInstancesBelow :: UnitEnv -> UnitId -> ModuleNameWithIsBoot -> IO (InstEnv, [FamInst])
+hugInstancesBelow unit_env uid mnwib = do
  let mn = mkModule uid (gwib_mod mnwib)
  (insts, famInsts) <-
      unzip . concat <$>
@@ -289,7 +290,7 @@ hugInstancesBelow hsc_env uid mnwib = do
                                        then []
                                        else [(md_insts details, md_fam_insts details)])
                           True -- Include -hi-boot
-                          hsc_env
+                          unit_env
                           uid
                           mnwib
  return (foldl' unionInstEnv emptyInstEnv insts, concat famInsts)
@@ -297,16 +298,18 @@ hugInstancesBelow hsc_env uid mnwib = do
 -- | Get things from modules in the transitive closure of the given module.
 --
 -- Note: Don't expose this function. This is a footgun if exposed!
-hugSomeThingsBelowUs :: (HomeModInfo -> [a]) -> Bool -> HscEnv -> UnitId -> ModuleNameWithIsBoot -> IO [[a]]
+hugSomeThingsBelowUs :: (HomeModInfo -> [a]) -> Bool -> UnitEnv -> UnitId -> ModuleNameWithIsBoot -> IO [[a]]
 -- An explicit check to see if we are in one-shot mode to avoid poking the ModuleGraph thunk
 -- These things are currently stored in the EPS for home packages. (See #25795 for
 -- progress in removing these kind of checks; and making these functions of
 -- `UnitEnv` rather than `HscEnv`)
 -- See Note [The ModuleGraph]
-hugSomeThingsBelowUs _ _ hsc_env _ _ | isOneShot (ghcMode (hsc_dflags hsc_env)) = return []
-hugSomeThingsBelowUs extract include_hi_boot hsc_env uid mn
-  = let hug = hsc_HUG hsc_env
-        mg  = hsc_mod_graph hsc_env
+hugSomeThingsBelowUs extract include_hi_boot unit_env uid mn
+  | HPT.isOneShotMode (ue_hpt unit_env)
+  = pure []
+  | otherwise
+  = let hug = ue_home_unit_graph unit_env
+        mg  = ue_module_graph unit_env
     in
     sequence
     [ things
@@ -346,14 +349,15 @@ prepareAnnotations hsc_env mb_guts = do
         -- otherwise load annotations from all home package table
         -- entries regardless of dependency ordering.
         get_mod mg = (moduleUnitId (mg_module mg), GWIB (moduleName (mg_module mg)) NotBoot)
-    home_pkg_anns  <- fromMaybe (hugAllAnns (hsc_unit_env hsc_env))
-                      $ uncurry (hugAnnsBelow hsc_env)
-                      . get_mod <$> mb_guts
-    more_home_pkg_anns <- HomePackageTable.hptLoadedAnnEnv $ hsc_HPT hsc_env
+    home_pkg_anns  <- case mb_guts of
+      Nothing   -> hugAllAnns (hsc_unit_env hsc_env)
+      Just guts -> plusAnnEnv
+        <$> uncurry (hugAnnsBelow (hsc_unit_env hsc_env)) (get_mod guts)
+        <*> HomePackageTable.hptLoadedAnnEnv (hsc_HPT hsc_env)
     let
         other_pkg_anns = eps_ann_env eps
         !ann_env       = maybe id plusAnnEnv mb_this_module_anns $!
-            plusAnnEnv home_pkg_anns (plusAnnEnv more_home_pkg_anns other_pkg_anns)
+            plusAnnEnv home_pkg_anns other_pkg_anns
     return ann_env
 
 -- | Find the 'TyThing' for the given 'Name' by using all the resources

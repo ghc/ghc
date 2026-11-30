@@ -427,10 +427,9 @@ checkVersions hsc_env mod_summary iface self_recomp
        -- (in which case we are done with this module) or it'll fail (in which
        -- case we'll compile the module from scratch anyhow).
 
-       when (isOneShot (ghcMode (hsc_dflags hsc_env))) $ do {
-          ; hpt <- getHpt
-          ; liftIO $ hlsSetBootInfo hpt (mkModDeps $ dep_boot_mods (mi_deps iface))
-       }
+       ; hpt <- getHpt
+       ; liftIO $ hptSetBootInfo hpt (mkModDeps $ dep_boot_mods (mi_deps iface))
+
        ; recomp <- checkList [checkModUsage (hsc_FC hsc_env) u
                              | u <- mi_sr_usages self_recomp]
        ; case recomp of (NeedsRecompile reason) -> return $ OutOfDateItem reason (Just iface) ; _ -> do {

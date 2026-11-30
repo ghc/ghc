@@ -44,7 +44,7 @@ import GHC.Types.Unique.FM
 
 import Control.Monad
 import Data.Foldable ( for_ )
-import GHC.Unit.Home.PackageTable (hptLoadedRuleBase, HomePackageTable)
+import GHC.Unit.Home.PackageTable (hptLoadedRuleBase, hptLoadedFamInstEnv, HomePackageTable)
 
 {-
 ************************************************************************
@@ -74,8 +74,9 @@ simplifyExpr :: Logger
 simplifyExpr logger euc hpt opts expr
   = withTiming logger (text "Simplify [expr]") (const ()) $
     do  { eps <- eucEPS euc ;
+        ; home_fam_inst_env <- hptLoadedFamInstEnv hpt
         ; let fam_envs = ( eps_fam_inst_env eps
-                         , extendFamInstEnvList emptyFamInstEnv $ se_fam_inst opts
+                         , extendFamInstEnvList home_fam_inst_env $ se_fam_inst opts
                          )
               -- See Note [Seed the in-scope set for open expressions]
               simpl_env = setInScopeSet base_env
@@ -278,6 +279,7 @@ simplifyPgm logger unit_env name_ppr_ctx opts
                 -- value (via read_rule_env) and then combine it with the existing rule base.
                 -- See `GHC.Core.Opt.Simplify.Monad.getSimplRules`.
           eps <- ueEPS unit_env ;
+          home_fam_inst_env <- hptLoadedFamInstEnv (ue_hpt unit_env) ;
            let  { -- base_rule_env contains
                   --    (a) home package rules, fixed across all iterations
                   --    (b) local rules (substituted) from `local_rules` arg to do_iteration
@@ -294,7 +296,7 @@ simplifyPgm logger unit_env name_ppr_ctx opts
                 ; read_rule_env :: IO RuleEnv
                 ; read_rule_env = (\ home_rules eps_rules -> updExternalPackageRules (updHomePackageRules base_rule_env home_rules) eps_rules) <$> read_home_rules <*> read_eps_rules
 
-                ; fam_envs = (eps_fam_inst_env eps, fam_inst_env)
+                ; fam_envs = (eps_fam_inst_env eps, fam_inst_env `unionFamInstEnv` home_fam_inst_env)
                 ; simpl_env = mkSimplEnv mode fam_envs } ;
 
                 -- Simplify the program

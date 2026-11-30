@@ -409,9 +409,9 @@ getFamInsts hpt_fam_insts mod
   | Just env <- lookupModuleEnv hpt_fam_insts mod = return env
   | otherwise = do { _ <- initIfaceTcRn (loadSysInterface doc mod)
                    ; eps <- getEps
-                   ; hpt_extra_mod_fam_insts <- queryHpt HomePackageTable.hptLoadedModFamInstEnv
+                   ; mb_home_fam_insts <- queryHpt (`HomePackageTable.hptLoadedModFamInsts` mod)
                    ; return (expectJust $
-                             lookupModuleEnv hpt_extra_mod_fam_insts mod <|> lookupModuleEnv (eps_mod_fam_inst_env eps) mod) }
+                             mb_home_fam_insts <|> lookupModuleEnv (eps_mod_fam_inst_env eps) mod) }
   where
     doc = ppr mod <+> text "is a family-instance module"
 
@@ -619,7 +619,7 @@ addLocalFamInst (home_fie, my_fis) fam_inst
            -- we've ever seen. Fixing this is part of #13102.
        ; eps <- getEps
        ; extra <- queryHpt HomePackageTable.hptLoadedFamInstEnv
-       ; let inst_envs = (eps_fam_inst_env eps `unionFamInstEnv` extra, home_fie)
+       ; let inst_envs = (eps_fam_inst_env eps, home_fie `unionFamInstEnv` extra)
              home_fie' = extendFamInstEnv home_fie fam_inst
 
            -- Check for conflicting instance decls and injectivity violations

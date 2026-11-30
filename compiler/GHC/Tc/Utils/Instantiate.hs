@@ -947,13 +947,6 @@ addLocalInst (home_ie, my_insts) ispec
          ; let (_tvs, cls, tys) = instanceHead ispec
                (matches, _, _)  = lookupInstEnv False inst_envs cls tys
                dups             = filter (identicalClsInstHead ispec) (map fst matches)
-         ; traceRn "addLocalInst 0" (ppr ispec)
-         ; traceRn "addLocalInst 1" (ppr home_ie)
-         ; traceRn "addLocalInst 2" (ppr my_insts)
-         ; traceRn "addLocalInst 3" (ppr matches)
-         ; traceRn "addLocalInst 4" (ppr dups)
-         ; traceRn "addLocalInst 5" (ppr global_ie)
-         ; traceRn "addLocalInst 6" (ppr extra_inst_env)
          ; unless (null dups) $
            dupInstErr ispec (head dups)
 

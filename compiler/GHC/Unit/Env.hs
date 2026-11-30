@@ -52,6 +52,7 @@ module GHC.Unit.Env
     , ue_unitHomeUnit
     , ue_unitHomeUnit_maybe
     , ue_updateHomeUnitEnv
+    , ue_adjustHomeUnitEnvA
     , ue_all_home_unit_ids
     , ue_unsafeHomeUnit
 
@@ -359,6 +360,13 @@ ue_updateHomeUnitEnv :: (HomeUnitEnv -> HomeUnitEnv) -> UnitId -> UnitEnv -> Uni
 ue_updateHomeUnitEnv f uid e = e
   { ue_home_unit_graph = HUG.unitEnv_adjust f uid $ ue_home_unit_graph e
   }
+
+ue_adjustHomeUnitEnvA :: Applicative f => (HomeUnitEnv -> f HomeUnitEnv) -> UnitId -> UnitEnv -> f UnitEnv
+ue_adjustHomeUnitEnvA f uid e =
+  let
+    hugA = HUG.unitEnv_adjustA f uid $ ue_home_unit_graph e
+  in
+    (\ hug -> e { ue_home_unit_graph = hug }) <$> hugA
 
 ue_all_home_unit_ids :: UnitEnv -> Set.Set UnitId
 ue_all_home_unit_ids = HUG.allUnits . ue_home_unit_graph

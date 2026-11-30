@@ -100,66 +100,65 @@ import GHC.Builtin.PrimOps.Ids
 import GHC.Builtin.WiredIn.Prim
 import GHC.Builtin.WiredIn.Ids( seqId )
 
+import GHC.Core (CoreRule)
+import GHC.Core.FamInstEnv
+import GHC.Core.InstEnv
 import GHC.Core.Rules
 import GHC.Core.TyCon
-import GHC.Core.InstEnv
-import GHC.Core.FamInstEnv
 
-import GHC.Parser.Annotation( noLocA, noAnn )
+import GHC.Parser.Annotation (noAnn, noLocA)
 
 import GHC.Types.Annotations
+import GHC.Types.Avail
+import GHC.Types.DefaultEnv (DefaultEnv)
+import GHC.Types.Fixity
+import GHC.Types.Fixity.Env
 import GHC.Types.Id
 import GHC.Types.Name
 import GHC.Types.Name.Cache
 import GHC.Types.Name.Env
 import GHC.Types.Name.Reader
-import GHC.Types.Avail
-import GHC.Types.Fixity
-import GHC.Types.Fixity.Env
+import GHC.Types.PkgQual
+import GHC.Types.SafeHaskell
 import GHC.Types.SourceError
 import GHC.Types.SourceFile
-import GHC.Types.SafeHaskell
-import GHC.Types.TypeEnv
-import GHC.Types.Unique.DSet
-import GHC.Types.Unique.Map( listToUniqMap )
-import GHC.Types.Unique.FM( UniqFM, listToUFM, lookupUFM, elemUFM )
+import GHC.Types.SourceText
 import GHC.Types.SrcLoc
 import GHC.Types.TyThing
-import GHC.Types.PkgQual
-import GHC.Types.SourceText
+import GHC.Types.TypeEnv
+import GHC.Types.Unique.DSet
+import GHC.Types.Unique.FM (UniqFM, elemUFM, listToUFM, lookupUFM)
+import GHC.Types.Unique.Map (listToUniqMap)
 
-import GHC.Unit.External
-import GHC.Unit.Module
-import GHC.Unit.Module.Graph
-import GHC.Unit.Module.Warnings
-import GHC.Unit.Module.ModIface
-import GHC.Unit.Module.Deps
-import GHC.Unit.State
-import GHC.Unit.Home
-import qualified GHC.Unit.Home.Graph as HUG
-import GHC.Unit.Home.PackageTable
-import GHC.Unit.Finder
 import GHC.Unit.Env
+import GHC.Unit.External
+import GHC.Unit.Finder
+import GHC.Unit.Home
+import GHC.Unit.Home.Graph qualified as HUG
+import GHC.Unit.Home.ModInfo (HomeModInfo (..), emptyHomeModInfoLinkable)
+import GHC.Unit.Home.PackageTable
+import GHC.Unit.Home.PackageTable qualified as HomePackageTable
+import GHC.Unit.Module
+import GHC.Unit.Module.Deps
+import GHC.Unit.Module.Graph
+import GHC.Unit.Module.ModDetails (ModDetails (..))
+import GHC.Unit.Module.ModIface
+import GHC.Unit.Module.Warnings
+import GHC.Unit.State
 
 import GHC.Stack( callStack )
 import GHC.Data.Maybe
 
 import Language.Haskell.Syntax.Lit (StringLiteral(..))
 
-import Control.Monad
-import qualified Data.Foldable as Foldable
-import Data.Function ((&))
-import Data.Map ( toList )
-import qualified Data.Set as Set
-import System.FilePath
-import System.Directory
-import GHC.Types.DefaultEnv (DefaultEnv)
-import GHC.Core (CoreRule)
-import GHC.Unit.Module.ModDetails (ModDetails(..))
-import GHC.Unit.Home.ModInfo (HomeModInfo(..), emptyHomeModInfoLinkable)
-import qualified Data.Set as Set
-import qualified GHC.Unit.Home.PackageTable as HomePackageTable
 import Control.Applicative ((<|>))
+import Control.Monad
+import Data.Foldable qualified as Foldable
+import Data.Function ((&))
+import Data.Map (toList)
+import Data.Set qualified as Set
+import System.Directory
+import System.FilePath
 
 
 {- *********************************************************************
@@ -522,8 +521,8 @@ importDecl name
 
         -- Now look it up again; this time we should find it
         { eps <- getEps -- @fendor: DONE
-        ; loaderTypeEnv <- queryHpt HomePackageTable.hptLoadedTypeEnv
-        ; case lookupTypeEnv loaderTypeEnv name <|> lookupTypeEnv (eps_PTE eps) name of
+        ; mb_home_thing <- queryHpt (`HomePackageTable.hptLookupLoadedType` name)
+        ; case mb_home_thing <|> lookupTypeEnv (eps_PTE eps) name of
             Just thing -> return $ Succeeded thing
             Nothing    -> return $ Failed $
               Can'tFindNameInInterface name
@@ -799,8 +798,8 @@ loadInterface doc_str mod from
 
         -- READ THE MODULE IN
         ; hpt <- getHpt
-        ; hls <- liftIO (hptLoaderState hpt)
-        ; read_result <- case wantHiBootFile mhome_unit hls mod from of
+        ; is_boot_map <- liftIO (hptLoadedIsBoot hpt)
+        ; read_result <- case wantHiBootFile mhome_unit is_boot_map mod from of
                            Failed err             -> return (Failed err)
                            Succeeded hi_boot_file -> do
                              hsc_env <- getTopEnv
@@ -834,7 +833,7 @@ loadInterface doc_str mod from
         ; if fromMaybe False $ fmap (`isHomeModule` mod) mhome_unit -- TODO @fendor: horrible code
             then do -- TODO @fendor: document that we don't want/need 'dontLeakTheHUG' here
               massertPpr (moduleUnitId mod `Set.member` hsc_all_home_unit_ids hsc_env)
-                      (text "Attempting to non-home package interface into the Home Loader State" $$ ppr (HUG.allUnits $ hsc_HUG hsc_env) $$ doc_str $$ ppr mod $$ ppr (moduleUnitId mod))
+                      (text "Attempting to load non-home package interface into the Home Loader State" $$ ppr (HUG.allUnits $ hsc_HUG hsc_env) $$ doc_str $$ ppr mod $$ ppr (moduleUnitId mod))
               tcParts <- tcPartsOfTheIface mod iface
               addModIfacePartsToHpt gbl_env mod loc iface tcParts
             else dontLeakTheHUG $ do
@@ -858,7 +857,7 @@ loadInterface doc_str mod from
                     (moduleUnitId mod `Set.notMember` hsc_all_home_unit_ids hsc_env)
                       (text "Attempting to load home package interface into the EPS" $$ ppr (HUG.allUnits $ hsc_HUG hsc_env) $$ doc_str $$ ppr mod $$ ppr (moduleUnitId mod))
               tcParts <- tcPartsOfTheIface mod iface
-              addModIfacePartsToEps gbl_env mod loc iface tcParts
+              addModIfacePartsToEps mod iface tcParts
 
         ; -- invoke plugins with *full* interface, not final_iface, to ensure
           -- that plugins have access to declarations, etc.
@@ -868,37 +867,37 @@ loadInterface doc_str mod from
 
 tcPartsOfTheIface :: Module -> ModIface -> IfL ([(Name, TyThing)], [ClsInst], DefaultEnv, [FamInst], [CoreRule], [Annotation], CompleteMatches)
 tcPartsOfTheIface mod iface = do
-  ignore_prags      <- goptM Opt_IgnoreInterfacePragmas
-  new_eps_decls     <- tcIfaceDecls ignore_prags (mi_decls iface)
-  new_eps_insts     <- mapM tcIfaceInst (mi_insts iface)
-  new_eps_defaults  <- tcIfaceDefaults mod (mi_defaults iface)
-  new_eps_fam_insts <- mapM tcIfaceFamInst (mi_fam_insts iface)
-  new_eps_rules     <- tcIfaceRules ignore_prags (mi_rules iface)
-  new_eps_anns      <- tcIfaceAnnotations (mi_anns iface)
-  new_eps_complete_matches <- tcIfaceCompleteMatches (mi_complete_matches iface)
+  ignore_prags  <- goptM Opt_IgnoreInterfacePragmas
+  new_decls     <- tcIfaceDecls ignore_prags (mi_decls iface)
+  new_insts     <- mapM tcIfaceInst (mi_insts iface)
+  new_defaults  <- tcIfaceDefaults mod (mi_defaults iface)
+  new_fam_insts <- mapM tcIfaceFamInst (mi_fam_insts iface)
+  new_rules     <- tcIfaceRules ignore_prags (mi_rules iface)
+  new_anns      <- tcIfaceAnnotations (mi_anns iface)
+  new_complete_matches <- tcIfaceCompleteMatches (mi_complete_matches iface)
   pure
-    ( new_eps_decls
-    , new_eps_insts
-    , new_eps_defaults
-    , new_eps_fam_insts
-    , new_eps_rules
-    , new_eps_anns
-    , new_eps_complete_matches
+    ( new_decls
+    , new_insts
+    , new_defaults
+    , new_fam_insts
+    , new_rules
+    , new_anns
+    , new_complete_matches
     )
 
 addModIfacePartsToHpt :: IfGblEnv -> Module -> ModLocation -> ModIface -> ([(Name, TyThing)], [ClsInst], DefaultEnv, [FamInst], [CoreRule],  [Annotation], [CompleteMatch]) -> IfL ()
-addModIfacePartsToHpt gbl_env mod loc iface (new_eps_decls, new_eps_insts, new_eps_defaults, new_eps_fam_insts, new_eps_rules, new_eps_anns, new_eps_complete_matches) = do
+addModIfacePartsToHpt gbl_env mod loc iface (new_decls, new_insts, new_defaults, new_fam_insts, new_rules, new_anns, new_complete_matches) = do
   hsc_env <- getTopEnv
   let
     details = ModDetails
-      { md_types            = mkNameEnv new_eps_decls
+      { md_types            = mkNameEnv new_decls
       , md_exports          = mi_exports iface
-      , md_defaults         = new_eps_defaults
-      , md_insts            = mkInstEnv new_eps_insts
-      , md_fam_insts        = new_eps_fam_insts
-      , md_rules            = new_eps_rules
-      , md_anns             = new_eps_anns
-      , md_complete_matches = new_eps_complete_matches
+      , md_defaults         = new_defaults
+      , md_insts            = mkInstEnv new_insts
+      , md_fam_insts        = new_fam_insts
+      , md_rules            = new_rules
+      , md_anns             = new_anns
+      , md_complete_matches = new_complete_matches
       }
 
     bad_boot = mi_boot iface == IsBoot
@@ -907,87 +906,70 @@ addModIfacePartsToHpt gbl_env mod loc iface (new_eps_decls, new_eps_insts, new_e
                     -- of one's own boot file! (one-shot only)
                     -- See Note [Loading your own hi-boot file]
 
+    mb_bytecode = loadIfaceByteCode hsc_env iface loc (md_types details)
+
+    final_iface = stripLoadedIface "home package table" iface
+
   warnPprTrace bad_boot "loadInterface" (ppr mod) $ do
     hpt <- getHpt
-    -- Create an IO action that loads and compiles bytecode from Core
-    -- bindings.
-    --
-    -- See Note [Interface Files with Core Definitions]
-    let lazy_bytecode = loadIfaceByteCode hsc_env iface loc (mkNameEnv new_eps_decls)
-    liftIO $ addHomeModInfoToHpt (HomeModInfo iface details emptyHomeModInfoLinkable) hpt
-    liftIO $ addOnDemandHomeModule hpt mod bad_boot (new_eps_decls, new_eps_insts, new_eps_defaults, new_eps_fam_insts, new_eps_rules, new_eps_anns, new_eps_complete_matches) lazy_bytecode
+    liftIO $ if bad_boot
+      then hptAddOwnBootTypes hpt new_decls
+      else addOnDemandHomeModule hpt (HomeModInfo final_iface details emptyHomeModInfoLinkable) mb_bytecode
 
-addModIfacePartsToEps :: IfGblEnv -> Module -> ModLocation -> ModIface -> ([(Name, TyThing)], [ClsInst], DefaultEnv, [FamInst], [CoreRule],  [Annotation], [CompleteMatch]) -> IfL ()
-addModIfacePartsToEps gbl_env mod loc iface (new_eps_decls, new_eps_insts, new_eps_defaults, new_eps_fam_insts, new_eps_rules, new_eps_anns, new_eps_complete_matches) = do
+addModIfacePartsToEps :: Module -> ModIface -> ([(Name, TyThing)], [ClsInst], DefaultEnv, [FamInst], [CoreRule],  [Annotation], [CompleteMatch]) -> IfL ()
+addModIfacePartsToEps mod iface (new_decls, new_insts, new_defaults, new_fam_insts, new_rules, new_anns, new_complete_matches) = do
   purged_hsc_env <- getTopEnv
 
   let
-    final_iface = iface
-      & set_mi_decls     (panic "No mi_decls in PIT")
-      & set_mi_insts     (panic "No mi_insts in PIT")
-      & set_mi_defaults  (panic "No mi_defaults in PIT")
-      & set_mi_fam_insts (panic "No mi_fam_insts in PIT")
-      & set_mi_rules     (panic "No mi_rules in PIT")
-      & set_mi_anns      (panic "No mi_anns in PIT")
-      & set_mi_simplified_core (panic "No mi_simplified_core in PIT")
-
-    bad_boot = mi_boot iface == IsBoot
-                && isJust (lookupKnotVars (if_rec_types gbl_env) mod)
-                  -- Warn against an EPS-updating import
-                  -- of one's own boot file! (one-shot only)
-                  -- See Note [Loading your own hi-boot file]
-
-    -- Create an IO action that loads and compiles bytecode from Core
-    -- bindings.
-    --
-    -- See Note [Interface Files with Core Definitions]
-    add_bytecode old
-      | Just action <- loadIfaceByteCode purged_hsc_env iface loc (mkNameEnv new_eps_decls)
-      = extendModuleEnv old mod action
-      -- Don't add an entry if the iface doesn't have 'extra_decls'
-      -- so 'get_link_deps' knows that it should load object code.
-      | otherwise
-      = old
+    final_iface = stripLoadedIface "PIT" iface
 
     mhome_unit = ue_homeUnit (hsc_unit_env purged_hsc_env)
-  warnPprTrace bad_boot "loadInterface" (ppr mod) $
-    updateEps_  $ \ eps ->
-      if elemModuleEnv mod (eps_PIT eps) || is_external_sig mhome_unit iface
-          then eps
-      else if bad_boot
-          -- See Note [Loading your own hi-boot file]
-          then eps { eps_PTE = addDeclsToPTE (eps_PTE eps) new_eps_decls }
-      else
-          eps {
-            eps_PIT          = extendModuleEnv (eps_PIT eps) mod final_iface,
-            eps_PTE          = addDeclsToPTE   (eps_PTE eps) new_eps_decls,
-            eps_iface_bytecode = add_bytecode (eps_iface_bytecode eps),
-            eps_rule_base    = extendRuleBaseList (eps_rule_base eps)
-                                                  new_eps_rules,
-            eps_complete_matches
-                              = eps_complete_matches eps ++ new_eps_complete_matches,
-            eps_inst_env     = extendInstEnvList (eps_inst_env eps)
-                                                  new_eps_insts,
-            eps_fam_inst_env = extendFamInstEnvList (eps_fam_inst_env eps)
-                                                    new_eps_fam_insts,
-            eps_ann_env      = extendAnnEnvList (eps_ann_env eps)
-                                                new_eps_anns,
-            eps_mod_fam_inst_env
-                              = let
-                                  fam_inst_env =
-                                    extendFamInstEnvList emptyFamInstEnv
-                                                        new_eps_fam_insts
-                                in
-                                extendModuleEnv (eps_mod_fam_inst_env eps)
-                                                mod
-                                                fam_inst_env,
-            eps_stats        = addEpsInStats (eps_stats eps)
-                                              (length new_eps_decls)
-                                              (length new_eps_insts)
-                                              (length new_eps_rules),
-            eps_defaults    =  extendModuleEnv (eps_defaults eps) mod new_eps_defaults
-                                              }
+  updateEps_  $ \ eps ->
+    if elemModuleEnv mod (eps_PIT eps) || is_external_sig mhome_unit iface
+        then eps
+    else
+        eps {
+          eps_PIT          = extendModuleEnv (eps_PIT eps) mod final_iface,
+          eps_PTE          = addDeclsToPTE   (eps_PTE eps) new_decls,
+          eps_rule_base    = extendRuleBaseList (eps_rule_base eps)
+                                                new_rules,
+          eps_complete_matches
+                            = eps_complete_matches eps ++ new_complete_matches,
+          eps_inst_env     = extendInstEnvList (eps_inst_env eps)
+                                                new_insts,
+          eps_fam_inst_env = extendFamInstEnvList (eps_fam_inst_env eps)
+                                                  new_fam_insts,
+          eps_ann_env      = extendAnnEnvList (eps_ann_env eps)
+                                              new_anns,
+          eps_mod_fam_inst_env
+                            = let
+                                fam_inst_env =
+                                  extendFamInstEnvList emptyFamInstEnv
+                                                      new_fam_insts
+                              in
+                              extendModuleEnv (eps_mod_fam_inst_env eps)
+                                              mod
+                                              fam_inst_env,
+          eps_stats        = addEpsInStats (eps_stats eps)
+                                            (length new_decls)
+                                            (length new_insts)
+                                            (length new_rules),
+          eps_defaults    =  extendModuleEnv (eps_defaults eps) mod new_defaults
+                                            }
 
+
+stripLoadedIface :: String -> ModIface -> ModIface
+stripLoadedIface table iface = iface
+  & set_mi_decls     (gone "mi_decls")
+  & set_mi_insts     (gone "mi_insts")
+  & set_mi_defaults  (gone "mi_defaults")
+  & set_mi_fam_insts (gone "mi_fam_insts")
+  & set_mi_rules     (gone "mi_rules")
+  & set_mi_anns      (gone "mi_anns")
+  & set_mi_simplified_core (gone "mi_simplified_core")
+  where
+    gone :: String -> a
+    gone field = panic ("No " ++ field ++ " in " ++ table)
 
 {- Note [Loading your own hi-boot file]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1204,10 +1186,10 @@ moduleFreeHolesPrecise doc_str mod
                 return (Succeeded (renameFreeHoles ifhs insts))
             Failed err -> return (Failed err)
 
-wantHiBootFile :: Maybe HomeUnit -> HomeLoaderState -> Module -> WhereFrom
+wantHiBootFile :: Maybe HomeUnit -> InstalledModuleEnv ModuleNameWithIsBoot -> Module -> WhereFrom
                -> MaybeErr MissingInterfaceError IsBootInterface
 -- Figure out whether we want Foo.hi or Foo.hi-boot
-wantHiBootFile mhome_unit hls mod from
+wantHiBootFile mhome_unit is_boot_map mod from
   = case from of
        ImportByUser usr_boot
           | usr_boot == IsBoot && notHomeModuleMaybe mhome_unit mod
@@ -1226,9 +1208,9 @@ wantHiBootFile mhome_unit hls mod from
              -- We never import boot modules from other packages!
 
           | otherwise
-          -> case hlsIsBoot hls (toUnitId <$> mod) of
-                Just is_boot ->
-                  Succeeded is_boot
+          -> case lookupInstalledModuleEnv is_boot_map (toUnitId <$> mod) of
+                Just mnib ->
+                  Succeeded $ gwib_isBoot mnib
                 Nothing ->
                   Succeeded NotBoot
                      -- The boot-ness of the requested interface,

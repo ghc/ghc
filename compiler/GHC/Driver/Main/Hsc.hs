@@ -85,6 +85,7 @@ import GHC.Types.Error
 import GHC.Types.Name.Cache ( newNameCache )
 
 import GHC.Utils.Panic
+import qualified GHC.Utils.Outputable as Outputable
 import GHC.Utils.Logger
 import GHC.Utils.TmpFs
 
@@ -107,7 +108,10 @@ import System.IO
 
 newHscEnv :: FilePath -> DynFlags -> IO HscEnv
 newHscEnv top_dir dflags = do
-  hpt <- emptyHomePackageTable
+  hpt <- case ghcMode dflags of
+    OneShot -> emptyOnDemandHomePackageTable
+    CompManager -> emptyHomePackageTable
+    MkDepend -> emptyHomePackageTable
   newHscEnvWithHUG top_dir dflags (homeUnitId_ dflags) (home_unit_graph hpt)
   where
     home_unit_graph hpt = HUG.unitEnv_singleton
@@ -271,8 +275,10 @@ dumpIfaceStats hsc_env = do
     logger = hsc_logger hsc_env
     dump_rn_stats = logHasDumpFlag logger Opt_D_dump_rn_stats
     dump_if_trace = logHasDumpFlag logger Opt_D_dump_if_trace
-  when (dump_if_trace || dump_rn_stats) $
-    logDumpMsg logger "Interface statistics" (ifaceStats eps)
+  when (dump_if_trace || dump_rn_stats) $ do
+    mb_home_stats <- hptLoadedStats (hsc_HPT hsc_env)
+    logDumpMsg logger "Interface statistics" $
+      ifaceStats eps Outputable.$$ maybe Outputable.empty pprHptStats mb_home_stats
 
 
 

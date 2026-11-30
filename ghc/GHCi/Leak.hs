@@ -7,7 +7,6 @@ module GHCi.Leak
 
 import Control.Monad
 import Data.Bits
-import Data.IORef
 import Foreign.Ptr (ptrToIntPtr, intPtrToPtr)
 import GHC
 import GHC.Ptr (Ptr (..))
@@ -43,7 +42,7 @@ data LeakModIndicators = LeakModIndicators
 getLeakIndicators :: HscEnv -> IO LeakIndicators
 getLeakIndicators hsc_env =
   fmap LeakIndicators $ do
-    hpt <- readIORef $ hptInternalTableRef $ hsc_HPT hsc_env
+    hpt <- listHptIfaces $ hsc_HPT hsc_env
     forM (eltsUDFM hpt) $ \hmi@HomeModInfo{..} -> do
       leakMod <- mkWeakPtr hmi Nothing
       leakIface <- mkWeakPtr hm_iface Nothing

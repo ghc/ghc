@@ -138,6 +138,8 @@ import Language.Haskell.Syntax.BooleanFormula qualified as BF(BooleanFormula(..)
 import Language.Haskell.Syntax.Extension (NoExtField (NoExtField))
 import GHC.Builtin.KnownKeys (ioTyConKey)
 import GHC.Unit.Home.PackageTable
+import GHC.Unit.Home (isHomeModule)
+import GHC.Driver.Env (hsc_HPT, hsc_home_unit_maybe)
 
 {-
 This module takes
@@ -633,12 +635,12 @@ tcHiBootIface hsc_src mod
         -- a SOURCE import) or that our hi-boot file has mysteriously
         -- disappeared.
     do  { hpt <- getHpt
-        ; hls <- liftIO $ hptLoaderState hpt
-        ; case hlsIsBoot hls (toUnitId <$> mod) of
+        ; is_boot_map <- liftIO $ hptLoadedIsBoot hpt
+        ; case lookupInstalledModuleEnv is_boot_map (toUnitId <$> mod) of
             -- The typical case
             Nothing -> return NoSelfBoot
             -- error cases
-            Just is_boot -> case is_boot of
+            Just mnib -> case gwib_isBoot mnib of
               IsBoot ->
                 let diag = Can'tFindInterface err
                              (LookingForHiBoot mod)
@@ -1103,8 +1105,19 @@ tc_iface_decl_fingerprint ignore_prags (_version, decl)
 bumpDeclStats :: Name -> IfL ()         -- Record that one more declaration has actually been used
 bumpDeclStats name
   = do  { traceIf (text "Loading decl for" <+> ppr name)
-        ; updateEps_ (\eps -> let stats = eps_stats eps
-                              in eps { eps_stats = stats { n_decls_out = n_decls_out stats + 1 } })
+        ; hsc_env <- getTopEnv
+        ; let hpt = hsc_HPT hsc_env
+              is_on_demand_home_decl
+                | isOneShotMode hpt
+                , Just home_unit <- hsc_home_unit_maybe hsc_env
+                , Just mod <- nameModule_maybe name
+                = isHomeModule home_unit mod
+                | otherwise
+                = False
+        ; if is_on_demand_home_decl
+            then liftIO $ hptBumpDeclsOut hpt
+            else updateEps_ (\eps -> let stats = eps_stats eps
+                                     in eps { eps_stats = stats { n_decls_out = n_decls_out stats + 1 } })
         }
 
 tc_fd :: FunDep IfLclName -> IfL (FunDep TyVar)
