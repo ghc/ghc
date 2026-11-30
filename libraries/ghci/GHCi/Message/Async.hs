@@ -62,6 +62,7 @@ import System.Exit
 import System.IO
 import Control.Monad
 import Control.Concurrent.STM
+import Control.DeepSeq (force)
 import Data.Bifunctor
 import GHC.Base (State#)
 import GHC.Exts (RealWorld)
@@ -299,7 +300,8 @@ handleAsyncReq pipe getit mii k = mask $ \restore -> do
 
   let
     reply p = do
-      r <- atomically $ replyToReqAsync pipe uq p
+      p' <- either (fmap Left . toSerializableException) (pure . Right) p
+      r <- atomically $ replyToReqAsync pipe uq p'
       putMVar ack ()
       -- TODO: log r if Left{}
       case r of
@@ -333,11 +335,11 @@ handleAsyncReq pipe getit mii k = mask $ \restore -> do
 newtype DecodeAsyncReqException = DecodeAsyncReqException String deriving Show
 instance Exception DecodeAsyncReqException
 
-replyToReqAsync :: Pipe -> CorrelationId -> Either SomeException Put
+replyToReqAsync :: Pipe -> CorrelationId -> Either SerializableException Put
                 -> STM (Maybe (TMVar (Either SomeException ())))
 replyToReqAsync pipe uq p = do
   doneHandling am uq
-  writePipeAsync pipe (Reply uq (bimap toSerializableException runPut p))
+  writePipeAsync pipe (Reply uq (runPut <$> p))
   where
     am = pipeAsyncMngr pipe
 
@@ -434,7 +436,7 @@ closeMailbox pipe@Pipe{pipeAsyncMngr = AsyncManager{..}} (InboxId ii) = atomical
       writeTVar mailboxQueues (IntMap.delete ii boxes)
       msgs <- flushTQueue q
       (`mapM` msgs) $ \(uq,msg) -> do
-         (msg,) . fmap takeTMVar <$> replyToReqAsync pipe uq (Left $ toException $ ClosedMailbox)
+         (msg,) . fmap takeTMVar <$> replyToReqAsync pipe uq (Left $ EOtherException $ show ClosedMailbox)
 
 
 data ClosedMailbox = ClosedMailbox deriving Show
@@ -595,7 +597,7 @@ drainPipe p unmask = catch loop (void . replyToPendings . toException . PipeRead
           -- "Specific mailbox" request
           mq <- getMailbox am ii
           case mq of
-            Nothing -> void $ replyToReqAsync p uq (Left $ toException ClosedMailbox)
+            Nothing -> void $ replyToReqAsync p uq (Left $ EOtherException $ show ClosedMailbox)
             Just q  -> writeTQueue q (uq,bs)
     Cancel uq -> cancelRequest am uq
 
@@ -758,13 +760,15 @@ data SerializableException
   = EUserInterrupt
   | EExitCode ExitCode
   | EOtherException String
+  | EExceptionWhilePrinting
   deriving (Generic, Show)
 
-toSerializableException :: SomeException -> SerializableException
+toSerializableException :: SomeException -> IO SerializableException
 toSerializableException ex
-  | Just UserInterrupt <- fromException ex  = EUserInterrupt
-  | Just (ec::ExitCode) <- fromException ex = (EExitCode ec)
-  | otherwise = EOtherException $
+  | Just UserInterrupt <- fromException ex  = pure EUserInterrupt
+  | Just (ec::ExitCode) <- fromException ex = pure (EExitCode ec)
+  | otherwise = handle (\(_ :: SomeException) -> pure EExceptionWhilePrinting) $
+      fmap EOtherException $ evaluate $ force $
 #if MIN_VERSION_base(4,20,0)
       -- Exception plus backtrace as seen in `displayExceptionWithInfo`
       case displayExceptionContext (someExceptionContext ex) of
@@ -778,6 +782,8 @@ fromSerializableException :: SerializableException -> SomeException
 fromSerializableException EUserInterrupt = toException UserInterrupt
 fromSerializableException (EExitCode c) = toException c
 fromSerializableException (EOtherException str) = toException (ErrorCall str)
+fromSerializableException EExceptionWhilePrinting =
+  toException (ErrorCall "<<exception thrown while printing an exception>>")
 
 instance Binary ExitCode
 instance Binary SerializableException
