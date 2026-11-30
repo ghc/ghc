@@ -247,10 +247,6 @@ stg_maybe_gc_fail_pp (P_ arg1, P_ arg2, W_ fun)
    Helpers used below for returning to the scheduler
    -------------------------------------------------------------------------- */
 
-#define HP_GENERIC                              \
-    PRE_RETURN(HeapOverflow, ThreadRunGHC)      \
-    jump stg_returnToSched [R1];
-
 #define BLOCK_GENERIC                           \
     PRE_RETURN(ThreadBlocked,  ThreadRunGHC)    \
     jump stg_returnToSched [R1];
