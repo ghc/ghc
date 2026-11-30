@@ -10,6 +10,7 @@ module GHCi.Server
 where
 
 import Prelude
+import GHCi.RemoteTypes (localRef)
 import GHCi.Run
 import GHCi.Run.Breakpoints
 import GHCi.Signals
@@ -83,10 +84,12 @@ servWithCustom verbose hook pipe restore customHandler = do
         Shutdown                  -> writeIORef doneRef True >> closingPipe pipe >>
                                      reply ()                %>>= \r ->
                                      runWriteReply wr (Right r) ignorePipeClosedException
-        RunTH ii st q ty loc      -> handleAsync wr
+        RunTH ii rst rq ty loc      -> localRef rst %>>= \ st -> localRef rq %>>= \ q ->
+                                     handleAsync wr
                                      (restore $ wrapRunTH ii (runTH pipe ii st q ty loc))
                                      (setCancel . void . forkIO . killThread)
-        RunModFinalizers ii st qs -> handleAsync wr
+        RunModFinalizers ii rst rqs -> localRef rst %>>= \ st -> mapM localRef rqs %>>= \ qs ->
+                                     handleAsync wr
                                      (restore $ wrapRunTH ii (runModFinalizerRefs pipe ii st qs))
                                      (setCancel . void . forkIO . killThread)
         _other                    -> run msg >>= reply        %>>= writeReply wr
