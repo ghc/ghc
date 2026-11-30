@@ -78,6 +78,7 @@ import GHC.Types.InlinePragma
 import GHC.Types.Tickish
 import GHC.Types.Demand
 import GHC.Types.Var.Set
+import GHC.Types.Var.Env ( InScopeSet, extendInScopeSetList )
 import GHC.Types.Basic
 import GHC.Types.Name.Env
 
@@ -3081,6 +3082,24 @@ the scrutinee if case-elim is successful.
   pick the ticks from the first alternative.  (In the common case there
   is only one alternative.)
 
+(EIC4) Join points.  Case-of-case may give (#25723)
+            join $j x s = (x,s) |> co
+            in ...(case f y of (x,s) -> jump $j x s)...
+  This is an identity case in disguise, and we want to eliminate it,
+  so that the call (f y) is a tail call; otherwise we may rebox
+  the pair in every iteration of a loop.  So `expand_join_call` looks
+  through a saturated call to a join point whose unfolding is a
+  constructor application (perhaps with casts and ticks).
+
+  * We only look one level deep: if the body is itself a call to
+    another join point, we leave it alone.
+  * A freshly born join point has no unfolding (see Note [Do not add
+    unfoldings to join points at birth] in GHC.Core.Opt.Simplify.Iteration),
+    so this fires one Simplifier iteration later.
+  * Previously we achieved this by unconditionally inlining such join
+    points; but that is bad for other reasons (#28229): see (DJ3) in
+    Note [Duplicating join points] in GHC.Core.Opt.Simplify.Iteration.
+
 Note [Scrutinee Constant Folding]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
      case x op# k# of _ {  ===> case x of _ {
@@ -3241,7 +3260,14 @@ and now we can do case-merge again, getting the desired
 
 -}
 
-mkCase, mkCase1, mkCase2, mkCase3
+mkCase, mkCase1
+   :: SimplMode
+   -> InScopeSet                        -- Includes the case binder
+   -> OutExpr -> OutId
+   -> OutType -> [OutAlt]               -- Alternatives in standard (increasing) order
+   -> SimplM OutExpr
+
+mkCase2, mkCase3
    :: SimplMode
    -> OutExpr -> OutId
    -> OutType -> [OutAlt]               -- Alternatives in standard (increasing) order
@@ -3254,11 +3280,11 @@ mkCase, mkCase1, mkCase2, mkCase3
 --             Note [Cascading case merge]
 --------------------------------------------------
 
-mkCase mode scrut outer_bndr alts_ty alts
+mkCase mode in_scope scrut outer_bndr alts_ty alts
   | sm_case_merge mode
   , Just (joins, alts') <- mergeCaseAlts scrut outer_bndr alts
   = do  { tick (CaseMerge outer_bndr)
-        ; case_expr <- mkCase1 mode scrut outer_bndr alts_ty alts'
+        ; case_expr <- mkCase1 mode in_scope scrut outer_bndr alts_ty alts'
         ; return (mkLets joins case_expr) }
         -- mkCase1: don't call mkCase recursively!
         -- Firstly, there's no point, because inner alts have already had
@@ -3266,21 +3292,60 @@ mkCase mode scrut outer_bndr alts_ty alts
         -- Secondly, if you do, you get an infinite loop, because the bindCaseBndr
         -- in munge_rhs may put a case into the DEFAULT branch!
   | otherwise
-  = mkCase1 mode scrut outer_bndr alts_ty alts
+  = mkCase1 mode in_scope scrut outer_bndr alts_ty alts
 
 --------------------------------------------------
 --      2. Eliminate Identity Case
 --         See Note [Eliminate Identity Case]
 --------------------------------------------------
 
-mkCase1 _mode scrut case_bndr _ (alt1 : alts)      -- Identity case
-  | Just wrap <- identity_alt alt1   -- `wrap`: see (EIC1) and (EIC2)
-  , all (isJust . identity_alt) alts -- See (EIC3) in Note [Eliminate Identity Case]
+mkCase1 mode in_scope scrut case_bndr alts_ty alts
+  | alt1 : alts' <- alts                -- Identity case
+  , Just wrap <- identity_alt alt1      -- `wrap`: see (EIC1) and (EIC2)
+  , all (isJust . identity_alt) alts'   -- See (EIC3) in Note [Eliminate Identity Case]
   = do { tick (CaseIdentity case_bndr)
        ; return (wrap scrut) }
+
+  | otherwise
+  = mkCase2 mode scrut case_bndr alts_ty alts
+
   where
     identity_alt :: CoreAlt -> Maybe (CoreExpr -> CoreExpr)
-    identity_alt (Alt con args rhs) = check_eq con args rhs
+    identity_alt (Alt con args rhs) = check_eq con args $
+                                      expand_join_call args rhs
+
+    expand_join_call :: [Var] -> CoreExpr -> CoreExpr
+    -- If the alternative looks like
+    --    K alt_bndrs -> $j args    -- Saturated jump
+    -- where
+    --    $j xs = K ys   (perhaps with casts and ticks)
+    -- return the instantiated RHS (K ys)[args/xs]; otherwise return `rhs`
+    -- The `alt_bndrs` are the binders of the alternative, which
+    -- may be mentioned in the args.
+    -- See (EIC4) in Note [Eliminate Identity Case]
+    expand_join_call alt_bndrs rhs
+      | (Var j, jargs) <- collectArgs rhs
+      , isJoinId j
+      , Just tmpl <- maybeUnfoldingTemplate (idUnfolding j)
+                     -- idUnfolding: no unfolding for a loop breaker
+      , (bndrs, body) <- collectBinders tmpl
+      , bndrs `equalLength` jargs
+      , has_con_head body
+      , let subst = GHC.Core.Subst.extendSubstList
+                      (GHC.Core.Subst.mkEmptySubst $
+                       extendInScopeSetList in_scope alt_bndrs)
+                      (bndrs `zip` jargs)
+      = GHC.Core.Subst.substExpr subst body
+      | otherwise
+      = rhs
+
+    has_con_head :: CoreExpr -> Bool
+    -- A cheap test for whether check_eq might succeed
+    has_con_head (App f _)  = has_con_head f
+    has_con_head (Cast e _) = has_con_head e
+    has_con_head (Tick _ e) = has_con_head e
+    has_con_head (Var v)    = isDataConWorkId v
+    has_con_head _          = False
 
     check_eq :: AltCon -> [Var] -> CoreExpr -> Maybe (CoreExpr -> CoreExpr)
     -- (check_eq con args e) return True if
@@ -3308,14 +3373,12 @@ mkCase1 _mode scrut case_bndr _ (alt1 : alts)      -- Identity case
       | Var v <- rhs   -- Optimisation only
       , null arg_tys
       , null args      = v == dataConWorkId con
-      | otherwise      = cheapEqExpr' tickishFloatable rhs $
-                         mkConApp2 con arg_tys args
+      | otherwise      = cheapEqExpr' tickishFloatable lhs rhs
+      where
+        lhs = mkConApp2 con arg_tys args
     is_id _ _ _ = False
 
     arg_tys = tyConAppArgs (idType case_bndr)
-
-mkCase1 mode scrut bndr alts_ty alts = mkCase2 mode scrut bndr alts_ty alts
-
 
 --------------------------------------------------
 --      2. Scrutinee Constant Folding
