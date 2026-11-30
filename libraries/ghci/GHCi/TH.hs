@@ -96,6 +96,7 @@ import GHCi.Message
 import GHCi.RemoteTypes
 import GHC.Serialized
 
+import Control.Monad (join)
 import Control.Exception
 import Control.Monad.IO.Class (MonadIO (..))
 import Data.Binary
@@ -154,7 +155,7 @@ noLoc = TH.Loc "<no file>" "<no package>" "<no module>" (0,0) (0,0)
 
 -- | Send a 'THMessage' to GHC and return the result.
 ghcCmd :: Binary a => THMessage (THResult a) -> GHCiQ a
-ghcCmd m = GHCiQ $ \ sRef -> handleTHResult sRef =<< ghcCmdResult sRef m
+ghcCmd m = GHCiQ $ \ sRef -> handleTHResult sRef =<< join (ghcCmdResult sRef m)
 
 -- | Throws 'GHCiQException' on 'THException'.
 handleTHResult :: IORef QState -> THResult a -> IO a
@@ -165,10 +166,10 @@ handleTHResult sRef r = do
   THComplete res -> return res
 
 -- | Like 'ghcCmd' but returns the 'THResult a' as-is.
-ghcCmdResult :: Binary a => IORef QState -> THMessage (THResult a) -> IO (THResult a)
+ghcCmdResult :: Binary a => IORef QState -> THMessage (THResult a) -> IO (IO (THResult a))
 ghcCmdResult sRef m = do
   s <- readIORef sRef
-  remoteTHCall (qsPipe s) (qsInboxId s) m
+  remoteTHCall' (qsPipe s) (qsInboxId s) m
 
 
 instance MonadIO GHCiQ where
@@ -223,9 +224,10 @@ metaHandlersGHCiQ runInIO = TH.forceMetaHandlersArgs $ TH.MetaHandlers {
   , mAddTempFile = \suffix -> runInIO $ ghcCmd (AddTempFile suffix)
   , mAddTopDecls = \decls -> runInIO $ ghcCmd (AddTopDecls decls)
   , mAddForeignFilePath = \lang fp -> runInIO $ ghcCmd (AddForeignFilePath lang fp)
-  , mAddModFinalizer = \fin -> runInIO $ GHCiQ $ \sRef -> handleTHResult sRef =<< do
-      bracketOnError (mkRemoteRef fin) freeRemoteRef $
+  , mAddModFinalizer = \fin -> runInIO $ GHCiQ $ \sRef -> do
+      waitReply <- bracketOnError (mkRemoteRef fin) freeRemoteRef $
         ghcCmdResult sRef . AddModFinalizer
+      handleTHResult sRef =<< waitReply
   , mAddCorePlugin = \str -> runInIO $ ghcCmd (AddCorePlugin str)
   , mGetQ = runInIO $ do
     s <- getState
