@@ -212,7 +212,7 @@ tryEval :: IO a -> IO (EvalResult a)
 tryEval io = do
   e <- try io
   case e of
-    Left ex -> return (EvalException (toSerializableException ex))
+    Left ex -> EvalException <$> toSerializableException ex
     Right a -> return (EvalSuccess a)
 
 --------------------------------------------------------------------------------
