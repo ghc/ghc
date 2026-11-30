@@ -475,9 +475,8 @@ def main() -> None:
       else:
         print("We need a bootstrap plan (plan-bootstrap.json) or a tarball containing bootstrap information")
         print("Perhaps pick an appropriate one from: ")
-        for child in Path(sys.path[0]).iterdir:
-          if child.match('plan-bootstrap-*.json'):
-            print(child)
+        for child in sorted(Path(sys.path[0]).glob('plan-bootstrap-*.json')):
+          print(child)
         sys.exit(1)
     info = read_bootstrap_info(args.deps)
 
