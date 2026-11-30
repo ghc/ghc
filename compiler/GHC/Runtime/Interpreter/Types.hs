@@ -69,6 +69,8 @@ import GHC.Runtime.Interpreter.Types.SymbolCache
 
 import Control.Concurrent
 import System.FilePath  ( stripExtension, (<.>) )
+import Data.IORef
+import System.Exit
 import System.Process   ( ProcessHandle, CreateProcess )
 import System.IO
 import GHC.Unit.Finder.Types (FinderCache, FinderOpts)
@@ -175,6 +177,7 @@ data InterpProcess = InterpProcess
 data InterpStatus inst
    = InterpPending       -- ^ Not spawned yet
    | InterpRunning !inst -- ^ Running
+   | InterpStopped !(IORef (Maybe ExitCode)) -- ^ Died already.
 
 -- | Configuration needed to spawn an external interpreter
 data IServConfig = IServConfig
