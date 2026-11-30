@@ -30,6 +30,7 @@ import GHC.Core.Utils   ( dumpIdInfoOfProgram, diffBinds, stripTicksE )
 import GHC.Core.Lint.Interactive ( interactiveInScope )
 import GHC.Core.Opt.Simplify ( simplifyExpr, simplifyPgm )
 import GHC.Core.Opt.Simplify.Monad
+import GHC.Core.Opt.Simplify.Env ( SimplMode(..) )
 import GHC.Core.Opt.Monad
 import GHC.Core.Opt.Pipeline.Types
 import GHC.Core.Opt.FloatIn      ( floatInwards )
@@ -156,16 +157,26 @@ getCoreToDo dflags hpt_rule_base extra_vars
     maybe_strictness_before _
       = CoreDoNothing
 
-    simpl_phase phase name iter
+    simpl_phase phase name iter = simpl_mode phase (initSimplMode dflags phase name) iter
+
+    simpl_mode phase mode iter
       = CoreDoPasses
       $   [ maybe_strictness_before phase
-          , CoreDoSimplify $ initSimplifyOpts dflags extra_vars iter
-                             (initSimplMode dflags phase name) hpt_rule_base
+          , CoreDoSimplify $ initSimplifyOpts dflags extra_vars iter mode hpt_rule_base
           , maybe_rule_check phase ]
 
     -- Run GHC's internal simplification phase, after all rules have run.
     -- See Note [Compiler phases] in GHC.Types.Basic
-    simplify name = simpl_phase FinalPhase name max_iter
+    --
+    -- simplify_pre_ww: a FinalPhase run that precedes worker/wrapper
+    -- simplify:        a FinalPhase run that follows worker/wrapper; here we
+    --                  switch on sm_inline_con_joins.  See (DJ3) in
+    --                  Note [Duplicating join points] in GHC.Core.Opt.Simplify.Iteration
+    simplify_pre_ww name = simpl_phase FinalPhase name max_iter
+    simplify name = simpl_mode FinalPhase
+                               ((initSimplMode dflags FinalPhase name)
+                                   { sm_inline_con_joins = True })
+                               max_iter
 
     -- initial simplify: mk specialiser happy: minimum effort please
     -- See Note [Inline in InitialPhase]
@@ -261,7 +272,7 @@ getCoreToDo dflags hpt_rule_base extra_vars
 
         runWhen call_arity $ CoreDoPasses
             [ CoreDoCallArity
-            , simplify "post-call-arity"
+            , simplify_pre_ww "post-call-arity"
             ],
 
         -- Strictness analysis

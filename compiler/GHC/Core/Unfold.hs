@@ -341,16 +341,19 @@ calcUnfoldingGuidance
         :: UnfoldingOpts
         -> Bool          -- Definitely a top-level, bottoming binding
         -> Bool          -- True <=> join point
+        -> Bool          -- True <=> inline data-constructor join points
+                         --          Relevant only for join points;
+                         --          see `uncondInlineJoin`
         -> CoreExpr      -- Expression to look at
         -> UnfoldingGuidance
-calcUnfoldingGuidance opts is_top_bottoming is_join (Tick t expr)
+calcUnfoldingGuidance opts is_top_bottoming is_join inl_con_joins (Tick t expr)
   | not (tickishIsCode t)  -- non-code ticks don't matter for unfolding
-  = calcUnfoldingGuidance opts is_top_bottoming is_join expr
-calcUnfoldingGuidance opts is_top_bottoming is_join expr
+  = calcUnfoldingGuidance opts is_top_bottoming is_join inl_con_joins expr
+calcUnfoldingGuidance opts is_top_bottoming is_join inl_con_joins expr
   = case sizeExpr opts bOMB_OUT_SIZE val_bndrs body of
       TooBig -> UnfNever
       SizeIs size cased_bndrs scrut_discount
-        | uncondInline is_join expr bndrs n_val_bndrs body size
+        | uncondInline is_join inl_con_joins expr n_val_bndrs body size
         -> UnfWhen { ug_unsat_ok = unSaturatedOk
                    , ug_boring_ok =  boringCxtOk
                    , ug_arity = n_val_bndrs }   -- Note [INLINE for small functions]
@@ -495,66 +498,40 @@ Things to note:
     Note [Top level and postInlineUnconditionally]
 -}
 
-uncondInline :: Bool -> CoreExpr -> [Var] -> Arity -> CoreExpr -> Int -> Bool
+uncondInline :: Bool    -- True <=> join point
+             -> Bool    -- True <=> inline data-constructor join points
+             -> CoreExpr -> Arity -> CoreExpr -> Int -> Bool
 -- Inline unconditionally if there no size increase
 -- Size of call is arity (+1 for the function)
 -- See Note [INLINE for small functions]
-uncondInline is_join rhs bndrs arity body size
-  | is_join   = uncondInlineJoin bndrs body
+uncondInline is_join inl_con_joins rhs arity body size
+  | is_join   = uncondInlineJoin inl_con_joins body
   | arity > 0 = size <= 10 * (arity + 1) -- See Note [INLINE for small functions] (1)
   | otherwise = exprIsTrivial rhs        -- See Note [INLINE for small functions] (4)
 
-uncondInlineJoin :: [Var] -> CoreExpr -> Bool
+uncondInlineJoin :: Bool        -- True <=> inline data-constructor join points
+                 -> CoreExpr -> Bool
 -- See Note [Duplicating join points] point (DJ3) in GHC.Core.Opt.Simplify.Iteration
-uncondInlineJoin bndrs body
-
-  -- (DJ3)(a)
-  | exprIsTrivial body
-  = True   -- Nullary constructors, literals
-
-  -- (DJ3)(b) and (DJ3)(c) combined
-  | indirectionOrAppWithoutFVs
-  = True
-
-  | otherwise
-  = False
-
+uncondInlineJoin inl_con_joins body
+  | exprIsTrivial body = True     -- (DJ3)(a): nullary constructors, literals
+  | inl_con_joins
+  , isConAppJoinBody body = True  -- (DJ3)(c): $j x = K x, but only after worker/wrapper
+  | otherwise          = go body  -- (DJ3)(b): $j1 x = $j2 y x |> co
   where
-    -- (DJ3)(b):
-    -- - $j1 x = $j2 y x |> co  -- YES, inline indirection regardless of free vars
-    -- (DJ3)(c):
-    -- - $j1 x y = K y x |> co  -- YES, inline!
-    -- - $j2 x = K f x          -- No, don't! (because f is free)
-    indirectionOrAppWithoutFVs = go False body
+    go (App f a)  = exprIsTrivial a && go f
+    go (Var v)    = isJoinId v    -- Indirection to another join point
+    go (Cast e _) = go e
+    go (Tick _ e) = go e
+    go _          = False
 
-    go !seen_fv (App f a)
-      | Just has_fv <- go_arg a
-                          = go (seen_fv || has_fv) f
-      | otherwise         = False       -- Not trivial
-    go seen_fv (Var v)
-      | isJoinId v        = True        -- Indirection to another join point; always inline
-      | isDataConId v     = not seen_fv -- e.g. $j a b = K a b
-      | v `elem` bndrs    = not seen_fv -- e.g. $j a b = b a
-    go seen_fv (Cast e _) = go seen_fv e
-    go seen_fv (Tick _ e) = go seen_fv e
-    go _ _                = False
-
-    -- go_arg returns:
-    --  - `Nothing` if arg is not trivial
-    --  - `Just True` if arg is trivial but contains free var, literal, or constructor
-    --  - `Just False` if arg is trivial without free vars
-    go_arg (Type {})     = Just False
-    go_arg (Coercion {}) = Just False
-    go_arg (Lit l)
-      | litIsTrivial l   = Just True    -- e.g. $j x = $j2 x 7 YES, but $j x = K x 7 NO
-      | otherwise        = Nothing
-    go_arg (App f a)
-      | isTyCoArg a      = go_arg f     -- e.g. $j f = K (f @a)
-      | otherwise        = Nothing
-    go_arg (Cast e _)    = go_arg e
-    go_arg (Tick _ e)    = go_arg e
-    go_arg (Var f)       = Just $! f `notElem` bndrs
-    go_arg _             = Nothing
+isConAppJoinBody :: CoreExpr -> Bool
+-- True of (K a1 .. an), where the ai are trivial,
+-- perhaps wrapped in casts and ticks
+isConAppJoinBody (App f a)  = exprIsTrivial a && isConAppJoinBody f
+isConAppJoinBody (Cast e _) = isConAppJoinBody e
+isConAppJoinBody (Tick _ e) = isConAppJoinBody e
+isConAppJoinBody (Var v)    = isDataConWorkId v
+isConAppJoinBody _          = False
 
 
 sizeExpr :: UnfoldingOpts

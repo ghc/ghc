@@ -1023,6 +1023,7 @@ add_info env old_bndr top_level new_rhs new_bndr
                                     (isTopLevel top_level)
                                     False -- may be bottom or not
                                     False -- Not a join point
+                                    False
                                     new_rhs Nothing
 
 wrapLet :: Maybe (Id,CoreExpr) -> CoreExpr -> CoreExpr
