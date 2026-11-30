@@ -2801,15 +2801,25 @@ exitScheduler (bool wait_foreign USED_IF_THREADS)
 {
     Task *task = newBoundTask();
 
+    // We need to ensure we are INTERRUPTING
+    // before we can stop the nonmoving GC.
+    if (getSchedState() < SCHED_INTERRUPTING) {
+        setSchedState(SCHED_INTERRUPTING);
+    }
+
+    // TODO: comment
+    // The non-moving GC needs to be stopped
+    // so that it cannot race/deadlock with the shutdown process.
+    nonmovingStop();
+
     // If we haven't killed all the threads yet, do it now.
     if (getSchedState() < SCHED_SHUTTING_DOWN) {
-        setSchedState(SCHED_INTERRUPTING);
         Capability *cap = task->cap;
         waitForCapability(&cap,task);
         scheduleDoGC(&cap,task,true,false,false,true);
         ASSERT(task->incall->tso == NULL);
         releaseCapability(cap);
-    }
+    } 
     ASSERT(getSchedState() == SCHED_SHUTTING_DOWN);
 
     shutdownCapabilities(task, wait_foreign);

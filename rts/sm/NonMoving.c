@@ -591,6 +591,7 @@ static void nonmovingInitAllocators(void);
 
 static void nonmovingInitConcurrentWorker(void);
 static void nonmovingStartConcurrentMark(MarkQueue *roots);
+static void nonmovingStopConcurrentWorker(void);
 static void nonmovingExitConcurrentWorker(void);
 
 // Add a segment to the free list.
@@ -754,9 +755,18 @@ void nonmovingInit(void)
     nonmovingMarkInit();
 }
 
+// Disable the nonmoving GC as part of the shut down procedure.
+void nonmovingStop(void)
+{
+    if (! RtsFlags.GcFlags.useNonmoving) return;
+    nonmovingStopConcurrentWorker();
+}
+
+// Destroy the nonmoving GC's state.
 void nonmovingExit(void)
 {
     if (! RtsFlags.GcFlags.useNonmoving) return;
+    nonmovingStopConcurrentWorker();
     nonmovingExitConcurrentWorker();
 }
 
@@ -989,6 +999,7 @@ static bool nonmovingMarkThreadsWeaks(MarkBudget *budget, MarkQueue *mark_queue)
 #if !defined(THREADED_RTS)
 
 static void nonmovingInitConcurrentWorker(void) {}
+static void nonmovingStopConcurrentWorker(void) {}
 static void nonmovingExitConcurrentWorker(void) {}
 
 static void STG_NORETURN nonmovingStartConcurrentMark(MarkQueue *roots STG_UNUSED)
@@ -1068,10 +1079,13 @@ static void nonmovingInitConcurrentWorker(void)
     RELEASE_LOCK(&concurrent_coll_lock);
 }
 
-static void nonmovingExitConcurrentWorker(void)
+// TODO: comment
+static void nonmovingStopConcurrentWorker(void)
 {
     debugTrace(DEBUG_nonmoving_gc,
                "waiting for nonmoving collector thread to terminate");
+    // TODO: comment
+    ASSERT(getSchedState() >= SCHED_INTERRUPTING);
     ACQUIRE_LOCK(&concurrent_coll_lock);
     while (concurrent_worker_state != CONCURRENT_WORKER_STOPPED) {
         stop_concurrent_worker = true;
@@ -1079,7 +1093,11 @@ static void nonmovingExitConcurrentWorker(void)
         waitCondition(&concurrent_coll_finished_cond, &concurrent_coll_lock);
     }
     RELEASE_LOCK(&concurrent_coll_lock);
+}
 
+// TODO: comment
+static void nonmovingExitConcurrentWorker(void)
+{
     closeMutex(&concurrent_coll_lock);
     closeCondition(&start_concurrent_mark_cond);
     closeCondition(&concurrent_coll_finished_cond);
