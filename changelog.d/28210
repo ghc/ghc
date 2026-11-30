@@ -1,0 +1,9 @@
+section: rts
+synopsis: Avoid intermittent hangs at RTS shutdown with the non-moving GC 
+description:
+  We fix a source of intermittent hangs at RTS shutdown when using the
+  non-moving GC.  In the past, we could get a deadlock if the non-moving
+  GC's mark thread and RTS shutdown raced to grab all capabilities.
+  Now we stop the mark thread before doing this as part of RTS shutdown.
+mrs: !17116
+issues: #28210
