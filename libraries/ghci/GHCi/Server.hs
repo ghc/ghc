@@ -105,7 +105,8 @@ servWithCustom verbose hook pipe restore customHandler = do
       -- reported as a different exception type.
       ignorePipeClosedException = \case
         ReplyWritingError e
-          | Just _ <- fromException @PipeClosedException e
+          | Just e' <- fromException @PipeClosedException e
+          , Nothing <- inner e'
           -> pure ()
           | otherwise
           -> throwIO e
