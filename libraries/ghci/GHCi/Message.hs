@@ -28,7 +28,7 @@ module GHCi.Message
   , getMessage, putMessage, getTHMessage, putTHMessage
 
   , Pipe(..), mkPipeFromHandles, mkPipeFromContinuations, closePipe, isPipeOpen
-  , remoteCall, remoteCallInterleaving, remoteTHCall
+  , remoteCall, remoteCallInterleaving, remoteTHCall, remoteTHCall'
   , handleRemoteCall, handleRemoteTHCall, writeReply
   , RemoteProcessException(..), PipeClosedException(..)
   , disposeTHMessage
@@ -803,6 +803,11 @@ handleRemoteCall pipe hook k =
 remoteTHCall :: Binary a => Pipe -> InboxId -> THMessage a -> IO a
 remoteTHCall pipe ii msg = either throwIO (pure . runGet get) =<< remoteAsyncReq pipe (putTHMessage msg) (Just ii) (disposeTHMessage msg)
 
+remoteTHCall' :: Binary a => Pipe -> InboxId -> THMessage a -> IO (IO a)
+remoteTHCall' pipe ii msg =
+  remoteAsyncReqWithResponse pipe (putTHMessage msg) (Just ii) >>= \case
+    NotWritten e -> throwIO e
+    x -> pure $ mask_ $ either throwIO (pure . runGet get) =<< getAsyncReqReply (pure ()) (disposeTHMessage msg . fmap (runGet get)) x
 
 disposeTHMessage :: THMessage a -> Either SomeException LB.ByteString -> IO ()
 -- TODO: setup THMessage cleanups, even though atm there's none.
