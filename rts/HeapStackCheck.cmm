@@ -156,19 +156,32 @@ stg_gc_noregs
                 ret = ThreadYielding;
                 goto scheduler;
         }
-        if (HpAlloc <= BLOCK_SIZE
-            && bdescr_link(CurrentNursery) != NULL) {
+        if (HpAlloc <= BLOCK_SIZE) (likely: True) {
             goto alloc_one_block;
         } else {
-            ret = HeapOverflow;
-            goto scheduler;
+            goto alloc_large_block;
         }
     } else {
         ret = StackOverflow;
         goto scheduler;
     }
 
+  alloc_large_block:
+    CLOSE_NURSERY();
+    CBool got_it;
+    (got_it) = ccall threadHeapOverflowLargeAlloc(MyCapability() "ptr", HpAlloc);
+    if (got_it == 0 :: CBool) {
+        ret = HeapOverflow;
+        goto scheduler;
+    } else {
+        goto continue_or_yield;
+    }
+
   alloc_one_block:
+    if (bdescr_link(CurrentNursery) == NULL) {
+        ret = HeapOverflow;
+        goto scheduler;
+    }
     CLOSE_NURSERY();
     Capability_total_allocated(MyCapability()) =
       Capability_total_allocated(MyCapability()) +

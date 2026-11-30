@@ -149,7 +149,6 @@ static void scheduleActivateSpark(Capability *cap);
 #endif
 static void schedulePostRunThreadCheckSTM(Capability *cap, StgTSO *t);
 static void schedulePostRunThreadCheckAllocLimit(Capability *cap, StgTSO *t);
-static bool scheduleHandleHeapOverflow( Capability *cap, StgTSO *t );
 static bool scheduleHandleYield( StgTSO *t, uint32_t prev_what_next );
 static void scheduleHandleThreadBlocked( StgTSO *t );
 static bool scheduleHandleThreadFinished( Capability *cap, Task *task,
@@ -539,6 +538,8 @@ schedule (Capability *initialCapability, Task *task)
 
       switch (ret) {
       case HeapOverflow:
+          ASSERT(doYouWantToGC(cap) || cap->r.rNursery->n_blocks == 1);
+
           if (RELAXED_LOAD_ALWAYS(&cap->r.rHpLim) == NULL ||
                   RELAXED_LOAD_ALWAYS(&cap->context_switch)) {
               // Sometimes we miss a context switch, e.g. when calling
@@ -551,14 +552,9 @@ schedule (Capability *initialCapability, Task *task)
               pushOnRunQueue(cap,t);
           }
 
-          // Service any large block request. If we still want to GC, try to
-          // grab a new nursery and if that fails then we really want to GC.
-          if (scheduleHandleHeapOverflow(cap,t)) {
-              if (doYouWantToGC(cap)) {
-                  if (!tryGrabNewNursery(cap)) {
-                      ready_to_gc = true;
-                  }
-              }
+          // Try to grab a new nursery. If that fails then we really want to GC.
+          if (!tryGrabNewNursery(cap)) {
+              ready_to_gc = true;
           }
           break;
 
@@ -1059,81 +1055,6 @@ static void schedulePostRunThreadCheckAllocLimit (Capability *cap, StgTSO *t)
         }
 
     }
-}
-
-/* -----------------------------------------------------------------------------
- * Handle a thread that returned to the scheduler with ThreadHeapOverflow
- * -------------------------------------------------------------------------- */
-
-static bool
-scheduleHandleHeapOverflow( Capability *cap, StgTSO *t USED_IF_DEBUG)
-{
-    // did the task ask for a large block?
-    if (cap->r.rHpAlloc > BLOCK_SIZE) {
-        // if so, get one and push it on the front of the nursery.
-        bdescr *bd;
-        W_ blocks;
-
-        blocks = (W_)BLOCK_ROUND_UP(cap->r.rHpAlloc) / BLOCK_SIZE;
-
-        if (blocks > BLOCKS_PER_MBLOCK) {
-            barf("allocation of %ld bytes too large (GHC should have complained at compile-time)", (long)cap->r.rHpAlloc);
-        }
-
-#if defined(DEBUG)
-        debugTrace(DEBUG_sched,
-                   "--<< thread %" FMT_StgThreadID " (%s) stopped: "
-                   "requesting a large block (size %" FMT_Word ")\n",
-                   t->id, what_next_strs[t->what_next], blocks);
-#endif
-
-        // don't do this if the nursery is (nearly) full, we'll GC first.
-        if (cap->r.rCurrentNursery->link != NULL ||
-            cap->r.rNursery->n_blocks == 1) {  // paranoia to prevent
-                                               // infinite loop if the
-                                               // nursery has only one
-                                               // block.
-
-            bd = allocGroupOnNode_lock(cap->node,blocks);
-            cap->r.rNursery->n_blocks += blocks;
-
-            // link the new group after CurrentNursery
-            dbl_link_insert_after(bd, cap->r.rCurrentNursery);
-
-            // initialise it as a nursery block.  We initialise the
-            // step, gen_no, and flags field of *every* sub-block in
-            // this large block, because this is easier than making
-            // sure that we always find the block head of a large
-            // block whenever we call Bdescr() (eg. evacuate() and
-            // isAlive() in the GC would both have to do this, at
-            // least).
-            {
-                bdescr *x;
-                for (x = bd; x < bd + blocks; x++) {
-                    initBdescr(x,g0,g0);
-                    x->free = x->start;
-                    x->flags = 0;
-                }
-            }
-
-            // This assert can be a killer if the app is doing lots
-            // of large block allocations.
-            IF_DEBUG(sanity, checkNurserySanity(cap->r.rNursery));
-
-            // now update the nursery to point to the new block
-            finishedNurseryBlock(cap, cap->r.rCurrentNursery);
-            cap->r.rCurrentNursery = bd;
-
-            // we might be unlucky and have another thread get on the
-            // run queue before us and steal the large block, but in that
-            // case the thread will just end up requesting another large
-            // block.
-            return false;  /* not actually GC'ing */
-        }
-    }
-
-    return true;
-    /* actual GC is done at the end of the while loop in schedule() */
 }
 
 /* -----------------------------------------------------------------------------
