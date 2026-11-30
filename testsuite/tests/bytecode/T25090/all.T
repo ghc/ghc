@@ -4,7 +4,7 @@
 # the warning is added to the expected stderr for debugged builds.
 def test_T25090(name):
     assert_warn_spec = {'stderr': 'T25090-debug.stderr'}
-    extra_specs = assert_warn_spec if name == 'T25090a' and compiler_debugged() else {}
+    extra_specs = assert_warn_spec if name in ('T25090a', 'T25090c') and compiler_debugged() else {}
     return test(name,
      [extra_files(['A.hs', 'B.hs', 'C.hs-boot', 'C.hs', 'D.hs']),
       req_th,
@@ -16,3 +16,4 @@ def test_T25090(name):
 
 test_T25090('T25090a')
 test_T25090('T25090b')
+test_T25090('T25090c')
