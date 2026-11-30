@@ -64,6 +64,8 @@ initSimplMode dflags phase name = SimplMode
   , sm_eta_expand = gopt Opt_DoLambdaEtaExpansion dflags
   , sm_cast_swizzle = True
   , sm_inline = True
+  , sm_inline_con_joins = False   -- Switched on after worker/wrapper;
+                                  -- see `simplify` in GHC.Core.Opt.Pipeline
   , sm_uf_opts = unfoldingOpts dflags
   , sm_case_case = True
   , sm_pre_inline = gopt Opt_SimplPreInlining dflags
