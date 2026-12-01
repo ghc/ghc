@@ -2011,7 +2011,8 @@ nodeScore !env new_bndr lb_deps
     -- Data structures are more important than INLINE pragmas
     -- so that dictionary/method recursion unravels
 
-  | CoreUnfolding { uf_guidance = UnfWhen {} } <- old_unf
+  | CoreUnfolding { uf_guidance = guidance } <- old_unf
+  , alwaysInlineGuidance guidance
   = mk_score 6
 
   | is_con_app rhs   -- Data types help with cases:

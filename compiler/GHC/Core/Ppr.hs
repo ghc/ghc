@@ -741,6 +741,7 @@ showAttributes stuff
 
 instance Outputable UnfoldingGuidance where
     ppr UnfNever  = text "NEVER"
+    ppr (UnfJoin fl) = text "JOIN" <> parens (ppr fl)
     ppr (UnfWhen { ug_arity = arity, ug_unsat_ok = unsat_ok, ug_boring_ok = boring_ok })
       = text "ALWAYS_IF" <>
         parens (text "arity="     <> int arity    <> comma <>
@@ -751,6 +752,12 @@ instance Outputable UnfoldingGuidance where
                brackets (hsep (map int cs)),
                int size,
                int discount ]
+
+instance Outputable JoinFlavour where
+    ppr TrivialJoin = text "Trivial"
+    ppr ConAppJoin  = text "ConApp"
+    ppr ExitJoin    = text "Exit"
+    ppr FreshJoin   = text "Fresh"
 
 instance Outputable Unfolding where
   ppr NoUnfolding                = text "No unfolding"

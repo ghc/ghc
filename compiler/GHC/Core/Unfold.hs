@@ -31,7 +31,7 @@ module GHC.Core.Unfold (
         updateVeryAggressive, updateCaseScaling,
         updateCaseThreshold, updateReportPrefix,
 
-        inlineBoringOk, calcUnfoldingGuidance,
+        inlineBoringOk, calcUnfoldingGuidance, calcJoinUnfoldingGuidance,
         uncondInlineJoin
     ) where
 
@@ -337,23 +337,64 @@ isValFun (Lam b e) | isRuntimeVar b = True
                    | otherwise      = isValFun e
 isValFun _                          = False
 
+calcJoinUnfoldingGuidance
+        :: UnfoldingOpts
+        -> Bool          -- True <=> inline data-constructor join points
+                         --          See `uncondInlineJoin`
+        -> Bool          -- True <=> exit join point
+        -> JoinArity
+        -> CoreExpr      -- RHS of the join point
+        -> UnfoldingGuidance
+-- Unfolding guidance for a join point
+-- See Note [Unfolding guidance for join points] in GHC.Core
+calcJoinUnfoldingGuidance opts inl_con_joins is_exit join_arity rhs
+  | is_exit                     = UnfJoin ExitJoin
+  | Just body <- mb_body
+  , uncondInlineJoin inl_con_joins body = UnfJoin TrivialJoin
+  | Just body <- mb_body
+  , isConAppJoinBody body       = UnfJoin ConAppJoin
+  | otherwise                   = calcGuidance opts False True rhs
+  where
+    -- Strip off exactly join_arity lambdas; the body may itself be a lambda
+    -- e.g.  join j x = \y. K x y   -- Join arity 1
+    -- Here the body is (\y. K x y), not (K x y)
+    mb_body = go join_arity rhs
+    go 0 e         = Just e
+    go n (Lam _ e) = go (n-1) e
+    go _ _         = Nothing
+
+isConAppJoinBody :: CoreExpr -> Bool
+-- True of (K a1 .. an), where the ai are trivial,
+-- perhaps wrapped in casts and ticks
+isConAppJoinBody (App f a)  = exprIsTrivial a && isConAppJoinBody f
+isConAppJoinBody (Cast e _) = isConAppJoinBody e
+isConAppJoinBody (Tick _ e) = isConAppJoinBody e
+isConAppJoinBody (Var v)    = isDataConWorkId v
+isConAppJoinBody _          = False
+
 calcUnfoldingGuidance
         :: UnfoldingOpts
         -> Bool          -- Definitely a top-level, bottoming binding
-        -> Bool          -- True <=> join point
-        -> Bool          -- True <=> inline data-constructor join points
-                         --          Relevant only for join points;
-                         --          see `uncondInlineJoin`
         -> CoreExpr      -- Expression to look at
         -> UnfoldingGuidance
-calcUnfoldingGuidance opts is_top_bottoming is_join inl_con_joins (Tick t expr)
+-- Not for join points: see calcJoinUnfoldingGuidance
+calcUnfoldingGuidance opts is_top_bottoming expr
+  = calcGuidance opts is_top_bottoming False expr
+
+calcGuidance :: UnfoldingOpts
+             -> Bool     -- Definitely a top-level, bottoming binding
+             -> Bool     -- True <=> join point: never use uncondInline,
+                         --   which is for functions
+             -> CoreExpr -> UnfoldingGuidance
+calcGuidance opts is_top_bottoming is_join (Tick t expr)
   | not (tickishIsCode t)  -- non-code ticks don't matter for unfolding
-  = calcUnfoldingGuidance opts is_top_bottoming is_join inl_con_joins expr
-calcUnfoldingGuidance opts is_top_bottoming is_join inl_con_joins expr
+  = calcGuidance opts is_top_bottoming is_join expr
+calcGuidance opts is_top_bottoming is_join expr
   = case sizeExpr opts bOMB_OUT_SIZE val_bndrs body of
       TooBig -> UnfNever
       SizeIs size cased_bndrs scrut_discount
-        | uncondInline is_join inl_con_joins expr n_val_bndrs body size
+        | not is_join
+        , uncondInline expr n_val_bndrs size
         -> UnfWhen { ug_unsat_ok = unSaturatedOk
                    , ug_boring_ok =  boringCxtOk
                    , ug_arity = n_val_bndrs }   -- Note [INLINE for small functions]
@@ -498,14 +539,12 @@ Things to note:
     Note [Top level and postInlineUnconditionally]
 -}
 
-uncondInline :: Bool    -- True <=> join point
-             -> Bool    -- True <=> inline data-constructor join points
-             -> CoreExpr -> Arity -> CoreExpr -> Int -> Bool
+uncondInline :: CoreExpr -> Arity -> Int -> Bool
 -- Inline unconditionally if there no size increase
 -- Size of call is arity (+1 for the function)
 -- See Note [INLINE for small functions]
-uncondInline is_join inl_con_joins rhs arity body size
-  | is_join   = uncondInlineJoin inl_con_joins body
+-- Not for join points: see calcJoinUnfoldingGuidance
+uncondInline rhs arity size
   | arity > 0 = size <= 10 * (arity + 1) -- See Note [INLINE for small functions] (1)
   | otherwise = exprIsTrivial rhs        -- See Note [INLINE for small functions] (4)
 
@@ -523,15 +562,6 @@ uncondInlineJoin inl_con_joins body
     go (Cast e _) = go e
     go (Tick _ e) = go e
     go _          = False
-
-isConAppJoinBody :: CoreExpr -> Bool
--- True of (K a1 .. an), where the ai are trivial,
--- perhaps wrapped in casts and ticks
-isConAppJoinBody (App f a)  = exprIsTrivial a && isConAppJoinBody f
-isConAppJoinBody (Cast e _) = isConAppJoinBody e
-isConAppJoinBody (Tick _ e) = isConAppJoinBody e
-isConAppJoinBody (Var v)    = isDataConWorkId v
-isConAppJoinBody _          = False
 
 
 sizeExpr :: UnfoldingOpts
