@@ -155,13 +155,6 @@ pprBlockEndLabel :: IsLine doc => Platform -> CLabel -- ^ Block name
 pprBlockEndLabel platform lbl =
     pprAsmLabel platform (mkAsmTempEndLabel lbl) <> colon
 
--- | Output the ELF .size directive.
-pprSizeDecl :: IsDoc doc => Platform -> CLabel -> doc
-pprSizeDecl platform lbl
- = if osElfTarget (platformOS platform)
-   then line (text "\t.size" <+> pprAsmLabel platform lbl <> text ", .-" <> pprAsmLabel platform lbl)
-   else empty
-
 pprBasicBlock :: IsDoc doc => NCGConfig -> LabelMap RawCmmStatics -> NatBasicBlock Instr -> doc
 pprBasicBlock config info_env (BasicBlock blockid instrs)
   = maybe_infotable $
@@ -226,17 +219,6 @@ pprData config (CmmUninitialised bytes)
          else text ".skip "  <> int bytes
 
 pprData config (CmmStaticLit lit) = pprDataItem config lit
-
-pprGloblDecl :: IsDoc doc => Platform -> CLabel -> doc
-pprGloblDecl platform lbl
-  | not (externallyVisibleCLabel lbl) = empty
-  | otherwise = line (text ".globl " <> pprAsmLabel platform lbl)
-
-pprLabel :: IsDoc doc => Platform -> CLabel -> doc
-pprLabel platform lbl =
-   pprGloblDecl platform lbl
-   $$ pprTypeDecl platform lbl
-   $$ line (pprAsmLabel platform lbl <> colon)
 
 pprAlign :: IsDoc doc => Platform -> Alignment -> doc
 pprAlign platform alignment

@@ -71,12 +71,6 @@ pprNatCmmDecl config proc@(CmmProc top_info lbl _ (ListGraph blocks)) =
 {-# SPECIALIZE pprNatCmmDecl :: NCGConfig -> NatCmmDecl RawCmmStatics Instr -> SDoc #-}
 {-# SPECIALIZE pprNatCmmDecl :: NCGConfig -> NatCmmDecl RawCmmStatics Instr -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 
-pprLabel :: IsDoc doc => Platform -> CLabel -> doc
-pprLabel platform lbl =
-   pprGloblDecl platform lbl
-   $$ pprTypeDecl platform lbl
-   $$ line (pprAsmLabel platform lbl <> char ':')
-
 -- | Print appropriate alignment for the given section type.
 pprAlignForSection :: IsDoc doc => Platform -> SectionType -> doc
 pprAlignForSection _platform _seg
@@ -105,13 +99,6 @@ pprSectionAlign config sec@(Section seg suffix) =
       = line (pprCOFFComdatKey platform suffix <> colon)
       | otherwise
       = empty
-
--- | Output the ELF .size directive.
-pprSizeDecl :: IsDoc doc => Platform -> CLabel -> doc
-pprSizeDecl platform lbl
- = if osElfTarget (platformOS platform)
-   then line (text "\t.size" <+> pprAsmLabel platform lbl <> text ", .-" <> pprAsmLabel platform lbl)
-   else empty
 
 pprBasicBlock :: IsDoc doc => Platform -> {- dwarf enabled -} Bool -> LabelMap RawCmmStatics -> NatBasicBlock Instr
               -> doc
@@ -178,11 +165,6 @@ pprData platform (CmmUninitialised bytes)
                 else text ".skip "  <> int bytes
 
 pprData platform (CmmStaticLit lit) = pprDataItem platform lit
-
-pprGloblDecl :: IsDoc doc => Platform -> CLabel -> doc
-pprGloblDecl platform lbl
-  | not (externallyVisibleCLabel lbl) = empty
-  | otherwise = line (text "\t.globl " <> pprAsmLabel platform lbl)
 
 pprDataItem :: IsDoc doc => Platform -> CmmLit -> doc
 pprDataItem platform lit

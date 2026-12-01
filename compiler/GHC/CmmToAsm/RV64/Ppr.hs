@@ -70,12 +70,6 @@ pprNatCmmDecl config proc@(CmmProc top_info lbl _ (ListGraph blocks)) =
 {-# SPECIALIZE pprNatCmmDecl :: NCGConfig -> NatCmmDecl RawCmmStatics Instr -> SDoc #-}
 {-# SPECIALIZE pprNatCmmDecl :: NCGConfig -> NatCmmDecl RawCmmStatics Instr -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 
-pprLabel :: (IsDoc doc) => Platform -> CLabel -> doc
-pprLabel platform lbl =
-  pprGloblDecl platform lbl
-    $$ pprTypeDecl platform lbl
-    $$ line (pprAsmLabel platform lbl <> char ':')
-
 pprAlign :: (IsDoc doc) => Alignment -> doc
 pprAlign alignment =
   -- "The .align directive for RISC-V is an alias to .p2align, which aligns to a
@@ -121,15 +115,6 @@ pprBlockEndLabel ::
   doc
 pprBlockEndLabel platform lbl =
   pprAsmLabel platform (mkAsmTempEndLabel lbl) <> colon
-
--- | Output the ELF .size directive (if needed.)
-pprSizeDecl :: (IsDoc doc) => Platform -> CLabel -> doc
-pprSizeDecl platform lbl
-  | osElfTarget (platformOS platform) =
-      line $ text "\t.size" <+> asmLbl <> text ", .-" <> asmLbl
-  where
-    asmLbl = pprAsmLabel platform lbl
-pprSizeDecl _ _ = empty
 
 pprBasicBlock ::
   (IsDoc doc) =>
@@ -205,11 +190,6 @@ pprData config (CmmUninitialised bytes) =
             then text ".space " <> int bytes
             else text ".skip " <> int bytes
 pprData config (CmmStaticLit lit) = pprDataItem config lit
-
-pprGloblDecl :: (IsDoc doc) => Platform -> CLabel -> doc
-pprGloblDecl platform lbl
-  | not (externallyVisibleCLabel lbl) = empty
-  | otherwise = line (text "\t.globl " <> pprAsmLabel platform lbl)
 
 pprDataItem :: (IsDoc doc) => NCGConfig -> CmmLit -> doc
 pprDataItem config lit =
