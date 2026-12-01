@@ -552,10 +552,7 @@ schedule (Capability *initialCapability, Task *task)
               pushOnRunQueue(cap,t);
           }
 
-          // Try to grab a new nursery. If that fails then we really want to GC.
-          if (!tryGrabNewNursery(cap)) {
-              ready_to_gc = true;
-          }
+          ready_to_gc = true;
           break;
 
       case StackOverflow:
