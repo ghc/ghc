@@ -96,6 +96,10 @@ def darwin(arch):
 windowsArtifact = PlatformSpec ( 'x86_64-windows'
                                , 'ghc-{version}-x86_64-unknown-mingw32' )
 
+def freebsd(n):
+    return PlatformSpec ( 'x86_64-freebsd{n}'.format(n=n)
+                        , 'ghc-{version}-x86_64-portbld-freebsd' )
+
 def fedora(n, arch='x86_64'):
     return linux_platform(arch, "{arch}-linux-fedora{n}".format(n=n,arch=arch))
 
@@ -194,6 +198,13 @@ def mk_new_yaml(release_mode, version, date, pipeline_type, job_map):
         eprint("\n=== " + platform.name + " " + ('=' * (75 - len(platform.name))))
         return mk_one_metadata(release_mode, version, job_map, mk_from_platform(pipeline_type, platform))
 
+    def mk_optional(platform):
+        info = job_mapping.get(platform.name, {}).get(pipeline_type)
+        if info is None or info['name'] not in job_map:
+            eprint(f"Skipping {platform.name}: no job in this pipeline")
+            return None
+        return mk(platform)
+
     # Here are all the bindists we can distribute
     ubuntu2204 = mk(ubuntu("22_04"))
     ubuntu2404 = mk(ubuntu("24_04"))
@@ -214,6 +225,7 @@ def mk_new_yaml(release_mode, version, date, pipeline_type, job_map):
     deb11_i386 = mk(debian(11, "i386"))
     deb12_i386 = mk(debian(12, "i386"))
     deb13_i386 = mk(debian(13, "i386"))
+    freebsd14 = mk_optional(freebsd(14))
 
     source = mk_one_metadata(release_mode, version, job_map, source_artifact)
     test = mk_one_metadata(release_mode, version, job_map, test_artifact)
@@ -242,6 +254,8 @@ def mk_new_yaml(release_mode, version, date, pipeline_type, job_map):
           , "Windows" : { "unknown_versioning" :  windows }
           , "Linux_Alpine" : { "unknown_versioning": alpine3_23 }
           }
+    if freebsd14:
+        a64["FreeBSD"] = { "unknown_versioning": freebsd14 }
 
     a32 = { "Linux_Debian": { "( >= 11 && < 12 )": deb11_i386
                             , "( >= 12 && < 13 )": deb12_i386
