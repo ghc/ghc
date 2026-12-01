@@ -18,7 +18,7 @@ module GHC.CmmToLlvm.Base (
         runLlvm, withClearVars, varLookup, varInsert,
         markStackReg, checkStackReg,
         funLookup, funInsert, getLlvmVer,
-        dumpIfSetLlvm, renderLlvm, markUsedVar, getUsedVars,
+        dumpIfSetLlvm, renderLlvm,
         ghcInternalFunctions, getPlatform, getConfig,
 
         getMetaUniqueId,
@@ -286,7 +286,6 @@ data LlvmEnv = LlvmEnv
   , envUniqMeta  :: UniqFM Unique MetaId   -- ^ Global metadata nodes
   , envFunMap    :: LlvmEnvMap       -- ^ Global functions so far, with type
   , envAliases   :: UniqSet LMString -- ^ Globals that we had to alias, see [Llvm Forward References]
-  , envUsedVars  :: [LlvmVar]        -- ^ Pointers to be added to llvm.compiler.used (see @cmmUsedLlvmGens@)
 
     -- the following get cleared for every function (see @withClearVars@)
   , envVarMap    :: LlvmEnvMap       -- ^ Local variables so far, with type
@@ -338,7 +337,6 @@ runLlvm logger cfg ver out us m = do
   where env = LlvmEnv { envFunMap    = emptyUFM
                       , envVarMap    = emptyUFM
                       , envStackRegs = []
-                      , envUsedVars  = []
                       , envAliases   = emptyUniqSet
                       , envVersion   = ver
                       , envConfig    = cfg
@@ -410,14 +408,6 @@ renderLlvm hdoc sdoc = do
     -- Dump, if requested
     dumpIfSetLlvm Opt_D_dump_llvm "LLVM Code" FormatLLVM sdoc
     return ()
-
--- | Marks a variable as "used"
-markUsedVar :: LlvmVar -> LlvmM ()
-markUsedVar v = modifyEnv $ \env -> env { envUsedVars = v : envUsedVars env }
-
--- | Return all variables marked as "used" so far
-getUsedVars :: LlvmM [LlvmVar]
-getUsedVars = getEnv envUsedVars
 
 -- | Saves that at some point we didn't know the type of the label and
 -- generated a reference to a type variable instead
@@ -564,11 +554,6 @@ aliasify (LMGlobal var val)
         defPtrVar = LMGlobalVar defLbl (LMPointer ty) link Nothing Nothing const
         aliasVar = LMGlobalVar lbl i8Ptr link Nothing Nothing Alias
         aliasVal = LMBitc (LMStaticPointer defPtrVar) i8Ptr
-
-    -- we need to mark the $def symbols as used so LLVM doesn't forget which
-    -- section they need to go in. This will vanish once we switch away from
-    -- mangling sections for TNTC.
-    markUsedVar defVar
 
     return [ LMGlobal defVar val
            , LMGlobal aliasVar (Just aliasVal)

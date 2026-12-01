@@ -10,4 +10,9 @@ description: {
   ELF symbol type ``function``, as with the native code generator. Previously
   the LLVM backend gave the type ``object`` to all of them. Some profiling
   tools use this type to find the code.
+
+  The LLVM backend no longer forces LLVM to keep all the data of a module.
+  LLVM can now remove data that the module does not export and does not use,
+  and the code that only this data refers to. Object files can become a
+  little smaller.
 }

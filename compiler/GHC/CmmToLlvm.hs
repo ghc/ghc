@@ -32,7 +32,6 @@ import GHC.Utils.BufHandle
 import GHC.Driver.DynFlags
 import GHC.Platform ( platformArch, Arch(..) )
 import GHC.Utils.Error
-import GHC.Data.FastString
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Utils.Logger
@@ -108,9 +107,6 @@ llvmCodeGen' cfg cmm_stream
         decls <- generateExternDecls
         renderLlvm (pprLlvmData cfg decls)
                    (pprLlvmData cfg decls)
-
-        -- Postamble
-        cmmUsedLlvmGens
 
         return a
 
@@ -263,39 +259,3 @@ mkCodeModelMeta codemodel =
     ModuleFlag MFBError "Code Model" (MetaLit $ LMIntLit n i32)
   where
     n = case codemodel of CMMedium -> 3 -- as of LLVM 8
-
--- -----------------------------------------------------------------------------
--- | Marks variables as used where necessary
---
-
-cmmUsedLlvmGens :: LlvmM ()
-cmmUsedLlvmGens = do
-
-  -- LLVM would discard variables that are internal and not obviously
-  -- used if we didn't provide these hints. This will generate a
-  -- definition of the form
-  --
-  --   @llvm.compiler.used = appending global [42 x i8*] [i8* bitcast <var> to i8*, ...]
-  --
-  -- Which is the LLVM way of protecting them against getting removed.
-  --
-  -- We used to emit @llvm.used, but it's too strong and results in
-  -- SHF_GNU_RETAIN section flag in the object, which prevents linker
-  -- gc-sections from working properly for LLVM backend (#26770).
-  -- @llvm.compiler.used serves a similar purpose that protects the
-  -- variable from being dropped by llc/opt, but it allows linker
-  -- gc-sections to work. See
-  -- https://llvm.org/docs/LangRef.html#the-llvm-compiler-used-global-variable
-  ivars <- getUsedVars
-  let cast x = LMBitc (LMStaticPointer (pVarLift x)) i8Ptr
-      ty     = LMArray (length ivars) i8Ptr
-      usedArray = LMStaticArray (map cast ivars) ty
-      sectName  = Just $ fsLit "llvm.metadata"
-      lmUsedVar = LMGlobalVar (fsLit "llvm.compiler.used") ty Appending sectName Nothing Constant
-      lmUsed    = LMGlobal lmUsedVar (Just usedArray)
-  if null ivars
-     then return ()
-     else do
-      cfg <- getConfig
-      renderLlvm (pprLlvmData cfg ([lmUsed], []))
-                 (pprLlvmData cfg ([lmUsed], []))
