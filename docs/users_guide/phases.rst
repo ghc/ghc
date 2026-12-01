@@ -1110,6 +1110,9 @@ for example).
     Object files linked into shared objects must be compiled with
     :ghc-flag:`-fPIC`, see :ref:`options-codegen`
 
+    The JavaScript backend does not support shared objects: a link with this
+    flag fails.
+
     When creating shared objects for Haskell packages, the shared object
     must be named properly, so that GHC recognizes the shared object
     when linking against this package.

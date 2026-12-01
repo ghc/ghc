@@ -12,7 +12,6 @@ test('T1407',
       unless(doing_ghci, skip),
       pre_cmd('$MAKE -s --no-print-directory compile_libT1407'),
       extra_hc_opts('-L"$PWD/T1407dir"'),
-      js_broken(22359),
       when(opsys('linux') and not ghc_dynamic(), fragile(20706))],
      makefile_test, [])
 

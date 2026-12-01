@@ -247,6 +247,8 @@ def req_dynamic_lib_support( name, opts ):
     '''
     if not config.supports_dynamic_libs:
         opts.expect = 'fail'
+    # JS backend doesn't support shared objects
+    js_skip(name, opts)
 
 def req_dynamic_hs( name, opts ):
     '''

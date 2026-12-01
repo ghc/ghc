@@ -1161,6 +1161,9 @@ getHCFilePackages filename =
 
 linkDynLibCheck :: Logger -> TmpFs -> DynFlags -> UnitEnv -> [String] -> [UnitId] -> IO ()
 linkDynLibCheck logger tmpfs dflags unit_env o_files dep_units = do
+  -- See Note [No -shared with the JavaScript backend]
+  when (platformArch (targetPlatform dflags) == ArchJavaScript) $
+    throwGhcExceptionIO (ProgramError "-shared is not supported by the JavaScript backend")
   when (haveRtsOptsFlags dflags) $
     logInfo logger
       $ withPprStyle defaultUserStyle
@@ -1168,6 +1171,24 @@ linkDynLibCheck logger tmpfs dflags unit_env o_files dep_units = do
       text "    Call hs_init_ghc() from your main() function to set these options.")
   linkDynLib logger tmpfs dflags unit_env o_files dep_units
 
+{- Note [No -shared with the JavaScript backend]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The JavaScript backend has no shared libraries: nothing can load the output of
+`-shared`. Thus linkDynLibCheck rejects a `-shared` link for this target.
+
+Only a link does this check. A command that does not link (e.g.
+`ghc -M -shared`) does not fail. `-shared` and `-no-link` set the same option,
+and the last one has effect: `ghc -shared -no-link` does not link, but
+`ghc -no-link -shared` links and fails.
+
+Without this check, linkDynLib gives the libraries of the dependency units
+(e.g. libHSbase.a) to emcc. These archives contain JavaScript objects and have
+no symbol index. Hence emcc runs `llvm-ranlib` on each of them in place before
+the link fails in wasm-ld. `llvm-ranlib` cannot add an index, but it writes the
+installed libraries of the compiler again (same contents, new modification
+time). The new modification time then makes later links relink for no reason
+("Linking Main [Library changed]").
+-}
 
 
 -- -----------------------------------------------------------------------------

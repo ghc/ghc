@@ -1,0 +1,10 @@
+section: js-backend
+synopsis: Reject a ``-shared`` link with the JavaScript backend
+description:
+  The JavaScript backend has no shared libraries, so a link with ``-shared``
+  is now an error. Before, the link always failed, but first ``emcc`` wrote
+  the installed libraries of the compiler again (same contents, new
+  modification time). Their new modification time made GHC relink other
+  programs for no reason.
+mrs: !17090
+issues: #28244

@@ -44,3 +44,8 @@ T25665:
 	'$(GHC_PKG)' --no-user-package-db -f T25665.package.conf register --force -v0 T25665.pkg
 	'$(TEST_HC)' $(TEST_HC_OPTS) -v0 -package-db T25665.package.conf -package t25665-lib T25665.hs
 	./T25665
+
+T28244:
+	'$(TEST_HC)' $(TEST_HC_OPTS) -shared -no-link T28244.c
+	! '$(TEST_HC)' $(TEST_HC_OPTS) -shared -no-hs-main T28244.c -o T28244.so 2> T28244.err
+	grep -c -- "-shared is not supported by the JavaScript backend" T28244.err
