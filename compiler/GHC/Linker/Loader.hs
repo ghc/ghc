@@ -48,17 +48,18 @@ import GHC.Settings
 import GHC.Platform
 import GHC.Platform.Ways
 
+import GHC.Driver.Config.Diagnostic
+import GHC.Driver.Downsweep
+import GHC.Driver.Env
 import GHC.Driver.Errors
 import GHC.Driver.Phases
-import GHC.Driver.Env
-import GHC.Driver.Session
 import GHC.Driver.Ppr
-import GHC.Driver.Config.Diagnostic
-import GHC.Driver.Config.Finder
+import GHC.Driver.Session
 
 import GHC.Tc.Utils.Monad hiding (reportDiagnostic)
 
 import GHC.Runtime.Interpreter
+import qualified GHC.Runtime.Interpreter as GHCi
 import GHCi.BreakArray
 import GHCi.RemoteTypes
 import GHC.Iface.Load
@@ -87,15 +88,15 @@ import GHC.Utils.Panic
 import GHC.Utils.Error
 import GHC.Utils.Logger
 import GHC.Utils.TmpFs
+import GHC.Utils.Exception
 
 import GHC.Unit.Env
 import GHC.Unit.Home.ModInfo
-import GHC.Unit.Home.PackageTable (hptLoadedByteCode)
 import GHC.Unit.Module
-import GHC.Unit.Module.ModNodeKey
 import GHC.Unit.Module.Graph
 import GHC.Unit.Module.ModIface
 import GHC.Unit.State as Packages
+import GHC.Unit.Home.Graph (lookupHug, lookupHugByModule, unitEnv_foldWithKey)
 
 import GHC.Data.FastString
 import qualified GHC.Data.ShortText as ST
@@ -113,6 +114,8 @@ import Data.Array
 import Data.ByteString (ByteString)
 import qualified Data.Set as Set
 import Data.Char (isSpace)
+import qualified Data.IntMap.Strict as IM
+import qualified Data.Map.Strict as M
 import qualified Data.Foldable as Foldable
 import Data.IORef
 import Data.List (intercalate, isPrefixOf, nub, partition, zip4)
@@ -120,6 +123,7 @@ import Data.Maybe
 import Data.Either
 import Control.Concurrent.MVar
 import qualified Control.Monad.Catch as MC
+import Foreign.Ptr (nullPtr)
 
 import System.FilePath
 import System.Directory
@@ -130,13 +134,6 @@ import System.Environment (lookupEnv)
 import System.Win32.Info (getSystemDirectory)
 #endif
 
-import GHC.Utils.Exception
-import GHC.Unit.Home.Graph (lookupHug, unitEnv_foldWithKey)
-import GHC.Driver.Downsweep
-import qualified GHC.Runtime.Interpreter as GHCi
-import qualified Data.IntMap.Strict as IM
-import qualified Data.Map.Strict as M
-import Foreign.Ptr (nullPtr)
 
 -- Note [Linkers and loaders]
 -- ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -645,40 +642,20 @@ initLinkDepsOpts hsc_env = opts
             , ldForceDyn    = sTargetRTSLinkerOnlySupportsSharedLibs $ settings dflags
             , ldUnitEnv     = hsc_unit_env hsc_env
             , ldPprOpts     = initSDocContext dflags defaultUserStyle
-            , ldFinderCache = hsc_FC hsc_env
-            , ldFinderOpts  = initFinderOpts dflags
             , ldUseByteCode = gopt Opt_UseBytecodeRatherThanObjects dflags
             , ldMsgOpts     = initIfaceMessageOpts dflags
             , ldWays        = ways dflags
             , ldGetDependencies = get_reachable_nodes hsc_env
-            , ldLoadByteCode
+            , ldLoadHomeModInfo
             }
     dflags = hsc_dflags hsc_env
 
-    ldLoadByteCode mod locn = do
-      bytecode_linkable <-  findBytecodeLinkableMaybe hsc_env locn
-      case bytecode_linkable of
-        Nothing -> findWholeCoreBindings hsc_env mod
-        Just bco -> return (Just bco)
-
-findWholeCoreBindings :: HscEnv -> Module -> IO (Maybe Linkable)
-findWholeCoreBindings hsc_env mod = do
+    ldLoadHomeModInfo mod = do
       _ <- initIfaceLoad hsc_env $
-             loadInterface (text "get_reachable_nodes" <+> parens (ppr mod))
-                 mod ImportBySystem
-      mb_action <- hptLoadedByteCode (hsc_HPT hsc_env) mod
-      sequence mb_action
+        loadInterface (text "ldLoadHomeModInfo" <+> parens (ppr mod))
+            mod ImportBySystem
 
-
-findBytecodeLinkableMaybe :: HscEnv -> ModLocation -> IO (Maybe Linkable)
-findBytecodeLinkableMaybe hsc_env locn = do
-  let bytecode_fn = ml_bytecode_file locn
-  exists <- doesFileExist bytecode_fn
-  if not exists
-    then return Nothing
-    else do
-      bco <- readBinByteCode hsc_env bytecode_fn
-      return $ Just $ mkModuleByteCodeLinkable bco
+      lookupHugByModule mod (hsc_HUG hsc_env)
 
 get_reachable_nodes :: HscEnv -> [Module] -> IO ([Module], UniqDSet UnitId)
 get_reachable_nodes hsc_env mods

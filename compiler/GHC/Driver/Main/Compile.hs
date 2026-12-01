@@ -21,6 +21,7 @@ module GHC.Driver.Main.Compile
     , initWholeCoreBindings
     , loadIfaceByteCode
     , loadIfaceByteCodeLazy
+    , findHomeModLinkable
     , hscMaybeWriteIface
     , hscCompileCmmFile
     , hscGenHardCode
@@ -62,6 +63,7 @@ import GHC.Driver.GenerateCgIPEStub (generateCgIPEStub, lookupEstimatedTicks)
 
 import GHC.ByteCode.Types
 
+import GHC.Linker.Finder (findObjectLinkableLazy, findBytecodeLinkableLazy)
 import GHC.Linker.Types
 
 import GHC.HsToCore.Coverage qualified as Coverage
@@ -149,7 +151,6 @@ import GHC.Types.Unique.FM
 import GHC.Cmm.Config (CmmConfig)
 import Data.Bifunctor
 
-
 {- **********************************************************************
 %*                                                                      *
                 The main compiler pipeline
@@ -234,6 +235,21 @@ loadIfaceByteCodeLazy hsc_env iface location type_env =
       bco <- unsafeInterleaveIO $ do
           compileWholeCoreBindings hsc_env type_env decls
       return $! Linkable (gbc_hash bco) (mi_module iface) bco
+
+findHomeModLinkable ::
+  HscEnv ->
+  ModIface ->
+  ModDetails ->
+  ModLocation ->
+  IO HomeModLinkable
+findHomeModLinkable hsc_env iface details loc = do
+  mb_obj <- findObjectLinkableLazy mod loc
+  mb_bc <- findBytecodeLinkableLazy hsc_env mod loc >>= \case
+    Just bc -> pure (Just bc)
+    Nothing -> loadIfaceByteCodeLazy hsc_env iface loc (md_types details)
+  pure (HomeModLinkable mb_bc mb_obj)
+  where
+    mod = mi_module iface
 
 -- | If the 'Linkable' contains Core bindings loaded from an interface, replace
 -- them with a lazy IO thunk that compiles them to bytecode and foreign objects,

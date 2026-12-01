@@ -133,6 +133,7 @@ import qualified GHC.Data.Maybe as M
 import GHC.Data.Graph.Directed.Reachability
 import qualified GHC.Unit.Home.Graph as HUG
 import GHC.Unit.Home.PackageTable
+import GHC.Driver.Main.Compile (findHomeModLinkable)
 
 -- -----------------------------------------------------------------------------
 -- Loading the program
@@ -1638,9 +1639,7 @@ executeCompileNode k n !old_hmi hug mrehydrate_mods mni = do
             in throwErrors sec $ singleMessage $ mkPlainErrorMsgEnvelope noSrcSpan (GhcDriverMessage (DriverInterfaceError err))
           M.Succeeded iface -> do
             details <- genModDetails hsc_env iface
-            mb_object <- findObjectLinkableMaybe (mi_module iface) loc
-            mb_bytecode <- loadIfaceByteCodeLazy hsc_env iface loc (md_types details)
-            let hm_linkable = HomeModLinkable mb_bytecode mb_object
+            hm_linkable <- findHomeModLinkable hsc_env iface details loc
             return (HomeModInfo iface details hm_linkable)
 
     executeCompileNodeWithSource :: HscEnv -> MakeEnv -> ModSummary -> IO (Maybe HomeModInfo)

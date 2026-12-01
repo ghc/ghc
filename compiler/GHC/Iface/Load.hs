@@ -64,7 +64,7 @@ import {-# SOURCE #-} GHC.IfaceToCore
 import GHC.Hs.Extension (GhcPass)
 import GHC.Hs.Doc
 
-import {-# SOURCE #-} GHC.Driver.Main.Compile (loadIfaceByteCodeLazy)
+import {-# SOURCE #-} GHC.Driver.Main.Compile (findHomeModLinkable)
 import GHC.Driver.DynFlags
 import GHC.Driver.Env
 import GHC.Driver.Env.KnotVars
@@ -136,12 +136,11 @@ import GHC.Unit.External
 import GHC.Unit.Finder
 import GHC.Unit.Home
 import GHC.Unit.Home.Graph qualified as HUG
-import GHC.Unit.Home.ModInfo (HomeModInfo (..), HomeModLinkable (..))
+import GHC.Unit.Home.ModInfo (HomeModInfo (..))
 import GHC.Unit.Home.PackageTable
 import GHC.Unit.Module
 import GHC.Unit.Module.Deps
 import GHC.Unit.Module.Graph
-import GHC.Unit.Module.ModDetails (ModDetails (..))
 import GHC.Unit.Module.ModIface
 import GHC.Unit.Module.Warnings
 import GHC.Unit.State
@@ -844,7 +843,6 @@ loadInterface doc_str mod from
             then do -- TODO @fendor: document that we don't want/need 'dontLeakTheHUG' here
               massertPpr (moduleUnitId mod `Set.member` hsc_all_home_unit_ids hsc_env)
                       (text "Attempting to load non-home package interface into the Home Loader State" $$ ppr (HUG.allUnits $ hsc_HUG hsc_env) $$ doc_str $$ ppr mod $$ ppr (moduleUnitId mod))
-              hsc_env <- getTopEnv
               let
                 bad_boot = mi_boot iface == IsBoot
                               && isJust (lookupKnotVars (if_rec_types gbl_env) mod)
@@ -852,20 +850,18 @@ loadInterface doc_str mod from
                                 -- of one's own boot file! (one-shot only)
                                 -- See Note [Loading your own hi-boot file]
 
-                final_iface = stripLoadedIface "home package table" iface
+                final_iface =
+                  stripLoadedIface "home package table" iface
 
               warnPprTrace bad_boot "loadInterface" (ppr mod) $ do
                 hpt <- getHpt
                 if bad_boot
                   then
-                    initIfaceLcl (mi_semantic_module iface) (text (ml_hi_file loc)) (mi_boot iface) $ do
+                    initIfaceLcl (mi_semantic_module iface) loc_doc (mi_boot iface) $ do
                       loadHiBootSelf iface
                   else do
                     details <- liftIfG $ typecheckIface iface
-                    mb_object <- liftIO $ findObjectLinkableMaybe (mi_module iface) loc
-                    mb_bytecode <- liftIO $ loadIfaceByteCodeLazy hsc_env iface loc (md_types details)
-                    let hm_linkable = HomeModLinkable mb_bytecode mb_object
-
+                    hm_linkable <- liftIO $ findHomeModLinkable hsc_env iface details loc
                     liftIO $ addOnDemandHomeModule hpt (HomeModInfo final_iface details hm_linkable)
             else dontLeakTheHUG $ do
               --      Load the new ModIface into the External Package State

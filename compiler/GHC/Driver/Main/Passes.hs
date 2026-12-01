@@ -70,6 +70,7 @@ import GHC.Runtime.Interpreter.JS
 import GHC.Runtime.Loader      ( initializePlugins )
 import GHCi.RemoteTypes
 
+import GHC.Linker.Finder (mkObjectLinkable)
 import GHC.Linker.Loader
 import GHC.Linker.Types
 import GHC.Linker.Deps
@@ -126,7 +127,6 @@ import GHC.Builtin.Modules( gHC_PRIM, mkInteractiveModule )
 
 import GHC.Unit
 import GHC.Unit.Env
-import GHC.Unit.Finder
 import GHC.Unit.Module.ModDetails
 import GHC.Unit.Module.ModGuts
 import GHC.Unit.Module.ModIface

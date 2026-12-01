@@ -30,7 +30,6 @@ import GHC.Utils.Panic
 import GHC.Utils.Error
 
 import GHC.Unit.Env
-import GHC.Unit.Finder
 import GHC.Unit.Module
 import GHC.Unit.Home.ModInfo
 
@@ -55,9 +54,7 @@ data LinkDepsOpts = LinkDepsOpts
   , ldUseByteCode :: !Bool                          -- ^ Use bytecode rather than objects
   , ldMsgOpts     :: !(DiagnosticOpts IfaceMessage) -- ^ Options for diagnostics
   , ldWays        :: !Ways                          -- ^ Enabled ways
-  , ldFinderCache :: !FinderCache
-  , ldFinderOpts  :: !FinderOpts
-  , ldLoadByteCode :: !(Module -> ModLocation -> IO (Maybe Linkable))
+  , ldLoadHomeModInfo :: !(Module -> IO (Maybe HomeModInfo))
   , ldGetDependencies :: !([Module] -> IO ([Module], UniqDSet UnitId))
   }
 
@@ -160,37 +157,14 @@ get_link_deps opts pls maybe_normal_osuf span mods = do
       = lookupHomeLinkable mod (ue_home_unit_graph unit_env) >>= \ case
           Just home_linkable -> adjust_linkable home_linkable
           Nothing -> do
-           -- It's not in the HPT because we are in one shot mode,
-           -- so use the Finder to get a ModLocation...
-           case ue_homeUnit unit_env of
-            Nothing -> no_obj mod
-            Just home_unit -> do
-
-              let fc = ldFinderCache opts
-              let fopts = ldFinderOpts opts
-              mb_stuff <- runFinderM $ findHomeModule fc fopts home_unit (moduleName mod)
-              case mb_stuff of
-                Found loc _ -> do
-                  from_bc <- ldLoadByteCode opts mod loc
-                  maybe (fallback_no_bytecode home_unit mod) pure from_bc
-                _ -> fallback_no_bytecode home_unit mod
+            ldLoadHomeModInfo opts mod >>= \ case
+              Just hmi | Just lnk <- homeModLinkable hmi -> adjust_linkable lnk
+              _ -> no_obj mod
         where
             lookupHomeLinkable mod hug =
               HUG.lookupHugByModule mod hug >>= \case
                 Just mod_info -> pure $ homeModLinkable mod_info
                 Nothing -> pure Nothing
-
-            fallback_no_bytecode home_unit mod = do
-              let fc = ldFinderCache opts
-              let fopts = ldFinderOpts opts
-              mb_stuff <- runFinderM $ findHomeModule fc fopts home_unit (moduleName mod)
-              case mb_stuff of
-                Found loc _ -> do
-                  mb_lnk <- findObjectLinkableMaybe mod loc
-                  case mb_lnk of
-                    Nothing  -> no_obj mod
-                    Just lnk -> adjust_linkable lnk
-                _ -> no_obj (moduleName mod)
 
             adjust_linkable lnk
                 | Just new_osuf <- maybe_normal_osuf = do

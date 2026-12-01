@@ -400,13 +400,13 @@ data IfGblEnv
         -- We need the module name so we can test when it's appropriate
         -- to look in this env.
         -- See Note [Tying the knot] in GHC.IfaceToCore
+        --
+        -- The variable is mostly used for reading but
+        -- there is one case it is written to from 'loadInterface'.
+        --
+        -- Allows a read effect, so it can be in a mutable
+        -- variable; c.f. handling the external package type env
         if_rec_types :: (KnotVars (IfG TypeEnv, TypeEnv -> IfG ()))
-                -- The variable is mostly used for reading but
-                -- there is one case it is written to from loadIface.
-                -- Note [Loading own hi-boot file]
-                --
-                -- Allows a read effect, so it can be in a mutable
-                -- variable; c.f. handling the external package type env
     }
 
 data IfLclEnv

@@ -658,6 +658,7 @@ Library
         GHC.Linker.Dynamic
         GHC.Linker.External
         GHC.Linker.Executable
+        GHC.Linker.Finder
         GHC.Linker.Loader
         GHC.Linker.MacOS
         GHC.Linker.Static

@@ -41,9 +41,6 @@ module GHC.Unit.Finder (
     mkObjPath,
     mkStubPaths,
 
-    findObjectLinkableMaybe,
-    mkObjectLinkable,
-
     -- important that GHC.HsToCore.Usage uses the same hashing method for usage dirs as is used here.
     getDirHash,
   ) where
@@ -61,7 +58,6 @@ import GHC.Data.FastString.Env (emptyFsEnv, lookupFsEnv, extendFsEnv)
 import GHC.Driver.Env
 import GHC.Driver.Config.Finder
 
-import GHC.Linker.Types
 
 import GHC.Unit.Env
 import GHC.Unit.Types
@@ -93,7 +89,6 @@ import Control.Monad.IO.Class
 import Data.IORef
 import qualified Data.List as L(sort)
 import Data.List.NonEmpty ( NonEmpty (..) )
-import qualified Data.List.NonEmpty as NE
 import Data.Set (Set)
 import qualified Data.Set as Set (empty, intersection, difference, null, toList)
 import GHC.Fingerprint
@@ -1078,23 +1073,3 @@ mkStubPaths fopts mod location = do
 
     mod_basename = unsafeEncodeUtf $ moduleNameSlashes mod
     src_basename = OsPath.dropExtension <$> ml_hs_file_ospath location
-
--- -----------------------------------------------------------------------------
--- findLinkable isn't related to the other stuff in here,
--- but there's no other obvious place for it
-
-findObjectLinkableMaybe :: Module -> ModLocation -> IO (Maybe Linkable)
-findObjectLinkableMaybe mod locn
-   = do let obj_fn = ml_obj_file locn
-        exists <- doesFileExist (ml_obj_file_ospath locn)
-        if not exists
-          then return Nothing
-          else do
-            obj_hash <- getFileHash obj_fn
-            return (Just (mkObjectLinkable mod obj_fn obj_hash))
-
-mkObjectLinkable :: Module -> FilePath -> Fingerprint -> Linkable
-mkObjectLinkable mod obj_fn obj_hash =
-  Linkable obj_hash mod (NE.singleton (DotO obj_fn ModuleObject))
-  -- We used to look for _stub.o files here, but that was a bug (#706)
-  -- Now GHC merges the stub.o into the main .o (#3687)

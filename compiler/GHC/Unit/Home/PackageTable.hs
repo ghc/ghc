@@ -61,7 +61,6 @@ module GHC.Unit.Home.PackageTable
   , hptLoadedRuleBase
   , hptLoadedAnnEnv
   , hptLoadedCompleteMatches
-  , hptLoadedByteCode
   , HptStats(..)
   , hptLoadedStats
   , hptBumpDeclsOut
@@ -104,8 +103,7 @@ import qualified Data.Set as Set
 import GHC.Core.FamInstEnv
 import GHC.Core.InstEnv
 import GHC.Core.Rules (RuleBase, extendRuleBaseList, emptyRuleBase)
-import GHC.Data.Word64Set qualified as W64
-import GHC.Linker.Types (Linkable)
+import qualified GHC.Data.Word64Set as W64
 import GHC.Types.Annotations
 import GHC.Types.CompleteMatch
 import GHC.Types.TypeEnv
@@ -155,7 +153,6 @@ data HomeLoaderState = HomeLoaderState
   { hls_table            :: DModuleNameEnv HomeModInfo
   , hls_indices          :: !LoaderIndices
   , hls_is_boot          :: InstalledModuleEnv ModuleNameWithIsBoot
-  , hls_iface_bytecode   :: !(ModuleEnv (IO Linkable))
   , hls_stats            :: !HptStats
   }
 
@@ -187,35 +184,39 @@ extendLoaderIndices li hmi = LoaderIndices
   where
     details = hm_details hmi
 
+rebuildLoaderIndices :: DModuleNameEnv HomeModInfo -> LoaderIndices
+rebuildLoaderIndices = foldl' extendLoaderIndices emptyLoaderIndices . eltsUDFM
+
 emptyHomeLoaderState :: HomeLoaderState
 emptyHomeLoaderState =
   HomeLoaderState
     { hls_table = emptyUDFM
     , hls_indices = emptyLoaderIndices
     , hls_is_boot = emptyInstalledModuleEnv
-    , hls_iface_bytecode = emptyModuleEnv
     , hls_stats = emptyHptStats
     }
 
 insertLoadedHomeModInfo :: ModuleName -> HomeModInfo -> HomeLoaderState -> HomeLoaderState
 insertLoadedHomeModInfo mn hmi hls
   | mn `elemUDFM` hls_table hls
-  = hls { hls_table   = table'
-        , hls_indices = foldl' extendLoaderIndices emptyLoaderIndices (eltsUDFM table')
+  = hls { hls_table   = tbl
+        , hls_indices = rebuildLoaderIndices tbl
         , hls_stats   = stats'
         }
   | otherwise
-  = hls { hls_table   = table'
+  = hls { hls_table   = tbl
         , hls_indices = extendLoaderIndices (hls_indices hls) hmi
         , hls_stats   = stats'
         }
   where
-    table' = addToUDFM (hls_table hls) mn hmi
+    tbl = addToUDFM (hls_table hls) mn hmi
     details = hm_details hmi
-    stats' = addHptInStats (hls_stats hls)
-                           (length (typeEnvElts (md_types details)))
-                           (length (instEnvElts (md_insts details)))
-                           (length (md_rules details))
+    stats' =
+      addHptInStats
+        (hls_stats hls)
+        (length (typeEnvElts (md_types details)))
+        (length (instEnvElts (md_insts details)))
+        (length (md_rules details))
 
 --------------------------------------------------------------------------------
 -- * Lookups in the HPT
@@ -276,10 +277,6 @@ hptLoadedAnnEnv = queryOnDemandHpt emptyAnnEnv (li_ann_env . hls_indices)
 
 hptLoadedCompleteMatches :: HomePackageTable -> IO CompleteMatches
 hptLoadedCompleteMatches = queryOnDemandHpt [] (li_complete_matches . hls_indices)
-
-hptLoadedByteCode :: HomePackageTable -> Module -> IO (Maybe (IO Linkable))
-hptLoadedByteCode hpt modl =
-  queryOnDemandHpt Nothing (\ hls -> lookupModuleEnv (hls_iface_bytecode hls) modl) hpt
 
 hptLoadedStats :: HomePackageTable -> IO (Maybe HptStats)
 hptLoadedStats = queryOnDemandHpt Nothing (Just . hls_stats)
@@ -372,10 +369,27 @@ addHomeModInfosToHpt hpt = mapM_ (flip addHomeModInfoToHpt hpt)
 -- done and we want to clean up failed entries.
 restrictHpt :: HomePackageTable -> [HomeModInfo] -> IO ()
 restrictHpt HPT_Make{table=hptr} hmis =
-  let key_set = map (getKey . getUnique . hmi_mod) hmis
-      hmi_mod hmi = moduleName (mi_module (hm_iface hmi))
-  in atomicModifyIORef' hptr (\hpt -> (udfmRestrictKeysSet hpt (W64.fromList key_set), ()))
-restrictHpt HPT_OneShot{} _ = pure ()
+  atomicModifyIORef' hptr (\hpt -> (restrictHomeModInfoTable hmis hpt, ()))
+restrictHpt HPT_OneShot{loader} hmis =
+  atomicModifyIORef' loader $ \hls ->
+    let table' = restrictHomeModInfoTable hmis (hls_table hls)
+    in if sizeUDFM table' == sizeUDFM (hls_table hls)
+         -- Nothing was removed, the indices are still valid.
+         then (hls, ())
+         -- The indices may contain contributions of removed modules.
+         -- Note that 'hls_stats' are cumulative counters of what has been
+         -- read, so we deliberately do not adjust them here.
+         else (hls { hls_table   = table'
+                   , hls_indices = rebuildLoaderIndices table'
+                   }, ())
+
+-- | Restrict a table of 'HomeModInfo's to the modules of the given 'HomeModInfo's.
+restrictHomeModInfoTable :: [HomeModInfo] -> DModuleNameEnv HomeModInfo -> DModuleNameEnv HomeModInfo
+restrictHomeModInfoTable hmis table =
+  udfmRestrictKeysSet table (W64.fromList key_set)
+  where
+    key_set = map (getKey . getUnique . hmi_mod) hmis
+    hmi_mod hmi = moduleName (mi_module (hm_iface hmi))
 
 {-# DEPRECATED addListToHpt "Deprecated in favour of 'addHomeModInfosToHpt', as the module at which a 'HomeModInfo' is inserted should always be derived from the 'HomeModInfo' itself." #-}
 -- After deprecation cycle, remove.

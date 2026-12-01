@@ -53,6 +53,7 @@ import GHC.SysTools
 
 import GHC.Linker.Static.Utils (exeFileName)
 import GHC.Linker.Types (linkableObjs)
+import GHC.Linker.Finder (findObjectLinkableMaybe)
 import GHC.Linker.External
 
 import GHC.StgToJS.Linker.Types
@@ -117,7 +118,7 @@ import System.Directory ( createDirectoryIfMissing
                         )
 
 import GHC.Unit.Finder.Types
-import GHC.Unit.Finder (findObjectLinkableMaybe, findHomeModule, runFinderM)
+import GHC.Unit.Finder (findHomeModule, runFinderM)
 import GHC.Driver.Config.Finder (initFinderOpts)
 import qualified GHC.Unit.Home.Graph as HUG
 
