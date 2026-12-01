@@ -27,7 +27,7 @@ source-repository head
 library
   default-language:    Haskell2010
   build-depends:
-      base
+      base >= 4.22 && < 4.23
     , ghc-internal
 
   other-modules:
