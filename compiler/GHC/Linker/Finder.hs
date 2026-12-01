@@ -1,10 +1,9 @@
-module GHC.Linker.Finder (
-  findObjectLinkableMaybe,
-  findObjectLinkableLazy,
-  findBytecodeLinkableLazy,
-  mkObjectLinkable,
-  )
-  where
+module GHC.Linker.Finder
+    ( findObjectLinkableMaybe
+    , findObjectLinkableLazy
+    , findBytecodeLinkableLazy
+    , mkObjectLinkable
+    ) where
 
 import GHC.Prelude
 
