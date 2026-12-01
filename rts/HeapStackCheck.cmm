@@ -179,8 +179,12 @@ stg_gc_noregs
 
   alloc_one_block:
     if (bdescr_link(CurrentNursery) == NULL) {
-        ret = HeapOverflow;
-        goto scheduler;
+        CBool got_one;
+        (got_one) = ccall tryGrabNewNursery(MyCapability() "ptr");
+        if (got_one == 0 :: CBool) {
+            ret = HeapOverflow;
+            goto scheduler;
+        }
     }
     CLOSE_NURSERY();
     Capability_total_allocated(MyCapability()) =
@@ -233,8 +237,14 @@ stg_gc_noregs
 /* Called from MAYBE_GC and analogous to stg_gc_noregs */
 stg_maybe_gc_fail_noregs
 {
-    PRE_RETURN(HeapOverflow,ThreadRunGHC);
-    jump stg_returnToSched [R1];
+    CBool got_one;
+    (got_one) = ccall tryGrabNewNursery(MyCapability() "ptr");
+    if (got_one == 0 :: CBool) {
+        PRE_RETURN(HeapOverflow,ThreadRunGHC);
+        jump stg_returnToSched [R1];
+    } else {
+        jump %ENTRY_CODE(Sp(0)) [];
+    }
 }
 
 /* Called from MAYBE_GC_ and analogous to stg_gc_prim */
