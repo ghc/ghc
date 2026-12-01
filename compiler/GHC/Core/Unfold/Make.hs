@@ -3,7 +3,7 @@
 -- | Unfolding creation
 module GHC.Core.Unfold.Make
    ( noUnfolding
-   , mkUnfolding
+   , mkUnfolding, mkVanillaUnfolding, mkJoinUnfolding, mkFreshJoinUnfolding
    , mkCoreUnfolding
    , mkFinalUnfolding
    , mkFinalUnfolding'
@@ -55,10 +55,9 @@ mkFinalUnfolding' :: UnfoldingOpts -> UnfoldingSource -> DmdSig -> CoreExpr -> M
 -- "Final" in the sense that this is a GlobalId that will not be further
 -- simplified; so the unfolding should be occurrence-analysed
 mkFinalUnfolding' opts src strict_sig expr
-  = mkUnfolding opts src
+  = mkVanillaUnfolding opts src
                 True {- Top level -}
                 (isDeadEndSig strict_sig)
-                False {- Not a join point -}
                 expr
 
 -- | Same as 'mkCompulsoryUnfolding' but simplifies the unfolding first
@@ -81,7 +80,7 @@ mkCompulsoryUnfolding expr
 
 mkSimpleUnfolding :: UnfoldingOpts -> CoreExpr -> Unfolding
 mkSimpleUnfolding !opts rhs
-  = mkUnfolding opts VanillaSrc False False False rhs Nothing
+  = mkVanillaUnfolding opts VanillaSrc False False rhs Nothing
 
 mkDFunUnfolding :: [Var] -> DataCon -> [CoreExpr] -> Unfolding
 mkDFunUnfolding bndrs con ops
@@ -132,7 +131,7 @@ mkWorkerUnfolding opts work_fn
   = mkCoreUnfolding src top_lvl new_tmpl Nothing guidance
   where
     new_tmpl = simpleOptExpr opts (work_fn tmpl)
-    guidance = calcUnfoldingGuidance (so_uf_opts opts) False False new_tmpl
+    guidance = calcUnfoldingGuidance (so_uf_opts opts) False new_tmpl
 
 mkWorkerUnfolding _ _ _ = noUnfolding
 
@@ -171,7 +170,7 @@ mkInlineUnfoldingWithArity opts src arity expr
 
 mkInlinableUnfolding :: SimpleOpts -> UnfoldingSource -> CoreExpr -> Unfolding
 mkInlinableUnfolding opts src expr
-  = mkUnfolding (so_uf_opts opts) src False False False expr' Nothing
+  = mkVanillaUnfolding (so_uf_opts opts) src False False expr' Nothing
   where
     expr' = simpleOptExpr opts expr
 
@@ -336,19 +335,55 @@ mkUnfolding :: UnfoldingOpts
             -> Bool       -- Is top-level
             -> Bool       -- Definitely a bottoming binding
                           -- (only relevant for top-level bindings)
-            -> Bool       -- True <=> join point
-            -> CoreExpr
-            -> Maybe UnfoldingCache
+            -> Id         -- The binder
+            -> CoreExpr   -- Its RHS
             -> Unfolding
+-- Make an unfolding for `bndr`, which may or may not be a join point
+-- NB: not suitable for an exit join point, which needs occurrence info;
+--     see GHC.Core.Opt.Simplify.Iteration.mkLetUnfolding
+mkUnfolding opts src top_lvl is_bottoming bndr rhs
+  | JoinPoint join_arity <- idJoinPointHood bndr
+  = mkJoinUnfolding opts src False join_arity rhs
+  | otherwise
+  = mkVanillaUnfolding opts src top_lvl is_bottoming rhs Nothing
+
+mkVanillaUnfolding :: UnfoldingOpts
+                   -> UnfoldingSource
+                   -> Bool       -- Is top-level
+                   -> Bool       -- Definitely a bottoming binding
+                                 -- (only relevant for top-level bindings)
+                   -> CoreExpr
+                   -> Maybe UnfoldingCache
+                   -> Unfolding
 -- Calculates unfolding guidance
 -- Occurrence-analyses the expression before capturing it
-mkUnfolding opts src top_lvl is_bottoming is_join expr cache
+-- Not for join points: use mkJoinUnfolding
+mkVanillaUnfolding opts src top_lvl is_bottoming expr cache
   = mkCoreUnfolding src top_lvl expr cache guidance
   where
     is_top_bottoming = top_lvl && is_bottoming
-    guidance         = calcUnfoldingGuidance opts is_top_bottoming is_join expr
+    guidance         = calcUnfoldingGuidance opts is_top_bottoming expr
         -- NB: *not* (calcUnfoldingGuidance (occurAnalyseExpr expr))!
         -- See Note [Calculate unfolding guidance on the non-occ-anal'd expression]
+
+mkJoinUnfolding :: UnfoldingOpts
+                -> UnfoldingSource
+                -> Bool       -- True <=> exit join point
+                -> JoinArity
+                -> CoreExpr   -- RHS of the join point
+                -> Unfolding
+-- See Note [Unfolding guidance for join points] in GHC.Core
+mkJoinUnfolding opts src is_exit join_arity rhs
+  = mkCoreUnfolding src False rhs Nothing guidance
+  where
+    guidance = calcJoinUnfoldingGuidance opts is_exit join_arity rhs
+
+mkFreshJoinUnfolding :: CoreExpr -> Unfolding
+-- An unfolding for a join point that has just been born, and must not be
+-- inlined in this Simplifier iteration.
+-- See Note [Do not inline join points at birth] in GHC.Core.Opt.Simplify.Iteration
+mkFreshJoinUnfolding rhs
+  = mkCoreUnfolding VanillaSrc False rhs Nothing (UnfJoin FreshJoin)
 
 mkCoreUnfolding :: UnfoldingSource -> Bool -> CoreExpr
                 -> Maybe UnfoldingCache -> UnfoldingGuidance -> Unfolding
@@ -394,6 +429,8 @@ certainlyWillInline opts fn_info rhs'
              UnfNever   -> Nothing
              UnfWhen {} -> Just (fn_unf { uf_src = src', uf_tmpl = tmpl' })
                              -- INLINE functions have UnfWhen
+             UnfJoin TrivialJoin -> Just (fn_unf { uf_src = src', uf_tmpl = tmpl' })
+             UnfJoin {}          -> Nothing  -- ConAppJoin, ExitJoin: never inline
              UnfIfGoodArgs { ug_size = size, ug_args = args }
                         -> do_cunf size args src' tmpl'
         where

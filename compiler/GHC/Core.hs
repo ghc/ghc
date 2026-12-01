@@ -54,7 +54,7 @@ module GHC.Core (
         isRuntimeArg, isRuntimeVar,
 
         -- * Unfolding data types
-        Unfolding(..),  UnfoldingCache(..), UnfoldingGuidance(..), UnfoldingSource(..),
+        Unfolding(..),  UnfoldingCache(..), UnfoldingGuidance(..), JoinFlavour(..), UnfoldingSource(..),
 
         -- ** Constructing 'Unfolding's
         noUnfolding, bootUnfolding, evaldUnfolding, mkOtherCon,
@@ -68,7 +68,7 @@ module GHC.Core (
         isStableUnfolding, isStableUserUnfolding, isStableSystemUnfolding,
         isInlineUnfolding, isBootUnfolding, isBetterUnfoldingThan,
         hasCoreUnfolding, hasSomeUnfolding,
-        canUnfold, neverUnfoldGuidance, isStableSource,
+        canUnfold, neverUnfoldGuidance, alwaysInlineGuidance, isStableSource,
 
         -- * Annotated expression data types
         AnnExpr, AnnExpr'(..), AnnBind(..), AnnAlt(..),
@@ -2088,7 +2088,46 @@ data UnfoldingGuidance
                           -- (where there are the right number of arguments.)
 
   | UnfNever        -- The RHS is big, so don't inline it
+
+  | UnfJoin JoinFlavour  -- Only for join points
+                         -- See Note [Unfolding guidance for join points]
   deriving (Eq)
+
+-- | Special kinds of join point, whose inlining decision does not depend
+-- on size.  An ordinary join point uses `UnfIfGoodArgs` or `UnfNever`.
+-- See Note [Unfolding guidance for join points]
+data JoinFlavour
+  = TrivialJoin  -- Always inline: see (DJ3) in Note [Duplicating join points]
+                 --   in GHC.Core.Opt.Simplify.Iteration
+  | ConAppJoin   -- \xs. K a1 .. an, with trivial ai.  Never inline (#28229)
+  | ExitJoin     -- Never inline: Note [Do not inline exit join points]
+                 --   in GHC.Core.Opt.Exitify
+  | FreshJoin    -- Never inline: a join point born in this Simplifier iteration
+                 --   See Note [Do not inline join points at birth]
+                 --   in GHC.Core.Opt.Simplify.Iteration
+  deriving (Eq)
+
+{- Note [Unfolding guidance for join points]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Whether to inline a join point is a rather different question to whether to
+inline a function.  So a join point with a vanilla (not stable) unfolding gets
+its guidance from `GHC.Core.Unfold.calcJoinUnfoldingGuidance`, which returns
+  * `UnfJoin fl` for the special cases described by `JoinFlavour`
+  * Otherwise UnfIfGoodArgs or UnfNever, as for an ordinary function; but then
+    `GHC.Core.Opt.Simplify.Inline.tryUnfolding` has a special case for join
+    points; see Note [Inlining join points] in that module.
+
+A join point with a stable unfolding (e.g. from an INLINE pragma) keeps
+its stable guidance, which may be UnfWhen.
+
+`UnfJoin TrivialJoin` behaves just like `UnfWhen` with boring_ok=True.  A join
+point is always saturated, so we don't need the arity or unsat_ok fields.
+
+The `UnfJoin ConAppJoin` guidance is also used by the identity-case
+optimisation: see (EIC4) in Note [Eliminate Identity Case] in
+GHC.Core.Opt.Simplify.Utils.  Looking at the guidance is very cheap, unlike
+looking at the unfolding template, which is lazily occurrence-analysed.
+-}
 
 {- Note [UnfoldingCache]
 ~~~~~~~~~~~~~~~~~~~~~~~~
@@ -2273,7 +2312,7 @@ isInlineUnfolding :: Unfolding -> Bool
 --   (b) a DFunUnfolding which never needs to be inlined
 isInlineUnfolding (CoreUnfolding { uf_src = src, uf_guidance = guidance })
   | isStableSource src
-  , UnfWhen {} <- guidance
+  , alwaysInlineGuidance guidance
   = True
 
 isInlineUnfolding (DFunUnfolding {})
@@ -2292,6 +2331,13 @@ hasSomeUnfolding _             = True
 isBootUnfolding :: Unfolding -> Bool
 isBootUnfolding BootUnfolding = True
 isBootUnfolding _             = False
+
+alwaysInlineGuidance :: UnfoldingGuidance -> Bool
+-- ^ True of UnfWhen (for INLINE functions and very small ones),
+-- and of (UnfJoin TrivialJoin)
+alwaysInlineGuidance (UnfWhen {})         = True
+alwaysInlineGuidance (UnfJoin TrivialJoin) = True
+alwaysInlineGuidance _                     = False
 
 neverUnfoldGuidance :: UnfoldingGuidance -> Bool
 neverUnfoldGuidance UnfNever = True

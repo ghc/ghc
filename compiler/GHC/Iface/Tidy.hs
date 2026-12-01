@@ -751,6 +751,7 @@ addExternal opts id
                 UnfWhen {}  -> True
                 UnfIfGoodArgs {} -> not bottoming_fn
                 UnfNever -> False
+                UnfJoin {} -> False   -- Join points are never top-level
         -- Requested by the user through a flag.
         explicitly_requested =
           case opt_expose_unfoldings opts of

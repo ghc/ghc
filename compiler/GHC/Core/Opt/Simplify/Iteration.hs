@@ -650,7 +650,7 @@ tryCastWorkerWrapper env bind_cxt old_bndr bndr (Cast rhs co)
                            , extendIdSubst (setInScopeFromF env floats) old_bndr $
                              DoneEx triv_rhs NotJoinPoint ) }
 
-          else do { wrap_unf <- mkLetUnfolding env top_lvl VanillaSrc bndr False triv_rhs
+          else do { wrap_unf <- mkLetUnfolding env top_lvl VanillaSrc bndr triv_rhs
                   ; let bndr' = bndr `setInlinePragma` mkCastWrapperInlinePrag (idInlinePragma bndr)
                                 `setIdUnfolding`  wrap_unf
                         floats' = floats `extendFloats` NonRec bndr' triv_rhs
@@ -680,7 +680,7 @@ tryCastWorkerWrapper env bind_cxt old_bndr bndr (Cast rhs co)
       = case realUnfoldingInfo info of -- NB: the real one, even for loop-breakers
            unf@(CoreUnfolding { uf_tmpl = unf_rhs, uf_src = src })
              | isStableSource src -> return (unf { uf_tmpl = mkCast unf_rhs (mkSymCo co) })
-           _ -> mkLetUnfolding env top_lvl VanillaSrc work_id False work_rhs
+           _ -> mkLetUnfolding env top_lvl VanillaSrc work_id work_rhs
 
 tryCastWorkerWrapper env _ _ bndr rhs  -- All other bindings
   = do { traceSmpl "tcww:no" (vcat [ text "bndr:" <+> ppr bndr
@@ -873,7 +873,7 @@ makeTrivial env top_lvl dmd occ_fs expr
           -- the 'floats' from prepareRHS; but they are all fresh, so there is
           -- no danger of introducing name shadowing in eta expansion
 
-        ; unf <- mkLetUnfolding env top_lvl VanillaSrc var False expr2
+        ; unf <- mkLetUnfolding env top_lvl VanillaSrc var expr2
 
         ; let final_id = addLetBndrInfo var arity_type unf
               bind     = NonRec final_id expr2
@@ -4333,15 +4333,17 @@ mkDupableStrictBind env arg_bndr join_rhs res_ty
                         , sc_from = FromLet
                         , sc_cont = mkBoringStop res_ty } )
   | otherwise
-  = do { join_bndr <- newJoinId [arg_bndr] res_ty
-       ; let arg_info = ArgInfo { ai_fun_id = join_bndr
+  = do { join_bndr0 <- newJoinId [arg_bndr] res_ty
+       ; let join_lam  = Lam (setOneShotLambda arg_bndr) join_rhs
+             join_bndr = join_bndr0 `setIdUnfolding` mkFreshJoinUnfolding join_lam
+                         -- See Note [Do not inline join points at birth]
+             arg_info = ArgInfo { ai_fun_id = join_bndr
                                 , ai_rules  = [], ai_args = []
                                 , ai_encl   = False, ai_dmds = nopDmdType
                                 , ai_discs  = Inf.repeat 0 }
        ; return ( addJoinFloats (emptyFloats env) $
                   unitJoinFloat                   $
-                  NonRec join_bndr                $
-                  Lam (setOneShotLambda arg_bndr) join_rhs
+                  NonRec join_bndr join_lam
                 , StrictArg { sc_dup    = OkDup
                             , sc_fun    = arg_info
                             , sc_fun_ty = idType join_bndr
@@ -4407,10 +4409,9 @@ mkDupableAlt _env case_bndr jfloats (Alt con alt_bndrs alt_rhs_in)
               -- See Note [Core binder IdInfo invariants] in GHC.Core
               join_rhs   = mkLams (map zapIdUnfolding final_bndrs) rhs_with_seqs
 
-        ; join_bndr <- newJoinId filtered_binders rhs_ty'
-        ; let -- join_bndr_w_unf = join_bndr `setIdUnfolding`
-              --                   mkUnfolding uf_opts VanillaSrc False False join_rhs Nothing
-              -- See Note [Do not add unfoldings to join points at birth]
+        ; join_bndr0 <- newJoinId filtered_binders rhs_ty'
+        ; let join_bndr = join_bndr0 `setIdUnfolding` mkFreshJoinUnfolding join_rhs
+                          -- See Note [Do not inline join points at birth]
               join_call = mkApps (Var join_bndr) final_args
               alt'      = Alt con alt_bndrs join_call
 
@@ -4418,8 +4419,8 @@ mkDupableAlt _env case_bndr jfloats (Alt con alt_bndrs alt_rhs_in)
                  , alt') }
                 -- See Note [Duplicated env]
 
-{- Note [Do not add unfoldings to join points at birth]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+{- Note [Do not inline join points at birth]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Consider this (#15360)
 
    case (case (case (case ...))) of
@@ -4438,8 +4439,9 @@ effect is that we can get an exponential number of calls to $j1a and $j1b, and
 an exponential number of inlinings (since each is done independently).
 
 This hit #15360 (not a complicated program!) badly.  Our simple solution is this:
-when a join point is born, we don't give it an unfolding, so it will not be inlined
-at its call sites, at least not in that pass.  So we end up with
+when a join point is born, we give it an unfolding with guidance (UnfJoin FreshJoin),
+so it will not be inlined at its call sites, at least not in that pass.
+See Note [Unfolding guidance for join points] in GHC.Core.  So we end up with
     $j1a x = e1
     $j1b y = e2
     $j2a x = ...$j1a ... $j1b...
@@ -4448,7 +4450,10 @@ at its call sites, at least not in that pass.  So we end up with
 
 In the next iteration of the Simplifier we are into Note [Avoid inlining into
 deeply nested cases] in Simplify.Inline, which is still a challenge.  But at
-least we have a chance. If we add inlinings at birth we never get that chance.
+least we have a chance. If we inline at birth we never get that chance.
+
+In the next iteration the Simplifier sees the join binding afresh, and
+`simplLetUnfolding` gives it its proper guidance (see (JU1) for the exception).
 
 Wrinkle
 
@@ -4461,18 +4466,18 @@ Wrinkle
       and thus we re-simplify that join binding.  In test T15630 this results in
       massive duplication.
 
-      So in `simplLetUnfolding` we spot this case a bit hackily; a freshly-born
-      join point will have OccInfo of ManyOccs, unlike an existing join point which
-      will have OneOcc.  So in simplLetUnfolding we kill the unfolding of a freshly
-      born join point.
+      So in `simplLetUnfolding` we spot this case: a freshly-born join point has
+      not been through the occurrence analyser, and so has OccInfo of ManyOccs,
+      whereas the occurrence analyser always gives a join point OneOcc (perhaps
+      with many branches).  So in simplLetUnfolding we give a join point with
+      ManyOccs a FreshJoin unfolding again; see `freshly_born_join_point`.
 
 I can't quite articulate precisely why this is so important.  But it makes a
 MASSIVE difference in T15630 (a fantastic test case); and at worst it'll merely
 delay inlining join points by one simplifier iteration.
 
-In effect (JU1) just extends the original Note [Do not add unfoldings to join
-points at birth] to occasions where we re-visit the same join-point in the same
-Simplifier iteration.
+In effect (JU1) just extends this Note to occasions where we re-visit the same
+join-point in the same Simplifier iteration.
 
 Note [Fusing case continuations]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -4618,8 +4623,10 @@ unconditional-inlining for join points.
 (DJ5) You might worry that $j = K x y might look so small that it is inlined
    by the call site inliner, defeating the above. But in fact
 
-   - The UnfoldingGuidance for a join point is only UnfWhen (unconditional)
-     if `uncondInlineJoin` is true; see GHC.Core.Unfold.uncondInline
+   - Such a join point gets guidance (UnfJoin ConAppJoin), and is never
+     inlined; see Note [Unfolding guidance for join points] in GHC.Core.
+     Only if `uncondInlineJoin` is true does a join point get (UnfJoin TrivialJoin)
+     and is inlined unconditionally.
 
    - `GHC.Core.Opt.Simplify.Inline.tryUnfolding` has a special case for join
      points, described Note [Inlining join points] in that module.
@@ -4955,28 +4962,25 @@ simplLetUnfolding env bind_cxt id new_rhs rhs_ty arity unf
   = simplStableUnfolding env bind_cxt id rhs_ty arity unf
 
   | freshly_born_join_point id
-  = -- This is a tricky one!
-    -- See wrinkle (JU1) in Note [Do not add unfoldings to join points at birth]
-    return noUnfolding
-
-  | isExitJoinId id
-  = -- See Note [Do not inline exit join points] in GHC.Core.Opt.Exitify
-    return noUnfolding
+  = -- See wrinkle (JU1) in Note [Do not inline join points at birth]
+    return (mkFreshJoinUnfolding new_rhs)
 
   | otherwise
-  = mkLetUnfolding env (bindContextLevel bind_cxt) VanillaSrc id is_join_point new_rhs
+  = mkLetUnfolding env (bindContextLevel bind_cxt) VanillaSrc id new_rhs
 
   where
-    is_join_point = isJoinId id
-    freshly_born_join_point id = is_join_point && isManyOccs (idOccInfo id)
+    freshly_born_join_point id = isJoinId id && isManyOccs (idOccInfo id)
       -- OLD: too_many_occs (OneOcc { occ_n_br = n }) = n > 10 -- See #23627
 
 -------------------
 mkLetUnfolding :: SimplEnv -> TopLevelFlag -> UnfoldingSource
-               -> InId -> Bool    -- True <=> this is a join point
-               -> OutExpr -> SimplM Unfolding
-mkLetUnfolding env top_lvl src id is_join new_rhs
-  = return (mkUnfolding uf_opts src is_top_lvl is_bottoming is_join new_rhs Nothing)
+               -> InId -> OutExpr -> SimplM Unfolding
+mkLetUnfolding env top_lvl src id new_rhs
+  | JoinPoint join_arity <- idJoinPointHood id
+  = -- isExitJoinId: see Note [Do not inline exit join points] in GHC.Core.Opt.Exitify
+    return (mkJoinUnfolding uf_opts src (isExitJoinId id) join_arity new_rhs)
+  | otherwise
+  = return (mkVanillaUnfolding uf_opts src is_top_lvl is_bottoming new_rhs Nothing)
             -- We make an  unfolding *even for loop-breakers*.
             -- Reason: (a) It might be useful to know that they are WHNF
             --         (b) In GHC.Iface.Tidy we currently assume that, if we want to
@@ -5043,7 +5047,7 @@ simplStableUnfolding env bind_cxt id rhs_ty id_arity unf
                             -- See Note [Top-level flag on inline rules] in GHC.Core.Unfold
 
                   _other              -- Happens for INLINABLE things
-                     -> mkLetUnfolding env top_lvl src id False expr' }
+                     -> mkLetUnfolding env top_lvl src id expr' }
                 -- If the guidance is UnfIfGoodArgs, this is an INLINABLE
                 -- unfolding, and we need to make sure the guidance is kept up
                 -- to date with respect to any changes in the unfolding.
