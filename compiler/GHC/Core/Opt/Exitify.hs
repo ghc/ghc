@@ -458,8 +458,12 @@ occ_in_lam, because `j2` is called only once.
 
 To prevent inlining, we check for isExitJoinId
 * In `preInlineUnconditionally` directly.
-* In `simplLetUnfolding` we simply give exit join points no unfolding, which
-  prevents inlining in `postInlineUnconditionally` and call sites.
+* In `GHC.Core.Opt.Simplify.Iteration.mkLetUnfolding` we give exit join points
+  an unfolding with guidance (UnfJoin ExitJoin), which prevents inlining at
+  call sites.  See Note [Unfolding guidance for join points] in GHC.Core.
+  (Or (UnfJoin ConAppJoin), which is not inlined either, if the exit join
+  point is a data constructor application and we have not yet done
+  worker/wrapper; see `GHC.Core.Unfold.calcJoinUnfoldingGuidance`.)
 
 Note [Placement of the exitification pass]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

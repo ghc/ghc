@@ -58,7 +58,7 @@ module GHC.Types.Basic (
         noOneShotInfo, hasNoOneShotInfo, isOneShotInfo,
         bestOneShot, worstOneShot,
 
-        OccInfo(..), noOccInfo, seqOccInfo, zapFragileOccInfo, isOneOcc,
+        OccInfo(..), noOccInfo, seqOccInfo, zapFragileOccInfo, isOneOcc, isExitJoinOcc,
         isDeadOcc, isStrongLoopBreaker, isWeakLoopBreaker, isManyOccs,
         isNoOccInfo, strongLoopBreaker, weakLoopBreaker,
 
@@ -910,6 +910,14 @@ isDeadOcc _       = False
 isOneOcc :: OccInfo -> Bool
 isOneOcc (OneOcc {}) = True
 isOneOcc _           = False
+
+isExitJoinOcc :: OccInfo -> Bool
+-- True of the OccInfo of an exit join point: one that occurs once, inside
+-- a lambda (i.e. inside the RHS of a recursive join point)
+-- Precondition: the OccInfo comes from a join point
+-- See Note [Do not inline exit join points] in GHC.Core.Opt.Exitify
+isExitJoinOcc (OneOcc { occ_in_lam = IsInsideLam }) = True
+isExitJoinOcc _                                     = False
 
 -- | Keep only the most robust occurrence info: deadness, loop-breaker-hood.
 --

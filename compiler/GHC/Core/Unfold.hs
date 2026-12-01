@@ -31,7 +31,7 @@ module GHC.Core.Unfold (
         updateVeryAggressive, updateCaseScaling,
         updateCaseThreshold, updateReportPrefix,
 
-        inlineBoringOk, calcUnfoldingGuidance,
+        inlineBoringOk, calcUnfoldingGuidance, calcJoinUnfoldingGuidance,
         uncondInlineJoin
     ) where
 
@@ -48,7 +48,7 @@ import GHC.Types.Id
 import GHC.Types.Literal
 import GHC.Types.Id.Info
 import GHC.Types.RepType ( isZeroBitTy )
-import GHC.Types.Basic  ( Arity, RecFlag )
+import GHC.Types.Basic  ( Arity, RecFlag, OccInfo, isExitJoinOcc )
 import GHC.Types.ForeignCall
 import GHC.Types.Tickish
 
@@ -337,23 +337,92 @@ isValFun (Lam b e) | isRuntimeVar b = True
                    | otherwise      = isValFun e
 isValFun _                          = False
 
+calcJoinUnfoldingGuidance
+        :: UnfoldingOpts
+        -> Bool          -- True <=> inline data-constructor join points
+                         --          See `uncondInlineJoin`
+        -> OccInfo       -- Of the join point binder; used only to
+                         --   see if it is an exit join point
+        -> JoinArity
+        -> CoreExpr      -- RHS of the join point
+        -> UnfoldingGuidance
+-- Unfolding guidance for a join point
+-- See Note [Unfolding guidance for join points] in GHC.Core
+calcJoinUnfoldingGuidance opts inl_con_joins occ_info join_arity rhs
+  | is_exit            = UnfJoin exit_flavour
+  | uncondInlineJoin inl_con_joins body
+                       = UnfJoin TrivialJoin  -- (DJ2)
+  | is_con_app         = UnfJoin ConAppJoin
+  | otherwise          = calcGuidance opts False True rhs
+  where
+    body       = dropNBinders join_arity rhs
+    is_exit    = isExitJoinOcc occ_info
+    is_con_app = isConAppJoin body
+
+    -- An exit join point is never inlined.  But before worker/wrapper, if
+    -- its body is a constructor application (K a1 .. an), give it ConAppJoin
+    -- (which is not inlined either), so that (EIC4) in
+    -- Note [Eliminate Identity Case] can see it
+    exit_flavour | is_con_app, not inl_con_joins = ConAppJoin
+                 | otherwise                     = ExitJoin
+
+uncondInlineJoin :: Bool        -- True <=> inline data-constructor join points
+                 -> CoreExpr    -- Body of the join point
+                 -> Bool
+-- True if a (non-exit) join point with this body will be inlined unconditionally
+-- See Note [Duplicating join points] point (DJ2) in GHC.Core.Opt.Simplify.Iteration
+-- Must be consistent with `calcJoinUnfoldingGuidance`:
+--     uncondInlineJoin is True <=> guidance is (UnfJoin TrivialJoin)
+uncondInlineJoin inl_con_joins body
+  | exprIsTrivial body = True           -- (DJ2)(a): nullary constructors, literals
+  | inl_con_joins
+  , isConAppJoin body  = True           -- (DJ2)(c): $j x = K x, but only after worker/wrapper (DJ3)
+  | otherwise          = isIndirectionJoin body -- (DJ2)(b): $j1 x = $j2 y x |> co
+
+isIndirectionJoin :: CoreExpr -> Bool
+-- True of ($j a b c): just an indirection to another join point
+isIndirectionJoin e = go e
+  where
+    go (App f a)  = exprIsTrivial a && go f
+    go (Var v)    = isJoinId v
+    go (Cast e _) = go e
+    go (Tick _ e) = go e
+    go _          = False
+
+isConAppJoin :: CoreExpr -> Bool
+-- True of (K a1 .. an), where the ai are trivial,
+-- perhaps wrapped in casts and ticks
+isConAppJoin e = go e
+  where
+    go (App f a)  = exprIsTrivial a && go f
+    go (Var v)    = isDataConWorkId v
+    go (Cast e _) = go e
+    go (Tick _ e) = go e
+    go _          = False
+
 calcUnfoldingGuidance
         :: UnfoldingOpts
         -> Bool          -- Definitely a top-level, bottoming binding
-        -> Bool          -- True <=> join point
-        -> Bool          -- True <=> inline data-constructor join points
-                         --          Relevant only for join points;
-                         --          see `uncondInlineJoin`
         -> CoreExpr      -- Expression to look at
         -> UnfoldingGuidance
-calcUnfoldingGuidance opts is_top_bottoming is_join inl_con_joins (Tick t expr)
+-- Not for join points: see calcJoinUnfoldingGuidance
+calcUnfoldingGuidance opts is_top_bottoming expr
+  = calcGuidance opts is_top_bottoming False expr
+
+calcGuidance :: UnfoldingOpts
+             -> Bool     -- Definitely a top-level, bottoming binding
+             -> Bool     -- True <=> join point: never use uncondInline,
+                         --   which is for functions
+             -> CoreExpr -> UnfoldingGuidance
+calcGuidance opts is_top_bottoming is_join (Tick t expr)
   | not (tickishIsCode t)  -- non-code ticks don't matter for unfolding
-  = calcUnfoldingGuidance opts is_top_bottoming is_join inl_con_joins expr
-calcUnfoldingGuidance opts is_top_bottoming is_join inl_con_joins expr
+  = calcGuidance opts is_top_bottoming is_join expr
+calcGuidance opts is_top_bottoming is_join expr
   = case sizeExpr opts bOMB_OUT_SIZE val_bndrs body of
       TooBig -> UnfNever
       SizeIs size cased_bndrs scrut_discount
-        | uncondInline is_join inl_con_joins expr n_val_bndrs body size
+        | not is_join
+        , uncondInline expr n_val_bndrs size
         -> UnfWhen { ug_unsat_ok = unSaturatedOk
                    , ug_boring_ok =  boringCxtOk
                    , ug_arity = n_val_bndrs }   -- Note [INLINE for small functions]
@@ -498,40 +567,14 @@ Things to note:
     Note [Top level and postInlineUnconditionally]
 -}
 
-uncondInline :: Bool    -- True <=> join point
-             -> Bool    -- True <=> inline data-constructor join points
-             -> CoreExpr -> Arity -> CoreExpr -> Int -> Bool
+uncondInline :: CoreExpr -> Arity -> Int -> Bool
 -- Inline unconditionally if there no size increase
 -- Size of call is arity (+1 for the function)
 -- See Note [INLINE for small functions]
-uncondInline is_join inl_con_joins rhs arity body size
-  | is_join   = uncondInlineJoin inl_con_joins body
+-- Not for join points: see calcJoinUnfoldingGuidance
+uncondInline rhs arity size
   | arity > 0 = size <= 10 * (arity + 1) -- See Note [INLINE for small functions] (1)
   | otherwise = exprIsTrivial rhs        -- See Note [INLINE for small functions] (4)
-
-uncondInlineJoin :: Bool        -- True <=> inline data-constructor join points
-                 -> CoreExpr -> Bool
--- See Note [Duplicating join points] point (DJ3) in GHC.Core.Opt.Simplify.Iteration
-uncondInlineJoin inl_con_joins body
-  | exprIsTrivial body = True     -- (DJ3)(a): nullary constructors, literals
-  | inl_con_joins
-  , isConAppJoinBody body = True  -- (DJ3)(c): $j x = K x, but only after worker/wrapper
-  | otherwise          = go body  -- (DJ3)(b): $j1 x = $j2 y x |> co
-  where
-    go (App f a)  = exprIsTrivial a && go f
-    go (Var v)    = isJoinId v    -- Indirection to another join point
-    go (Cast e _) = go e
-    go (Tick _ e) = go e
-    go _          = False
-
-isConAppJoinBody :: CoreExpr -> Bool
--- True of (K a1 .. an), where the ai are trivial,
--- perhaps wrapped in casts and ticks
-isConAppJoinBody (App f a)  = exprIsTrivial a && isConAppJoinBody f
-isConAppJoinBody (Cast e _) = isConAppJoinBody e
-isConAppJoinBody (Tick _ e) = isConAppJoinBody e
-isConAppJoinBody (Var v)    = isDataConWorkId v
-isConAppJoinBody _          = False
 
 
 sizeExpr :: UnfoldingOpts
@@ -658,8 +701,7 @@ sizeExpr opts !bOMB_OUT_SIZE top_args expr
     size_up_rhs (bndr, rhs)
       | JoinPoint join_arity <- idJoinPointHood bndr
         -- Skip arguments to join point
-      , (_bndrs, body) <- collectNBinders join_arity rhs
-      = size_up body
+      = size_up (dropNBinders join_arity rhs)
       | otherwise
       = size_up rhs
 

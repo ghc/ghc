@@ -19,7 +19,7 @@ module T15630 where
   accumulating *function* to the join points. Lots of PAPs much less
   efficient.
 
-See Note [Do not add unfoldings to join points at birth] in
+See Note [Do not inline join points at birth] in
 GHc.Core.Opt.Simplify.Iteration.
 -}
 
