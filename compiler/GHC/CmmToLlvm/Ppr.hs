@@ -4,7 +4,7 @@
 -- | Pretty print helpers for the LLVM Code generator.
 --
 module GHC.CmmToLlvm.Ppr (
-        pprLlvmCmmDecl, pprLlvmData, infoSection
+        pprLlvmCmmDecl, pprLlvmData
     ) where
 
 import GHC.Prelude
@@ -120,9 +120,3 @@ pprLlvmCmmDecl (CmmProc mb_info entry_lbl live (ListGraph blks))
                       , ppLlvmFunction cfg fun' ]
 
        return (doc, doc)
-
-
--- | The section we are putting info tables and their entry code into, should
--- be unique since we process the assembly pattern matching this.
-infoSection :: String
-infoSection = "X98A__STRIP,__me"
