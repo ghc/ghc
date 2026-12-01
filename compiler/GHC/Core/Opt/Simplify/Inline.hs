@@ -65,6 +65,7 @@ smallEnoughToInline opts (CoreUnfolding {uf_guidance = guidance})
        UnfIfGoodArgs {ug_size = size} -> size <= unfoldingUseThreshold opts
        UnfWhen {} -> True
        UnfNever   -> False
+       UnfJoin fl -> fl == TrivialJoin
 smallEnoughToInline _ _
   = False
 
@@ -221,7 +222,7 @@ The heuristic can be tuned in two ways:
 
 Reflections and wrinkles
 
-* See also Note [Do not add unfoldings to join points at birth] in
+* See also Note [Do not inline join points at birth] in
   GHC.Core.Opt.Simplify.Iteration
 
 * The total case depth is really the wrong thing; it will inhibit inlining of a
@@ -301,6 +302,12 @@ tryUnfolding env logger id lone_variable arg_infos
              cont_info unf_template unf_cache guidance
  = case guidance of
      UnfNever -> traceInline logger opts id str (text "UnfNever") Nothing
+
+     -- See Note [Unfolding guidance for join points] in GHC.Core
+     UnfJoin TrivialJoin -> traceInline logger opts id str (text "TrivialJoin") (Just unf_template)
+     UnfJoin ConAppJoin  -> traceInline logger opts id str (text "ConAppJoin")  Nothing
+     UnfJoin ExitJoin    -> traceInline logger opts id str (text "ExitJoin")    Nothing
+     UnfJoin FreshJoin   -> traceInline logger opts id str (text "FreshJoin")   Nothing
 
      UnfWhen { ug_arity = uf_arity, ug_unsat_ok = unsat_ok, ug_boring_ok = boring_ok }
         | enough_args && (boring_ok || some_benefit || unfoldingVeryAggressive opts)

@@ -2892,7 +2892,7 @@ abstractFloats uf_opts top_lvl main_tvs floats body
       = (poly_id `setIdUnfolding` unf, poly_rhs)
       where
         poly_rhs = mkLams tvs_here rhs
-        unf = mkUnfolding uf_opts VanillaSrc is_top_lvl False False poly_rhs Nothing
+        unf = mkVanillaUnfolding uf_opts VanillaSrc is_top_lvl False poly_rhs Nothing
 
         -- We want the unfolding.  Consider
         --      let
@@ -3089,12 +3089,17 @@ the scrutinee if case-elim is successful.
   so that the call (f y) is a tail call; otherwise we may rebox
   the pair in every iteration of a loop.  So `expand_join_call` looks
   through a saturated call to a join point whose unfolding is a
-  constructor application (perhaps with casts and ticks).
+  constructor application (perhaps with casts and ticks).  We recognise
+  such a join point by its guidance, (UnfJoin ConAppJoin); see
+  Note [Unfolding guidance for join points] in GHC.Core.  Testing the
+  guidance is cheap, whereas looking at the unfolding template forces
+  its (lazy) occurrence analysis, which made T6048 and others noticeably
+  slower.
 
   * We only look one level deep: if the body is itself a call to
     another join point, we leave it alone.
-  * A freshly born join point has no unfolding (see Note [Do not add
-    unfoldings to join points at birth] in GHC.Core.Opt.Simplify.Iteration),
+  * A freshly born join point has (UnfJoin FreshJoin) guidance (see
+    Note [Do not inline join points at birth] in GHC.Core.Opt.Simplify.Iteration),
     so this fires one Simplifier iteration later.
   * Previously we achieved this by unconditionally inlining such join
     points; but that is bad for other reasons (#28229): see (DJ3) in
@@ -3312,9 +3317,9 @@ mkCase1 mode in_scope scrut case_bndr alts_ty alts
   where
     identity_alt :: CoreAlt -> Maybe (CoreExpr -> CoreExpr)
     identity_alt (Alt con args rhs) = check_eq con args $
-                                      expand_join_call args rhs
+                                      expand_join_call con args rhs
 
-    expand_join_call :: [Var] -> CoreExpr -> CoreExpr
+    expand_join_call :: AltCon -> [Var] -> CoreExpr -> CoreExpr
     -- If the alternative looks like
     --    K alt_bndrs -> $j args    -- Saturated jump
     -- where
@@ -3323,29 +3328,24 @@ mkCase1 mode in_scope scrut case_bndr alts_ty alts
     -- The `alt_bndrs` are the binders of the alternative, which
     -- may be mentioned in the args.
     -- See (EIC4) in Note [Eliminate Identity Case]
-    expand_join_call alt_bndrs rhs
+    expand_join_call (DataAlt {}) alt_bndrs rhs
       | (Var j, jargs) <- collectArgs rhs
-      , isJoinId j
-      , Just tmpl <- maybeUnfoldingTemplate (idUnfolding j)
-                     -- idUnfolding: no unfolding for a loop breaker
-      , (bndrs, body) <- collectBinders tmpl
-      , bndrs `equalLength` jargs
-      , has_con_head body
+      , CoreUnfolding { uf_guidance = UnfJoin ConAppJoin, uf_tmpl = tmpl } <- idUnfolding j
+          -- Testing the guidance is cheap; the template is forced only for
+          -- a ConAppJoin.  See (EIC4).  idUnfolding: none for a loop breaker
+      , Just (bndrs, body) <- collect_n (length jargs) [] tmpl
       , let subst = GHC.Core.Subst.extendSubstList
                       (GHC.Core.Subst.mkEmptySubst $
                        extendInScopeSetList in_scope alt_bndrs)
                       (bndrs `zip` jargs)
       = GHC.Core.Subst.substExpr subst body
-      | otherwise
+    expand_join_call _ _ rhs
       = rhs
 
-    has_con_head :: CoreExpr -> Bool
-    -- A cheap test for whether check_eq might succeed
-    has_con_head (App f _)  = has_con_head f
-    has_con_head (Cast e _) = has_con_head e
-    has_con_head (Tick _ e) = has_con_head e
-    has_con_head (Var v)    = isDataConWorkId v
-    has_con_head _          = False
+    collect_n :: Int -> [Var] -> CoreExpr -> Maybe ([Var], CoreExpr)
+    collect_n 0 bs e         = Just (reverse bs, e)
+    collect_n n bs (Lam b e) = collect_n (n-1) (b:bs) e
+    collect_n _ _  _         = Nothing
 
     check_eq :: AltCon -> [Var] -> CoreExpr -> Maybe (CoreExpr -> CoreExpr)
     -- (check_eq con args e) return True if
