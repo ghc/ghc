@@ -135,9 +135,9 @@ lookupHptByModule :: HomePackageTable -> Module -> IO (Maybe HomeModInfo)
 lookupHptByModule hpt mod
   = -- The HPT is indexed by ModuleName, not Module,
     -- we must check for a hit on the right Module
-    lookupHpt hpt (moduleName mod) >>= pure . \case
-      Just hm | mi_module (hm_iface hm) == mod -> Just hm
-      _otherwise                               -> Nothing
+    lookupHpt hpt (moduleName mod) >>= \case
+      mb_hm@(Just hm) | mi_module (hm_iface hm) == mod -> pure mb_hm
+      _otherwise                                       -> pure Nothing
 
 --------------------------------------------------------------------------------
 -- * Extending the HPT
