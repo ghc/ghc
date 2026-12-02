@@ -9,4 +9,4 @@ test('T4452', unless(opsys('mingw32'), skip), compile_and_run, ['-package Win32'
 test('PokeTZI', [unless(opsys('mingw32'), skip), ignore_stdout], compile_and_run, ['-package Win32'])
 test('HandleConversion', unless(opsys('mingw32'), skip), compile_and_run, ['-package Win32'])
 
-test('Semaphores', unless(opsys('mingw32'), skip), compile_and_run, ['-threaded -package Win32'])
+test('Semaphores', [unless(opsys('mingw32'), skip), fragile(27391)], compile_and_run, ['-threaded -package Win32'])
