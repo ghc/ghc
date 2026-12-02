@@ -986,7 +986,9 @@ function run_abi_test() {
 }
 
 function save_test_output() {
-    tar -czf unexpected-test-output.tar.gz unexpected-test-output
+    if [[ -d unexpected-test-output ]]; then
+        tar -czf unexpected-test-output.tar.gz unexpected-test-output
+    fi
 }
 
 function save_cache () {
