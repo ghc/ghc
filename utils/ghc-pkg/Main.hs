@@ -78,7 +78,6 @@ import System.Environment ( getArgs, getProgName, getEnv )
 import System.IO
 import System.IO.Error
 import GHC.IO           ( catchException, unsafePerformIO )
-import GHC.IO.Exception (IOErrorType(InappropriateType))
 import GHC.Stack.Types (HasCallStack)
 import Data.List ( group, sort, sortBy, nub, partition, find
                  , intercalate, intersperse, unfoldr
@@ -925,13 +924,12 @@ readParseDatabase verbosity mb_user_conf mode use_cache path
          GhcPkg.lockPackageDb cache
        mkPackageDB [] lock
   | otherwise
-  = do e <- tryIO $ getDirectoryContents path
-       case e of
-         Left err
-           | ioeGetErrorType err == InappropriateType -> dieOnSingleFileDb path
-           | otherwise -> ioError err
-         -- Take a lock to use while we read the DB
-         Right fs -> withLockedPackageDb mode cache $ \lock -> do
+  = withLockedPackageDb mode cache $ \lock -> do
+      e <- tryIO $ getDirectoryContents path
+      case e of
+        Left err -> ioError err
+        -- Take a lock to use while we read the DB
+        Right fs -> do
           if not use_cache
             then ignore_cache lock (const $ return ())
             else do
@@ -988,12 +986,12 @@ readParseDatabase verbosity mb_user_conf mode use_cache path
 
                     -- Read the package db, using the given lock
                     ignore_cache :: PackageDbLock -> (OsPath -> IO ()) -> IO (PackageDB mode)
-                    ignore_cache lock checkTime = do
+                    ignore_cache pkg_lock checkTime = do
                         let doFile f = do checkTime f
                                           parseSingletonPackageConf verbosity f
                         pkgs <- mapM doFile confs
 
-                        mkPackageDB pkgs (modeWithLock lock mode)
+                        mkPackageDB pkgs (modeWithLock pkg_lock mode)
 
                     -- We normally report cache errors for read-only commands,
                     -- since modify commands will usually fix the cache.
@@ -1094,16 +1092,6 @@ mkMungePathUrl top_dir pkgroot = (munge_path, munge_url)
                               Just [] -> Just []
                               Just cs@(c : _) | FilePath.isPathSeparator c -> Just cs
                               _ -> Nothing
-
--- | Just preserved to give a more informative error
-adjustOldFileStylePackageDB :: PackageDB mode -> IO (PackageDB mode)
-adjustOldFileStylePackageDB db = do
-  -- assumes we have not yet established if it's an old style or not
-  mcontent <- liftM Just (readUtf8File (location db)) `catchIO` \_ -> return Nothing
-  case mcontent of
-    -- it is an old style and empty db, so look for a dir kind in location.d/
-    Just _    -> dieOnSingleFileDb (location db)
-    Nothing   -> return db
 
 -- -----------------------------------------------------------------------------
 -- Creating a new package DB
@@ -1230,9 +1218,8 @@ changeDB :: Verbosity
          -> IO ()
 changeDB verbosity cmds db db_stack = do
   let db' = updateInternalDB db cmds
-  db'' <- adjustOldFileStylePackageDB db'
-  createDirectoryIfMissing True (location db'')
-  changeDBDir verbosity cmds db'' db_stack
+  createDirectoryIfMissing True (location db')
+  changeDBDir verbosity cmds db' db_stack
 
 updateInternalDB :: PackageDB 'GhcPkg.DbReadWrite
                  -> [DBOp] -> PackageDB 'GhcPkg.DbReadWrite
@@ -2299,10 +2286,3 @@ writeUtf8File file contents = writeFileAtomic file (toUTF8LBS contents)
 -- and adapted to 'OsPath'.
 readUtf8File :: OsPath -> IO String
 readUtf8File file = (ignoreBOM . fromUTF8LBS) <$> FileIO.readFile file
-
-dieOnSingleFileDb :: OsPath -> IO a
-dieOnSingleFileDb ospath = do
-  path <- decodeFS ospath
-  die $ "ghc no longer supports single-file style package "
-      ++ "databases (" ++ path ++ ") use 'ghc-pkg init'"
-      ++ "to create the database with the correct format."
