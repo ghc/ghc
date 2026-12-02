@@ -839,6 +839,7 @@ data ValidateRule
   | WinArm64     -- ^ Run this job when the "aarch64" and "Windows" labels are set together without "LLVM backend"
   | WinArm64LLVM -- ^ Run this job when the "aarch64" and "Windows" labels are set together with "LLVM backend"
   | LoongArch64  -- ^ Run this job when the "LoongArch64" labal is present
+  | CrossAarch64 -- ^ Run this job when the "test-cross_aarch64" label is set
   deriving (Show, Ord, Eq)
 
 -- | Convert the state of the rule into a string that gitlab understand.
@@ -893,6 +894,7 @@ validateRuleString WinArm64LLVM = and_all
                                     , validateRuleString LLVMBackend
                                     ]
 validateRuleString LoongArch64  = labelString "loongarch"
+validateRuleString CrossAarch64 = labelString "test-cross_aarch64"
 
 ---------------------------------------------------------------------
 -- The Job type
@@ -1456,7 +1458,9 @@ alpine_aarch64 = [
 cross_jobs :: [JobGroup Job]
 cross_jobs = [
     -- x86 -> aarch64
-    validateBuilds Amd64 (Linux Debian13) (crossConfig (TargetPlatform AArch64 TargetOsLinuxGnu) (Emulator "qemu-aarch64 -L /usr/aarch64-linux-gnu") Nothing Stage2)
+    -- Validation pipelines cross-compile to riscv64 and loongarch64, and
+    -- run the testsuite on native aarch64.
+    onlyRule CrossAarch64 (validateBuilds Amd64 (Linux Debian13) (crossConfig (TargetPlatform AArch64 TargetOsLinuxGnu) (Emulator "qemu-aarch64 -L /usr/aarch64-linux-gnu") Nothing Stage2))
 
     -- Stage2: x86_64 (build/host) -> riscv64 (target)
     -- Stage3: x86_64 (build) -> riscv64 (host/target)
