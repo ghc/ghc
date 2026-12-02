@@ -438,6 +438,11 @@ def commit_log(commitOrRange, n=None):
     is_shallow = subprocess.check_output( ['git', 'rev-parse', '--is-shallow-repository']).decode().strip() == 'true'
     if is_shallow:
         subprocess.check_call(['git', 'fetch', '--unshallow', '--filter=blob:none', 'origin', '+refs/heads/*:refs/remotes/origin/*'])
+        # if htis is not set, origin as a promisor would throw an error when fetching the notes and the stderr would
+        # sneak in its output: we could avoid this by doing more output filtering but this also fixes it and it saves
+        # us a roundtrip to origin
+        subprocess.check_call(['git', 'config', '--unset', 'remote.origin.promisor'])
+        subprocess.check_call(['git', 'config', '--unset', 'remote.origin.partialclonefilter'])
 
     nArgs = ['-n' + str(n)] if n != None else []
     output = subprocess.check_output(['git', 'log', '--format=%H'] + nArgs + [commitOrRange]).decode()
