@@ -112,8 +112,10 @@ AC_DEFUN([BINDIST_DETERMINE_LINKER],[
 
      else # $LD is not set -- we will do the ld-override non-sense
           if test "x$enable_ld_override" = "xyes" && test "z$LD" != "zld" && case "$1" in
-                    *-darwin) false ;; # don't do the ld override thing on macos
-                    *) true ;;
+                    # only do ld override on mingw and linux
+                    *-linux) true ;;
+                    *-mingw32) true ;;
+                    *) false ;;
                   esac;
              then
                   AC_MSG_NOTICE(["enable ld override was set and no more specific linker was chosen by setting \$LD, trying to find best possible linker"])

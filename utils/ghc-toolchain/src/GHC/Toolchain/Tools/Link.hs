@@ -372,7 +372,7 @@ addPlatformDepLinkFlags archOs cc ccLink0 = do
   ccLink2 <- addOSMinGW32CcFlags archOs cc ccLink1
   -- As per FPTOOLS_SET_C_LD_FLAGS
   case archOs of
-    -- ROMES:TODO: Consider dropping this alongside other configuration for solaris that was dropped
+    -- TODO(@romes): Consider dropping this alongside other configuration for solaris that was dropped
     ArchOS ArchX86_64 OSSolaris2 ->
       -- Solaris is a multi-lib platform, providing both 32- and 64-bit
       -- user-land. It appears to default to 32-bit builds but we of course want to
