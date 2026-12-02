@@ -138,6 +138,12 @@ test('testwsdeque', [extra_files(['../../../rts/WSDeque.h']),
                     c_src, only_ways(['threaded1', 'threaded2'])],
                     compile_and_run, [''])
 
+# waitConditionTimedAbsolute with an expiry in the past times out at once.
+test('testcondtimedwait',
+     [c_src, windows_skip, when(arch('wasm32'), skip),
+      only_ways(['normal', 'threaded1'])],
+     compile_and_run, [''])
+
 test('T3236', [c_src, only_ways(['normal','threaded1']), exit_code(1)], compile_and_run, [''])
 
 test('stack001', extra_run_opts('+RTS -K32m -RTS'), compile_and_run, [''])
