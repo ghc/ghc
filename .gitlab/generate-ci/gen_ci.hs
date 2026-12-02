@@ -840,6 +840,7 @@ data ValidateRule
   | WinArm64LLVM -- ^ Run this job when the "aarch64" and "Windows" labels are set together with "LLVM backend"
   | LoongArch64  -- ^ Run this job when the "LoongArch64" labal is present
   | CrossAarch64 -- ^ Run this job when the "test-cross_aarch64" label is set
+  | IntNative    -- ^ Run this job when the "test-int_native" label is set
   deriving (Show, Ord, Eq)
 
 -- | Convert the state of the rule into a string that gitlab understand.
@@ -895,6 +896,7 @@ validateRuleString WinArm64LLVM = and_all
                                     ]
 validateRuleString LoongArch64  = labelString "loongarch"
 validateRuleString CrossAarch64 = labelString "test-cross_aarch64"
+validateRuleString IntNative    = labelString "test-int_native"
 
 ---------------------------------------------------------------------
 -- The Job type
@@ -1338,7 +1340,9 @@ debian_x86 =
 
     -- Validate only builds
   , fastCI (validateBuilds Amd64 (Linux validate_debian) debug)
-  , validateBuilds Amd64 (Linux validate_debian) nativeInt
+    -- Validation pipelines test the native bignum backend in the
+    -- JavaScript job.
+  , onlyRule IntNative (validateBuilds Amd64 (Linux validate_debian) nativeInt)
   , validateBuilds Amd64 (Linux validate_debian) unreg
     -- More work is needed to address TSAN failures: #22520
   , modifyNightlyJobs allowFailure (modifyValidateJobs (allowFailure . manual) tsan_jobs)
