@@ -49,8 +49,8 @@ static Time HCe_start_time, HCe_tot_time = 0;   // heap census prof elap time
 #endif
 
 #if defined(PROF_SPIN)
-RTS_PUBLIC volatile StgWord64 whitehole_lockClosure_spin = 0;
-RTS_PUBLIC volatile StgWord64 whitehole_lockClosure_yield = 0;
+volatile StgWord64 whitehole_lockClosure_spin = 0;
+volatile StgWord64 whitehole_lockClosure_yield = 0;
 RTS_PUBLIC volatile StgWord64 whitehole_threadPaused_spin = 0;
 RTS_PUBLIC volatile StgWord64 whitehole_executeMessage_spin = 0;
 #endif
