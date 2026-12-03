@@ -40,6 +40,9 @@ import System.Exit
 import System.IO
 
 import Control.Concurrent
+#if !MIN_VERSION_base(4,23,0)
+import GHC.Conc (labelThread)
+#endif
 import GHCi.Message.Async (runWriteReply, (%>>=), WriteReply, ReplyResult(..), closingPipe)
 import GHCi.Server.Threads
 
@@ -86,11 +89,11 @@ servWithCustom verbose hook pipe restore customHandler = do
         RunTH ii rst rq ty loc      -> localRef rst %>>= \ st -> localRef rq %>>= \ q ->
                                      handleAsync wr
                                      (restore $ wrapRunTH ii (runTH pipe ii st q ty loc))
-                                     (setCancel . void . forkIO . killThread)
+                                     (setCancel . killThreadAsync)
         RunModFinalizers ii rst rqs -> localRef rst %>>= \ st -> mapM localRef rqs %>>= \ qs ->
                                      handleAsync wr
                                      (restore $ wrapRunTH ii (runModFinalizerRefs pipe ii st qs))
-                                     (setCancel . void . forkIO . killThread)
+                                     (setCancel . killThreadAsync)
         _other                    -> run msg >>= reply        %>>= writeReply wr
 
     isDone <- readIORef doneRef
@@ -111,6 +114,10 @@ servWithCustom verbose hook pipe restore customHandler = do
           | otherwise
           -> throwIO e
         _ -> pure ()
+
+      killThreadAsync tid = do
+        k <- forkIO (killThread tid)
+        labelThread k "GHCi server canceller"
 
   handleCustom tag payload = do
     mresp <- customHandler tag payload

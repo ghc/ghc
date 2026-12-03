@@ -66,6 +66,9 @@ import Control.DeepSeq (force)
 import Data.Bifunctor
 import GHC.Base (State#)
 import GHC.Exts (RealWorld)
+#if !MIN_VERSION_base(4,23,0)
+import GHC.Conc (labelThread)
+#endif
 
 --------------------------------------------------------------------------------
 -- * Reading/writing and Pipes
@@ -397,7 +400,8 @@ getAsyncReqReply middle dispose = \case
          --
          -- We forkIO to wait, to keep cleanup bounded. If the pipe is
          -- irrecoverable it will close eventually and this thread will terminate.
-         void $ forkIO (atomically waitRes >>= dispose)
+         tid <- forkIO (atomically waitRes >>= dispose)
+         labelThread tid "GHCi pipe dispose"
 
 -- ** Mailboxes ----------------------------------------------------------------
 
@@ -547,10 +551,12 @@ newAsyncManager pipe = do
   -- Fork thread to drain read end.
   -- (cleaned up on 'closePipe')
   asyncDrainTid <- mask_ $ forkIOWithUnmask (drainPipe pipe)
+  labelThread asyncDrainTid "GHCi pipe drain"
 
   -- Fork thread to fill write end.
   -- (cleaned up on 'closePipe')
   asyncFillTid <- mask_ $ forkIOWithUnmask (fillPipe pipe)
+  labelThread asyncFillTid "GHCi pipe fill"
 
   let am = AsyncManager{..}
   pure am
