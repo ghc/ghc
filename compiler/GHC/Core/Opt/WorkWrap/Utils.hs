@@ -280,6 +280,9 @@ mkWwBodies opts fun_id ww_arity arg_vars res_ty demands res_cpr
       = False
 
     n_dmds = length demands
+
+    -- For join points we may have more demands than work-wrap arity
+    -- See Note [Worker/wrapper arity and join points] in GHC.Core.Opt.DmdAnal
     arity_ok | isJoinId fun_id = ww_arity <= n_dmds
              | otherwise       = ww_arity == n_dmds
 

@@ -776,27 +776,28 @@ mkArgInfo env fun rules_for_fun cont
     vanilla_dmds :: RemainingArgDmds
     vanilla_dmds  = repeat topDmd
 
-    arg_dmds :: RemainingArgDmds
+    arg_dmds :: RemainingArgDmds  -- Used only for saturated calls
     arg_dmds
       | not (seInline env)
       = vanilla_dmds -- See Note [Do not expose strictness if sm_inline=False]
       | otherwise
       = -- add_type_str fun_ty $
         case splitDmdSig (idDmdSig fun) of
-          (demands, result_info)
-               | not (demands `lengthExceeds` n_val_args)
+          (dmds, result_info)
+               | not (dmds `lengthExceeds` n_val_args)
                -> remaining_dmds     -- Enough args, use the strictness given.
-               | otherwise
-               -> simplWarnPprTrace env True "More demands than arity" (ppr fun <+> ppr (idArity fun)
-                                <+> ppr n_val_args <+> ppr demands) $
-                  vanilla_dmds      -- Not enough args, or no strictness
+
+               | otherwise  -- length dmds > n_val_args >= arity
+                  -- This can legitimately happen;
+                  -- see Note [idArity varies independently of dmdTypeDepth]
+               -> vanilla_dmds
 
                 where
                   remaining_dmds :: RemainingArgDmds
                   -- isDeadEndDiv: if remaining_dmds is finite, result is bottom
                   -- See (TC1) in Note [Trimming the continuation for bottoming functions]
-                  remaining_dmds | isDeadEndDiv result_info = demands
-                                 | otherwise                = demands ++ vanilla_dmds
+                  remaining_dmds | isDeadEndDiv result_info = dmds
+                                 | otherwise                = dmds ++ vanilla_dmds
 
     add_type_strictness :: Type -> RemainingArgDmds -> RemainingArgDmds
     -- If the function arg /types/ are strict, record that in the RemainingArgDmds
