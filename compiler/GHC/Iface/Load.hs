@@ -848,6 +848,7 @@ loadInterface doc_str mod from
 
         ; case mhomeUnitEnv of
             Just homeUnitEnv -> do -- TODO @fendor: document that we don't want/need 'dontLeakTheHUG' here
+              -- TODO: @fendor, this path must only be taken in one-shot mode. But what to do in make mode? Crash?
               massertPpr (moduleUnitId mod `Set.member` hsc_all_home_unit_ids hsc_env)
                       (text "Attempting to load non-home package interface into the Home Loader State" $$ ppr (HUG.allUnits $ hsc_HUG hsc_env) $$ doc_str $$ ppr mod $$ ppr (moduleUnitId mod))
               let

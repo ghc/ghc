@@ -94,6 +94,8 @@ settings.
    in the EPS, and retaining only a few fields of 'ModIface' by overwriting the
    others with bottom values.
 
+  TODO @fendor: update these docs
+
    In order to avoid keeping around all of the interface's components needed for
    compiling bytecode, we instead store an IO action in 'eps_iface_bytecode'.
    When 'get_link_deps' evaluates this action, the result is not retained in the
