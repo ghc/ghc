@@ -43,7 +43,7 @@ import GHC.Types.InlinePragma ( isAlwaysActive )
 import GHC.Types.Var      ( isNonCoVarId )
 import GHC.Types.Var.Set
 import GHC.Types.Var.Env
-import GHC.Types.Demand( etaConvertDmdSig, topSubDmd )
+import GHC.Types.Demand( topSubDmd )
 import GHC.Types.Tickish
 import GHC.Types.Basic
 
@@ -1187,10 +1187,10 @@ joinPointBinding_maybe bndr rhs
   -- sure that it can be made into a join point.
   | AlwaysTailCalled join_arity <- tailCallInfo (idOccInfo bndr)
   , (bndrs, body) <- etaExpandToJoinPoint join_arity rhs
-  , let str_sig   = idDmdSig bndr
-        str_arity = count isId bndrs  -- Strictness demands are for Ids only
-        join_bndr = bndr `asJoinId`        join_arity
-                         `setIdDmdSig` etaConvertDmdSig str_arity str_sig
+  , let join_bndr = bndr `asJoinId` join_arity
+        -- Leave the demand signature alone, even if this decreases the arity:
+        -- a join point's demand signature may have more demands than its arity.
+        -- See (DAJ2) in Note [Demand analysis for join points] in GHC.Core.Opt.DmdAnal
   = Just (join_bndr, mkLams bndrs body)
 
   | otherwise

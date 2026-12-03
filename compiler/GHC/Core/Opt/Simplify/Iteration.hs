@@ -1001,24 +1001,37 @@ addLetBndrInfo :: OutId -> ArityType -> Unfolding -> OutId
 addLetBndrInfo new_bndr new_arity_type new_unf
   = new_bndr `setIdInfo` info5
   where
+    info        = idInfo new_bndr  -- Has existing arity and strictness info
+    old_dmd_sig = dmdSigInfo info
+
     new_arity = arityTypeArity new_arity_type
-    info1 = idInfo new_bndr `setArityInfo` new_arity
+    info1 = info `setArityInfo` new_arity
 
     -- Unfolding info: Note [Setting the new unfolding]
     info2 = info1 `setUnfoldingInfo` new_unf
 
     -- Demand info: Note [Setting the demand info]
-    info3 | isEvaldUnfolding new_unf
-          = lazifyDemandInfo info2 `orElse` info2
-          | otherwise
-          = info2
+    info3 | isEvaldUnfolding new_unf = lazifyDemandInfo info2 `orElse` info2
+          | otherwise                = info2
 
-    -- Bottoming bindings: see Note [Bottoming bindings]
-    info4 = case arityTypeBotSigs_maybe new_arity_type of
-        Nothing -> info3
-        Just (ar, str_sig, cpr_sig) -> assert (ar == new_arity) $
-                                       info3 `setDmdSigInfo` str_sig
-                                             `setCprSigInfo` cpr_sig
+    info4 | Just (ar, str_sig, cpr_sig) <- arityTypeBotSigs_maybe new_arity_type
+          = -- Bottoming bindings: see Note [Bottoming bindings]
+            assert (ar == new_arity) $
+            info3 `setDmdSigInfo` str_sig
+                  `setCprSigInfo` cpr_sig
+
+          | not (isNopSig old_dmd_sig)   -- No strictness info => leave it alone
+          , dmdSigDepth old_dmd_sig < new_arity
+          = -- If we eta-expand a function we must eta-expand its strictness signature
+            -- E.g.   f = \x y. e       DmdType [L,S]   Top
+            --   ==>  f = \x y z. e z   DmdType [L,S,L] Top
+            -- Leaving the signature with arity 2 would be unsound: a partial application
+            -- to two arguments no longer evaluates `y`, but CorePrep (cpe_app), and
+            -- importing modules, would still treat `y` as strict.
+            -- This can't happen for CPR sigs because we can't eta-expand a data structure
+            info3 `setDmdSigInfo` etaExpandDmdSig new_arity old_dmd_sig
+
+          | otherwise = info3
 
      -- Zap call arity info. We have used it by now (via
      -- `tryEtaExpandRhs`), and the simplifier can invalidate this

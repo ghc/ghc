@@ -80,7 +80,7 @@ import GHC.Types.Tickish
 import GHC.Types.Unique.FM ( isNullUFM, sizeUFM )
 import GHC.Types.RepType
 import GHC.Types.Basic
-import GHC.Types.Demand      ( splitDmdSig, isDeadEndDiv )
+import GHC.Types.Demand      ( isDeadEndSig, dmdSigDepth )
 
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.WiredIn.Prim
@@ -540,6 +540,9 @@ lintLetBind :: TopLevelFlag -> RecFlag -> Id
 -- This function checks other invariants
 lintLetBind top_lvl rec_flag binder rhs rhs_ty
   = do { let binder_ty = idType binder
+             dmd_sig   = idDmdSig binder
+             arity     = idArity binder
+
        ; ensureEqTys binder_ty rhs_ty (mkRhsMsg binder (text "RHS") rhs_ty)
 
        -- If the binding is for a CoVar, the RHS should be (Coercion co)
@@ -579,36 +582,21 @@ lintLetBind top_lvl rec_flag binder rhs rhs_ty
               (addWarnL (text "INLINE binder is (non-rule) loop breaker:" <+> ppr binder))
               -- Only non-rule loop breakers inhibit inlining
 
-       -- We used to check that the dmdTypeDepth of a demand signature never
-       -- exceeds idArity, but that is an unnecessary complication, see
-       -- Note [idArity varies independently of dmdTypeDepth] in GHC.Core.Opt.DmdAnal
-
        -- Check that the binder's arity is within the bounds imposed by the type
        -- and the strictness signature. See Note [Arity invariants for bindings]
        -- and Note [Trimming arity]
 
-       ; checkL (typeArity (idType binder) >= idArity binder)
-           (text "idArity" <+> ppr (idArity binder) <+>
-           text "exceeds typeArity" <+>
-           ppr (typeArity (idType binder)) <> colon <+>
-           ppr binder)
+       ; checkL (typeArity binder_ty >= arity)
+           (text "idArity" <+> ppr arity <+> text "exceeds typeArity"
+            <+> ppr (typeArity binder_ty) <> colon <+> ppr binder)
 
+       -- For bottoming signatures (only) check that arity <= dmdTypeDepth
        -- See Note [idArity varies independently of dmdTypeDepth]
        --     in GHC.Core.Opt.DmdAnal
-       ; case splitDmdSig (idDmdSig binder) of
-           (demands, result_info) | isDeadEndDiv result_info ->
-              if (demands `lengthAtLeast` idArity binder)
-              then return ()
-              else pprTrace "Hack alert: lintLetBind #24623"
-                       (ppr (idArity binder) $$ ppr (idDmdSig binder)) $
-                   return ()
---             checkL (demands `lengthAtLeast` idArity binder)
---               (text "idArity" <+> ppr (idArity binder) <+>
---               text "exceeds arity imposed by the strictness signature" <+>
---               ppr (idDmdSig binder) <> colon <+>
---               ppr binder)
-
-           _ -> return ()
+       ; checkL (not (isDeadEndSig dmd_sig) || arity <= dmdSigDepth dmd_sig) $
+         hang (text "Bottoming function" <+> ppr binder)
+            2 (text "has arity" <+> int arity
+               <+> text "but demand signature" <+> ppr dmd_sig)
 
        -- Lint any RULES
        ; addLoc (RuleOf binder) $
