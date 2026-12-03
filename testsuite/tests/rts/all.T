@@ -138,6 +138,11 @@ test('testwsdeque', [extra_files(['../../../rts/WSDeque.h']),
                     c_src, only_ways(['threaded1', 'threaded2'])],
                     compile_and_run, [''])
 
+# MUTEX_STATIC_INIT with ASSERTS_ENABLED gives an error-checking mutex.
+test('testmutexstaticinit',
+     [c_src, when(arch('wasm32'), skip), only_ways(['normal'])],
+     compile_and_run, ['-optc-DDEBUG'])
+
 test('T3236', [c_src, only_ways(['normal','threaded1']), exit_code(1)], compile_and_run, [''])
 
 test('stack001', extra_run_opts('+RTS -K32m -RTS'), compile_and_run, [''])
