@@ -686,8 +686,8 @@ dropContArgs n cont = pprPanic "dropContArgs" (ppr n $$ ppr cont)
 -- For example, when simplifying the argument `e` in `f e` and `f` has the
 -- demand signature `<MP(S,A)>`, this function will give you back `P(S,A)` when
 -- simplifying `e`.
-contEvalContext :: [Var] -> SimplCont -> SubDemand
-contEvalContext bndrs cont = go cont
+contEvalContext :: SimplEnv -> [Var] -> SimplCont -> SubDemand
+contEvalContext env bndrs cont = go cont
   where
     go (Stop _ _ sd)              = sd
     go (TickIt _ k)               = go k
@@ -704,7 +704,7 @@ contEvalContext bndrs cont = go cont
     --   simpl e (ApplyToVal x $ Stop "C(S,C(1,L))")
     -- then it *should* be "C(1,C(S,C(1,L))", so perhaps correct after all.
     -- But for now we just return topDmd.
-    go (ApplyToVal{ sc_arg = arg }) = warnPprTrace True "contEvalContext"
+    go (ApplyToVal{ sc_arg = arg }) = simplWarnPprTrace env True "contEvalContext"
                                         (vcat [ text "arg:"   <+> ppr arg
                                               , text "bndrs:" <+> ppr bndrs
                                               , text "cont:"  <+> ppr cont ])
@@ -787,7 +787,7 @@ mkArgInfo env fun rules_for_fun cont
                | not (demands `lengthExceeds` n_val_args)
                -> remaining_dmds     -- Enough args, use the strictness given.
                | otherwise
-               -> warnPprTrace True "More demands than arity" (ppr fun <+> ppr (idArity fun)
+               -> simplWarnPprTrace env True "More demands than arity" (ppr fun <+> ppr (idArity fun)
                                 <+> ppr n_val_args <+> ppr demands) $
                   vanilla_dmds      -- Not enough args, or no strictness
 
@@ -2219,7 +2219,7 @@ rebuildLam env bndrs@(bndr:_) body cont
     mb_rhs   = contIsRhs cont
 
     -- See Note [Eta reduction based on evaluation context]
-    eval_sd = contEvalContext bndrs cont
+    eval_sd = contEvalContext env bndrs cont
 
     try_eta :: [OutBndr] -> OutExpr -> SimplM OutExpr
     try_eta bndrs body

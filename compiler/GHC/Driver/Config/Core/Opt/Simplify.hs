@@ -19,15 +19,16 @@ import GHC.Driver.Config.Core.Rules ( initRuleOpts )
 import GHC.Driver.Config.Core.Opt.Arity ( initArityOpts )
 import GHC.Driver.DynFlags ( DynFlags(..), GeneralFlag(..), gopt )
 
-import GHC.Runtime.Context ( InteractiveContext(..) )
+import GHC.Runtime.Context ( InteractiveContext(..), icInteractiveModule )
 
 import GHC.Types.InlinePragma ( CompilerPhase(..) )
 import GHC.Types.Var ( Var )
+import GHC.Unit.Module ( Module )
 
 initSimplifyExprOpts :: DynFlags -> InteractiveContext -> SimplifyExprOpts
 initSimplifyExprOpts dflags ic = SimplifyExprOpts
   { se_fam_inst = snd $ ic_instances ic
-  , se_mode = (initSimplMode dflags InitialPhase "GHCi")
+  , se_mode = (initSimplMode dflags (icInteractiveModule ic) InitialPhase "GHCi")
     { sm_inline = False
       -- Do not do any inlining, in case we expose some
       -- unboxed tuple stuff that confuses the bytecode
@@ -56,9 +57,10 @@ initSimplifyOpts dflags extra_vars iterations mode hpt_rule_base = let
     }
   in opts
 
-initSimplMode :: DynFlags -> CompilerPhase -> String -> SimplMode
-initSimplMode dflags phase name = SimplMode
-  { sm_names = [name]
+initSimplMode :: DynFlags -> Module -> CompilerPhase -> String -> SimplMode
+initSimplMode dflags this_mod phase name = SimplMode
+  { sm_module = this_mod
+  , sm_names = [name]
   , sm_phase = SimplPhase phase
   , sm_rules = gopt Opt_EnableRewriteRules dflags
   , sm_eta_expand = gopt Opt_DoLambdaEtaExpansion dflags
@@ -76,9 +78,9 @@ initSimplMode dflags phase name = SimplMode
   , sm_co_opt_opts = initOptCoercionOpts dflags
   }
 
-initGentleSimplMode :: DynFlags -> SimplMode
+initGentleSimplMode :: DynFlags -> Module -> SimplMode
 -- See Note [The InitialPhase of the Simplifier] in GHC.Core.Opt.Pipeline
-initGentleSimplMode dflags = (initSimplMode dflags InitialPhase "Gentle")
+initGentleSimplMode dflags this_mod = (initSimplMode dflags this_mod InitialPhase "Gentle")
   { -- Don't do case-of-case transformations.
     -- This makes full laziness work better
     -- See Note [Case-of-case and full laziness]

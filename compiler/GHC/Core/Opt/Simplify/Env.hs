@@ -16,7 +16,8 @@ module GHC.Core.Opt.Simplify.Env (
         seArityOpts, seCaseCase, seCaseFolding, seCaseMerge, seCastSwizzle,
         seDoEtaReduction, seEtaExpand, seFloatEnable, seInline, seNames,
         seOptCoercionOpts, sePhase, sePlatform, sePreInline,
-        seRuleOpts, seRules, seUnfoldingOpts,
+        seRuleOpts, seRules, seUnfoldingOpts, seModule,
+        simplWarnPprTrace,
         mkSimplEnv, extendIdSubst, extendCvIdSubst,
         extendTvSubst, extendCvSubst,
         zapSubstEnv, setSubstEnv, bumpCaseDepth,
@@ -90,6 +91,8 @@ import GHC.Utils.Monad
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Utils.Misc
+import GHC.Unit.Module ( Module )
+import GHC.Stack ( withFrozenCallStack )
 
 import Data.List ( intersperse, mapAccumL )
 
@@ -243,6 +246,19 @@ seEtaExpand env = sm_eta_expand (seMode env)
 seFloatEnable :: SimplEnv -> FloatEnable
 seFloatEnable env = sm_float_enable (seMode env)
 
+seModule :: SimplEnv -> Module
+seModule env = sm_module (seMode env)
+
+-- | Like 'warnPprTrace', but also reports the module being compiled and
+-- the simplifier phase, so that the warning is easier to track down.
+simplWarnPprTrace :: HasCallStack => SimplEnv -> Bool -> String -> SDoc -> a -> a
+simplWarnPprTrace env b s msg x
+  = withFrozenCallStack warnPprTrace b s
+      (vcat [ text "Module:" <+> ppr (seModule env)
+                <+> brackets (text (concat $ intersperse "," (seNames env)))
+            , msg ])
+      x
+
 seInline :: SimplEnv -> Bool
 seInline env = sm_inline (seMode env)
 
@@ -272,7 +288,9 @@ seUnfoldingOpts env = sm_uf_opts (seMode env)
 
 -- See Note [The environments of the Simplify pass]
 data SimplMode = SimplMode -- See comments in GHC.Core.Opt.Simplify.Monad
-  { sm_phase        :: !SimplPhase    -- ^ The phase of the simplifier
+  { sm_module       :: !Module        -- ^ The module being compiled; used only
+                                      --   for debug output, e.g. 'simplWarnPprTrace'
+  , sm_phase        :: !SimplPhase    -- ^ The phase of the simplifier
   , sm_names        :: ![String]      -- ^ Name(s) of the phase
   , sm_rules        :: !Bool          -- ^ Whether RULES are enabled
   , sm_inline       :: !Bool          -- ^ Whether inlining is enabled
