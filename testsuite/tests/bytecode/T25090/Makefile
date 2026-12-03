@@ -33,3 +33,26 @@ T25090c:
 	'$(TEST_HC)' -c -fwrite-if-simplified-core -fprefer-byte-code A.hs
 	'$(TEST_HC)' A.o -o exe
 	./exe
+
+# Recompilation checking with '-fprefer-byte-code'
+T25090d:
+	'$(TEST_HC)' -c -fbyte-code-and-object-code C.hs-boot
+	'$(TEST_HC)' -c -fbyte-code-and-object-code B.hs
+	'$(TEST_HC)' -c -fbyte-code-and-object-code C.hs
+	'$(TEST_HC)' -c -fbyte-code-and-object-code D.hs
+	'$(TEST_HC)' -c -fbyte-code-and-object-code -fprefer-byte-code A.hs
+	'$(TEST_HC)' -c -fbyte-code-and-object-code -fprefer-byte-code A.hs
+
+# Corrupt gbc files, must use object files.
+# 36 bytes is persistentBytecodeHeaderSize in GHC.ByteCode.Serialize.
+T25090e:
+	'$(TEST_HC)' -c -fbyte-code-and-object-code C.hs-boot
+	'$(TEST_HC)' -c -fbyte-code-and-object-code B.hs
+	'$(TEST_HC)' -c -fbyte-code-and-object-code C.hs
+	'$(TEST_HC)' -c -fbyte-code-and-object-code D.hs
+	head -c 36 B.gbc > B.gbc.tmp && mv B.gbc.tmp B.gbc
+	head -c 36 C.gbc > C.gbc.tmp && mv C.gbc.tmp C.gbc
+	head -c 36 D.gbc > D.gbc.tmp && mv D.gbc.tmp D.gbc
+	'$(TEST_HC)' -c -fbyte-code-and-object-code A.hs
+	'$(TEST_HC)' -fbyte-code-and-object-code A.o -o exe
+	./exe
