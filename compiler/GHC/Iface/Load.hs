@@ -157,6 +157,7 @@ import Data.Map (toList)
 import Data.Set qualified as Set
 import System.Directory
 import System.FilePath
+import qualified GHC.Unit.Home.Graph as UnitEnv
 
 
 {- *********************************************************************
@@ -799,15 +800,21 @@ loadInterface doc_str mod from
 
                 -- Check whether we have the interface already
         ; hsc_env <- getTopEnv
-        ; let mhome_unit = ue_homeUnit (hsc_unit_env hsc_env)
         ; liftIO (lookupIfaceByModule hug (eps_PIT eps) mod) >>= \case {
             Just iface
                 -> return (Succeeded iface) ;   -- Already loaded
             _ -> do {
 
         -- READ THE MODULE IN
-        ; hpt <- getHpt
-        ; is_boot_map <- liftIO (hptLoadedIsBoot hpt)
+        ; let
+            -- Is the module a home module?
+            mhomeUnitEnv = UnitEnv.unitEnv_lookup_maybe (moduleUnitId mod) (hsc_HUG hsc_env)
+            mhome_unit = homeUnitEnv_home_unit =<< mhomeUnitEnv
+
+        ; is_boot_map <- case mhomeUnitEnv of
+            Nothing -> pure emptyInstalledModuleEnv
+            Just hue -> liftIO (hptLoadedIsBoot $ homeUnitEnv_hpt hue)
+
         ; read_result <- case wantHiBootFile mhome_unit is_boot_map mod from of
                            Failed err             -> return (Failed err)
                            Succeeded hi_boot_file -> do
@@ -839,11 +846,12 @@ loadInterface doc_str mod from
         in
         initIfaceLcl (mi_semantic_module iface) loc_doc (mi_boot iface) $ do
 
-        ; if fromMaybe False $ fmap (`isHomeModule` mod) mhome_unit -- TODO @fendor: horrible code
-            then do -- TODO @fendor: document that we don't want/need 'dontLeakTheHUG' here
+        ; case mhomeUnitEnv of
+            Just homeUnitEnv -> do -- TODO @fendor: document that we don't want/need 'dontLeakTheHUG' here
               massertPpr (moduleUnitId mod `Set.member` hsc_all_home_unit_ids hsc_env)
                       (text "Attempting to load non-home package interface into the Home Loader State" $$ ppr (HUG.allUnits $ hsc_HUG hsc_env) $$ doc_str $$ ppr mod $$ ppr (moduleUnitId mod))
               let
+                hpt = homeUnitEnv_hpt homeUnitEnv
                 bad_boot = mi_boot iface == IsBoot
                               && isJust (lookupKnotVars (if_rec_types gbl_env) mod)
                                 -- Warn against an HPT-updating import
@@ -854,7 +862,6 @@ loadInterface doc_str mod from
                   stripLoadedIface "home package table" iface
 
               warnPprTrace bad_boot "loadInterface" (ppr mod) $ do
-                hpt <- getHpt
                 if bad_boot
                   then
                     initIfaceLcl (mi_semantic_module iface) loc_doc (mi_boot iface) $ do
@@ -863,7 +870,7 @@ loadInterface doc_str mod from
                     details <- liftIfG $ typecheckIface iface
                     hm_linkable <- liftIO $ findHomeModLinkable hsc_env iface details loc
                     liftIO $ addOnDemandHomeModule hpt (HomeModInfo final_iface details hm_linkable)
-            else dontLeakTheHUG $ do
+            Nothing -> dontLeakTheHUG $ do
               --      Load the new ModIface into the External Package State
               --
               -- The main thing is to add the ModIface to the PIT, but
@@ -1027,18 +1034,11 @@ home-package modules however, so it's safe for the HUG to be empty.
 -- Note [Home Unit Graph space leak]
 dontLeakTheHUG :: IfL a -> IfL a
 dontLeakTheHUG thing_inside = do
-  env <- getTopEnv
   let
-    inOneShot =
-      isOneShot (ghcMode (hsc_dflags env))
-    cleanGblEnv gbl_env
-      | inOneShot = gbl_env
-      | otherwise = gbl_env { if_rec_types = emptyKnotVars }
+    cleanGblEnv gbl_env = gbl_env { if_rec_types = emptyKnotVars }
     cleanTopEnv hsc_env =
 
       let
-        !maybe_type_vars | inOneShot = Just (hsc_type_env_vars env)
-                         | otherwise = Nothing
         -- wrinkle: when we're typechecking in --backpack mode, the
         -- instantiation of a signature might reside in the HPT, so
         -- this case breaks the assumption that EPS interfaces only
@@ -1078,9 +1078,7 @@ dontLeakTheHUG thing_inside = do
           hsc_env
                 {  hsc_targets      = panic "cleanTopEnv: hsc_targets"
                 ,  hsc_IC           = panic "cleanTopEnv: hsc_IC"
-                ,  hsc_type_env_vars = case maybe_type_vars of
-                                           Just vars -> vars
-                                           Nothing -> panic "cleanTopEnv: hsc_type_env_vars"
+                ,  hsc_type_env_vars = panic "cleanTopEnv: hsc_type_env_vars"
                 ,  hsc_unit_env     = unit_env
                 }
 

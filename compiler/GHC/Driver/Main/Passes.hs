@@ -181,9 +181,9 @@ import Control.DeepSeq (force)
 import Control.Exception as E (mask_, finally)
 import Data.List.NonEmpty (NonEmpty ((:|)))
 
-import System.IO.Unsafe ( unsafeInterleaveIO )
 import GHC.Iface.Env ( trace_if )
 import GHC.Types.Unique.DSet ( uniqDSetToList )
+import qualified GHC.Linker.Finder as Linker
 
 
 -- -----------------------------------------------------------------------------
@@ -754,23 +754,14 @@ checkByteCodeInMemory hsc_env mod_sum mb_old_linkable =
 checkByteCodeFromObject :: HscEnv -> ModSummary -> IO (MaybeValidated (LinkableWith ModuleByteCode))
 checkByteCodeFromObject hsc_env mod_sum = do
   let
-    obj_fn = ml_bytecode_file (ms_location mod_sum)
     obj_date = ms_bytecode_date mod_sum
     if_date = ms_iface_date mod_sum
   case (,) <$> obj_date <*> if_date of
     Just (obj_date, if_date)
       | obj_date >= if_date -> do
-          -- A file without a valid header is treated as missing
-          mb_disk_hash <- ByteCode.readBinByteCodeHash obj_fn
-          case mb_disk_hash of
-            Nothing -> return $ outOfDateItemBecause MissingBytecode Nothing
-            Just _ -> do
-              -- Don't force this if we reuse the linkable already loaded into memory, but we have to check
-              -- that the one we have on disk would be suitable as well.
-              linkable <- unsafeInterleaveIO $ do
-                bco <- ByteCode.readBinByteCode hsc_env obj_fn
-                return $ mkOnlyModuleByteCodeLinkable bco
-              return $ UpToDateItem linkable
+          Linker.findByteCodeLinkableLazy hsc_env (ms_mod mod_sum) (ms_location mod_sum) >>= \ case
+            Nothing -> pure $ outOfDateItemBecause MissingBytecode Nothing
+            Just lnk -> pure $ UpToDateItem lnk
     _ -> return $ outOfDateItemBecause MissingBytecode Nothing
 
 -- | Attempt to load bytecode from whole core bindings in the interface if they exist.

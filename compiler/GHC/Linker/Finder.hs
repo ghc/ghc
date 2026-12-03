@@ -1,7 +1,7 @@
 module GHC.Linker.Finder
     ( findObjectLinkableMaybe
     , findObjectLinkableLazy
-    , findBytecodeLinkableLazy
+    , findByteCodeLinkableLazy
     , mkObjectLinkable
     ) where
 
@@ -16,7 +16,10 @@ import GHC.Data.OsPath
 import qualified GHC.ByteCode.Serialize as ByteCode
 import qualified Data.List.NonEmpty as NE
 
-findObjectLinkableMaybe :: Module -> ModLocation -> IO (Maybe Linkable)
+findObjectLinkableMaybe ::
+  Module ->
+  ModLocation ->
+  IO (Maybe Linkable)
 findObjectLinkableMaybe mod locn = do
   let obj_fn = ml_obj_file locn
   exists <- doesFileExist (ml_obj_file_ospath locn)
@@ -40,12 +43,12 @@ findObjectLinkableLazy mod locn = do
     else do
       pure Nothing
 
-findBytecodeLinkableLazy ::
+findByteCodeLinkableLazy ::
   HscEnv ->
   Module ->
   ModLocation ->
   IO (Maybe (LinkableWith ModuleByteCode))
-findBytecodeLinkableLazy hsc_env mod loc =
+findByteCodeLinkableLazy hsc_env mod loc =
   ByteCode.readBinByteCodeHash fn >>= \case
     Nothing   -> pure Nothing
     Just hash -> do

@@ -63,7 +63,7 @@ import GHC.Driver.GenerateCgIPEStub (generateCgIPEStub, lookupEstimatedTicks)
 
 import GHC.ByteCode.Types
 
-import GHC.Linker.Finder (findObjectLinkableLazy, findBytecodeLinkableLazy)
+import GHC.Linker.Finder (findObjectLinkableLazy, findByteCodeLinkableLazy)
 import GHC.Linker.Types
 
 import GHC.HsToCore.Coverage qualified as Coverage
@@ -244,7 +244,7 @@ findHomeModLinkable ::
   IO HomeModLinkable
 findHomeModLinkable hsc_env iface details loc = do
   mb_obj <- findObjectLinkableLazy mod loc
-  mb_bc <- findBytecodeLinkableLazy hsc_env mod loc >>= \case
+  mb_bc <- findByteCodeLinkableLazy hsc_env mod loc >>= \case
     Just bc -> pure (Just bc)
     Nothing -> loadIfaceByteCodeLazy hsc_env iface loc (md_types details)
   pure (HomeModLinkable mb_bc mb_obj)
