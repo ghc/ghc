@@ -57,6 +57,8 @@ Common Modes:
   save_cache        Preserve the cabal cache
   build_hadrian     Build GHC via the Hadrian build system
   test_hadrian      Test GHC via the Hadrian build system
+  test_native       Install a native (target) bindist and run the testsuite
+                    via the make-based testsuite driver
   lint_changelog    Check that an MR adds a valid changelog entry
 
 Environment variables affecting the build:
@@ -829,6 +831,64 @@ function test_hadrian() {
   fi
 }
 
+# Test a native binary distribution of a *target* platform (e.g. the stage3
+# bindist produced by a cross build) on a runner of that target platform.
+#
+# Unlike `test_hadrian` this does not use Hadrian: a suitable cabal-install is
+# not yet available for every target, so we bootstrap the toolchain from the
+# provided bindist and drive the testsuite via the (make-based) testsuite
+# driver in `testsuite/Makefile`.
+function test_native() {
+  if [ -z "${BIN_DIST_NAME:-}" ]; then
+    fail "BIN_DIST_NAME not set"
+  fi
+
+  local dist_dir="_build/bindist"
+  local instdir="$TOP/_build/install"
+  local bindist_tar="${BIN_DIST_NAME}.tar.xz"
+  if [ ! -e "$bindist_tar" ]; then
+    fail "bindist $bindist_tar not found"
+  fi
+
+  # Install the bindist and use it as the bootstrap toolchain.
+  start_section install-bindist-toolchain "Install bindist toolchain"
+  mkdir -p "$dist_dir"
+  tar -xf "$bindist_tar" -C "$dist_dir"
+  install_bindist "$dist_dir"/ghc-*/ "$instdir"
+  end_section install-bindist-toolchain
+
+  # Minimal git configuration relied upon by the testsuite driver.
+  git config user.email "ghc-ci@gitlab-haskell.org"
+  git config user.name "GHC GitLab CI"
+  git config gc.auto 0
+
+  local test_compiler="$instdir/bin/ghc$exe"
+  "$test_compiler" --info
+
+  # The make-based testsuite takes one `--broken-test` per broken test.
+  local broken_args=()
+  for t in ${BROKEN_TESTS:-}; do
+    broken_args+=("--broken-test=$t")
+  done
+  local extra_runtest_opts="--unexpected-output-dir=$TOP/unexpected-test-output"
+  if [ ${#broken_args[@]} -gt 0 ]; then
+    extra_runtest_opts="$extra_runtest_opts ${broken_args[*]}"
+  fi
+
+  # Slow native runners get a quadrupled timeout (default 300s), overridable
+  # via TEST_TIMEOUT.
+  local timeout="${TEST_TIMEOUT:-1200}"
+
+  start_section test "Run testsuite (make)"
+  run "${MAKE}" -C testsuite test \
+    TEST_HC="$test_compiler" \
+    THREADS="$cores" \
+    JUNIT_FILE="$TOP/junit.xml" \
+    TIMEOUT="$timeout" \
+    EXTRA_RUNTEST_OPTS="$extra_runtest_opts"
+  end_section test
+}
+
 function summarise_hi_files() {
   hi_files=$(find . -type f -name "*.hi" | sort)
   for iface in $hi_files; do echo "$iface  $($HC --show-iface "$iface" | grep "  ABI hash:")"; done | tee $OUT/abis
@@ -1206,6 +1266,7 @@ case ${1:-help} in
     res=0
     time_it "stage1 tests" test_hadrian_stage1 || res=$?
     exit $res ;;
+  test_native) time_it "test-native" test_native ;;
   smoke_test) time_it "smoke-test" smoke_test ;;
   run_hadrian) shift; run_hadrian "$@" ;;
   perf_test) run_perf_test ;;

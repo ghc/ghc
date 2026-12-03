@@ -129,7 +129,7 @@ data LinuxDistro
   deriving (Eq, Show)
 
 data Arch = Amd64 | AArch64 | I386 | RiscV64 | LoongArch | Wasm32 | JavaScript
-  deriving (Show)
+  deriving (Eq, Ord, Show)
 
 -- | Describes what the docker image is for: the development flavour of the
 -- build environment, orthogonal to the image's own architecture ('Arch').
@@ -381,11 +381,19 @@ runnerTag arch opsys = case (arch, opsys) of
   (Amd64,   Darwin)     -> "x86_64-darwin-m1"
   (Amd64,   Windows)    -> "new-x86_64-windows"
   (Amd64,   FreeBSD14)  -> "x86_64-freebsd14"
+  (RiscV64, Linux{})    -> "riscv64-linux"
   _                     -> error $ "runnerTag: no runner for "
                                       ++ show arch ++ "/" ++ show opsys
 
 tags :: Arch -> Opsys -> BuildConfig -> [String]
 tags arch opsys _bc = [runnerTag arch opsys] -- Tag for which runners we can use
+
+-- | Architectures which have a native CI runner capable of running the
+-- testsuite. When a cross build produces a target (stage3) bindist for one of
+-- these architectures, an additional native testsuite job is generated which
+-- consumes that bindist and runs the testsuite on the target's native runner.
+nativeRunnerArchitectures :: S.Set Arch
+nativeRunnerArchitectures = S.fromList [RiscV64]
 
 runnerPerfTag :: Arch -> Opsys -> String
 runnerPerfTag arch sys = runnerTag arch sys ++ "-perf"
@@ -830,6 +838,7 @@ data ValidateRule
   | LLVMBackend  -- ^ Run this job when the "LLVM backend" label is present
   | JSBackend    -- ^ Run this job when the "javascript" label is present
   | RiscV        -- ^ Run this job when the "RISC-V" label is present
+  | TestRiscV    -- ^ Run this job when the "test-riscv" label is present
   | WasmBackend  -- ^ Run this job when the "wasm" label is present
   | FreeBSDLabel -- ^ Run this job when the "FreeBSD" label is set.
   | NonmovingGc  -- ^ Run this job when the "non-moving GC" label is set.
@@ -877,6 +886,7 @@ validateRuleString FastCI       = true
 validateRuleString LLVMBackend  = labelString "LLVM backend"
 validateRuleString JSBackend    = labelString "javascript"
 validateRuleString RiscV        = labelString "RISC-V"
+validateRuleString TestRiscV    = labelString "test-riscv"
 validateRuleString WasmBackend  = labelString "wasm"
 validateRuleString FreeBSDLabel = labelString "FreeBSD"
 validateRuleString NonmovingGc  = labelString "non-moving GC"
@@ -942,6 +952,17 @@ instance ToJSON Job where
     , "script" A..= jobScript
     , "rules" A..= jobRules
     ]
+
+-- | The artifacts of a testsuite job. We don't reupload the bindist from the
+-- testsuite run.
+testJobArtifacts :: Artifacts
+testJobArtifacts = Artifacts
+  { junitReport = "junit.xml"
+  , expireIn = "2 weeks"
+  , artifactPaths = ["junit.xml"
+                    ,"unexpected-test-output.tar.gz"]
+  , artifactsWhen = ArtifactsAlways
+  }
 
 -- | Build a job description from the system description and 'BuildConfig'
 job :: Arch -> Opsys -> BuildConfig -> BuildAndTestJob Job
@@ -1083,15 +1104,6 @@ job arch opsys buildConfig =
                         , "unexpected-test-output.tar.gz"
                         , "_build/stage1/haddock-timing-files"]
                         ++ stage3Artifacts
-      , artifactsWhen = ArtifactsAlways
-      }
-
-    -- don't reupload the bindist from the testsuite run
-    testJobArtifacts = Artifacts
-      { junitReport = "junit.xml"
-      , expireIn = "2 weeks"
-      , artifactPaths = ["junit.xml"
-                        ,"unexpected-test-output.tar.gz"]
       , artifactsWhen = ArtifactsAlways
       }
 
@@ -1312,6 +1324,84 @@ validateBuilds a op bc = StandardTriple { v = Just (validate a op bc)
                                         , n = Just (nightly a op bc)
                                         , r = Nothing }
 
+-- | Generate a job which installs the target (stage3) bindist produced by a
+-- cross build on a native runner and runs the testsuite there.
+--
+-- This requires that the target has a native runner
+-- ('nativeRunnerArchitectures') and that the cross build produces a stage3
+-- bindist. 'addNativeTargetTest' is an explicit opt-in, so these are treated as
+-- requirements and a violation aborts generation rather than silently omitting
+-- the job.
+--
+-- The job is gated behind the "test-riscv" label and consumes the target
+-- bindist produced by the cross build @crossBuildName@.
+nativeTargetTestJob :: Opsys -> BuildConfig -> String -> NamedJob Job
+nativeTargetTestJob opsys bc@BuildConfig{ crossTarget = Just TargetPlatform{ tpArch = arch, tpOs = os } } crossBuildName
+  | arch `S.member` nativeRunnerArchitectures
+  , Just _ <- stage3BinDistName opsys bc
+  = mkNativeJob
+  | arch `S.member` nativeRunnerArchitectures
+  = noNativeTest "the cross build does not produce a stage3 bindist"
+  | otherwise
+  = noNativeTest "the target has no native runner (it is not in 'nativeRunnerArchitectures')"
+  where
+    noNativeTest reason =
+      error $ "addNativeTargetTest: cannot generate a native testsuite job for "
+              ++ show arch ++ "/" ++ show os ++ ": " ++ reason
+
+    mkNativeJob =
+      let nativeBc = bc { crossTarget = Nothing
+                        , crossStages = Nothing
+                        , crossEmulator = NoEmulator
+                        , configureWrapper = Nothing
+                        }
+          nativeJobName = testEnv arch opsys nativeBc
+      in NamedJob
+        { name = nativeJobName <> "-test"
+        , jobInfo = Job
+          { jobStage = "testing"
+          , jobNeeds = [(crossBuildName, True)]
+          , jobTags = tags arch opsys nativeBc
+          , jobAllowFailure = True
+            -- We bootstrap the toolchain from the provided bindist and run the
+            -- testsuite via the (make-based) testsuite driver, since a
+            -- suitable cabal-install is not yet available for the target.
+          , jobScript =
+              [ "apt-get update"
+              , "apt-get install -qy build-essential lld python3 git xz-utils "
+                  ++ "libffi8 libgmp10 libncurses6 libtinfo6"
+              , ".gitlab/ci.sh test_native"
+              ]
+          , jobAfterScript = [".gitlab/ci.sh save_test_output"]
+          , jobDockerImage = Just "debian:13-slim"
+          , jobVariables = mconcat
+              [ "BIN_DIST_NAME" =: binDistName arch opsys nativeBc
+              -- NB: do not add --enable-strict-ghc-toolchain-check here. The
+              -- bindist was cross-built, so its recorded target toolchain (the
+              -- cross gcc) legitimately differs from the native runner's gcc,
+              -- and the strict check would fail the bindist's configure.
+              , "INSTALL_CONFIGURE_ARGS" =: "LD=ld.lld"
+              , "TEST_ENV" =: nativeJobName
+              ]
+          , jobArtifacts = testJobArtifacts
+          , jobCache = Cache { cachePaths = [], cacheKey = "no-caching" }
+          , jobRules = onlyValidateRule TestRiscV (emptyRules (nativeJobName <> "-test"))
+          , jobPlatform = (arch, opsys, buildFlavor nativeBc)
+          }
+        }
+nativeTargetTestJob _ BuildConfig{ crossTarget = Nothing } _ =
+  error "addNativeTargetTest: expected a cross build but got a native one"
+
+-- | Append the native-target testsuite job to the validate build of a cross
+-- 'JobGroup'. The target bindist is produced by the cross build job, so the
+-- native job becomes one of its test jobs.
+addNativeTargetTest :: Opsys -> BuildConfig -> JobGroup Job -> JobGroup Job
+addNativeTargetTest opsys bc jg = jg { v = fmap go (v jg) }
+  where
+    go bat@MkBuildAndTestJob { buildJob = NamedJob { name = buildName } } =
+      bat { testJobs = testJobs bat
+              ++ [nativeTargetTestJob opsys bc buildName] }
+
 flattenJobGroup :: JobGroup a -> [(String, a)]
 flattenJobGroup (StandardTriple a b c) = concatMap flattenNamedJob (catMaybes [a,b,c])
 
@@ -1460,7 +1550,14 @@ cross_jobs = [
 
     -- Stage2: x86_64 (build/host) -> riscv64 (target)
     -- Stage3: x86_64 (build) -> riscv64 (host/target)
-  , addValidateRule RiscV (validateBuilds Amd64 (Linux Debian13) (crossConfig (TargetPlatform RiscV64 TargetOsLinuxGnu) (Emulator "qemu-riscv64 -L /usr/riscv64-linux-gnu") Nothing Stage2And3))
+    -- The cross build is gated by the "RISC-V" and "test-riscv" labels.
+    -- Additionally a native testsuite job (gated by the "test-riscv" label)
+    -- runs the stage3 bindist on the riscv64 runner. The cross build also runs
+    -- for "test-riscv" so that the native job's bindist artifact is available.
+  , addNativeTargetTest (Linux Debian13) riscvCrossConfig
+      (addValidateRule TestRiscV
+        (addValidateRule RiscV
+          (validateBuilds Amd64 (Linux Debian13) riscvCrossConfig)))
 
     -- x86_64 -> loongarch64
   , addValidateRule LoongArch64 (validateBuilds Amd64 (Linux Ubuntu2404) (crossConfig (TargetPlatform LoongArch TargetOsLinuxGnu) (Emulator "qemu-loongarch64 -L /usr/loongarch64-linux-gnu") Nothing Stage2))
@@ -1486,6 +1583,11 @@ cross_jobs = [
   where
     javascriptConfig = (crossConfig (TargetPlatform JavaScript TargetOsGhcjs) (NoEmulatorNeeded TimeoutIncrease) (Just "emconfigure") Stage2)
                          { bignumBackend = Native }
+
+    riscvCrossConfig =
+      crossConfig (TargetPlatform RiscV64 TargetOsLinuxGnu)
+                  (Emulator "qemu-riscv64 -L /usr/riscv64-linux-gnu")
+                  Nothing Stage2And3
 
     makeWinArmJobs = modifyJobs
         ( -- Cross compiler validate does not need any docs

@@ -10505,6 +10505,54 @@
       "XZ_OPT": "-9"
     }
   },
+  "riscv64-linux-deb13-validate-test": {
+    "after_script": [
+      ".gitlab/ci.sh save_test_output"
+    ],
+    "allow_failure": true,
+    "artifacts": {
+      "expire_in": "2 weeks",
+      "paths": [
+        "junit.xml",
+        "unexpected-test-output.tar.gz"
+      ],
+      "reports": {
+        "junit": "junit.xml"
+      },
+      "when": "always"
+    },
+    "cache": {
+      "key": "no-caching",
+      "paths": []
+    },
+    "image": "debian:13-slim",
+    "needs": [
+      {
+        "artifacts": true,
+        "job": "x86_64-linux-deb13-riscv-cross_riscv64-linux-gnu-validate"
+      }
+    ],
+    "rules": [
+      {
+        "if": "((($ONLY_JOBS) && ($ONLY_JOBS =~ /.*\\briscv64-linux-deb13-validate-test(\\s|$).*/)) || (($ONLY_JOBS == null) && (($CI_MERGE_REQUEST_LABELS =~ /.*test-riscv.*/)))) && ($RELEASE_JOB != \"yes\") && ($NIGHTLY == null)",
+        "when": "on_success"
+      }
+    ],
+    "script": [
+      "apt-get update",
+      "apt-get install -qy build-essential lld python3 git xz-utils libffi8 libgmp10 libncurses6 libtinfo6",
+      ".gitlab/ci.sh test_native"
+    ],
+    "stage": "testing",
+    "tags": [
+      "riscv64-linux"
+    ],
+    "variables": {
+      "BIN_DIST_NAME": "ghc-riscv64-linux-deb13-validate",
+      "INSTALL_CONFIGURE_ARGS": "LD=ld.lld",
+      "TEST_ENV": "riscv64-linux-deb13-validate"
+    }
+  },
   "x86_64-darwin-validate": {
     "after_script": [
       ".gitlab/ci.sh save_cache",
@@ -12694,7 +12742,7 @@
     ],
     "rules": [
       {
-        "if": "((($ONLY_JOBS) && ($ONLY_JOBS =~ /.*\\bx86_64-linux-deb13-riscv-cross_riscv64-linux-gnu-validate(\\s|$).*/)) || (($ONLY_JOBS == null) && ((($CI_MERGE_REQUEST_LABELS =~ /.*full-ci.*/) || ($CI_MERGE_REQUEST_LABELS =~ /.*marge_bot_batch_merge_job.*/) || ($CI_COMMIT_BRANCH == \"master\") || ($CI_COMMIT_BRANCH =~ /^ghc-[0-9]+\\.[0-9]+$/)) || ($CI_MERGE_REQUEST_LABELS =~ /.*RISC-V.*/)))) && ($RELEASE_JOB != \"yes\") && ($NIGHTLY == null)",
+        "if": "((($ONLY_JOBS) && ($ONLY_JOBS =~ /.*\\bx86_64-linux-deb13-riscv-cross_riscv64-linux-gnu-validate(\\s|$).*/)) || (($ONLY_JOBS == null) && ((($CI_MERGE_REQUEST_LABELS =~ /.*full-ci.*/) || ($CI_MERGE_REQUEST_LABELS =~ /.*marge_bot_batch_merge_job.*/) || ($CI_COMMIT_BRANCH == \"master\") || ($CI_COMMIT_BRANCH =~ /^ghc-[0-9]+\\.[0-9]+$/)) || ($CI_MERGE_REQUEST_LABELS =~ /.*RISC-V.*/) || ($CI_MERGE_REQUEST_LABELS =~ /.*test-riscv.*/)))) && ($RELEASE_JOB != \"yes\") && ($NIGHTLY == null)",
         "when": "on_success"
       }
     ],
