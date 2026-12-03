@@ -630,6 +630,14 @@ test('T27749',
 test('T28187a', normal, compile, ['-O'])
 test('T28187b', normal, compile, ['-O'])
 test('T27629', only_ways(['optasm']), makefile_test, ['T27629'])
+
+# T28245 tests for debug failures including warnings, hence -ddebug-output
+test('T28245', normal, compile, ['-O -ddebug-output'])
+test('T28245a', normal, compile, ['-O -fno-worker-wrapper -dcore-lint'])
+test('T28245b', normal, compile, ['-O -dcore-lint'])
+# T28245c: -fno-full-laziness stops the join points floating to top level
+test('T28245c', normal, compile, ['-O -fno-worker-wrapper -fno-full-laziness -dcore-lint'])
+
 test('T27936', normal, compile, [''])
 test('T27910', grep_errmsg(r'KnownBranch'), compile, ['-O -dno-typeable-binds -ddump-simpl-stats -dsuppress-uniques'])
 test('T27892', grep_errmsg(r'^f = g$'), compile, ['-O -ddump-cse -dsuppress-all -dsuppress-uniques'])

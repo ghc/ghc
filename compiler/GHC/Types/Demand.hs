@@ -65,10 +65,10 @@ module GHC.Types.Demand (
     DmdSig(..), mkDmdSigForArity, mkClosedDmdSig, mkVanillaDmdSig,
     splitDmdSig, dmdSigDmdEnv, hasDemandEnvSig,
     nopSig, botSig, isNopSig, isBottomingSig, isDeadEndSig, isDeadEndAppSig,
-    transferArgBoxityDmdSig, isStrippedDmdSig,
+    transferArgBoxityDmdSig, isStrippedDmdSig, dmdSigDepth,
 
     -- ** Handling arity adjustments
-    prependArgsDmdSig, etaConvertDmdSig,
+    prependArgsDmdSig, padDmdSig,
 
     -- * Demand transformers from demand signatures
     DmdTransformer, dmdTransformSig, dmdTransformDataConSig, dmdTransformDictSelSig,
@@ -1988,11 +1988,6 @@ etaExpandDmdType n d@DmdType{dt_args = ds, dt_env = env}
         --    - The remaining case is Dunno, which is already topDiv
         inc_ds = take n (ds ++ repeat (defaultArgDmd (de_div env)))
 
--- | A conservative approximation for a given 'DmdType' in case of an arity
--- decrease. Currently, it's just nopDmdType.
-decreaseArityDmdType :: DmdType -> DmdType
-decreaseArityDmdType _ = nopDmdType
-
 splitDmdTy :: DmdType -> (Demand, DmdType)
 -- Split off one function argument
 -- We already have a suitable demand on all
@@ -2357,6 +2352,9 @@ nopSig = DmdSig nopDmdType
 isNopSig :: DmdSig -> Bool
 isNopSig (DmdSig ty) = ty == nopDmdType
 
+dmdSigDepth :: DmdSig -> Arity
+dmdSigDepth (DmdSig ty) = dmdTypeDepth ty
+
 -- | True if the signature diverges or throws an exception in a saturated call.
 -- See Note [Dead ends].
 isDeadEndSig :: DmdSig -> Bool
@@ -2435,8 +2433,7 @@ transferArgBoxityDmdSig = coerce transferArgBoxityDmdType
 
 prependArgsDmdSig :: Int -> DmdSig -> DmdSig
 -- ^ Add extra ('topDmd') arguments to a strictness signature.
--- In contrast to 'etaConvertDmdSig', this /prepends/ additional argument
--- demands. This is used by FloatOut.
+-- This /prepends/ additional argument demands. This is used by FloatOut.
 prependArgsDmdSig new_args sig@(DmdSig dmd_ty@(DmdType env dmds))
   | new_args == 0        = sig
   | dmd_ty == nopDmdType = sig
@@ -2445,20 +2442,22 @@ prependArgsDmdSig new_args sig@(DmdSig dmd_ty@(DmdType env dmds))
     dmds' = assertPpr (new_args > 0) (ppr new_args) $
             replicate new_args topDmd ++ dmds
 
-etaConvertDmdSig :: Arity -> DmdSig -> DmdSig
--- ^ We are expanding (\x y. e) to (\x y z. e z) or reducing from the latter to
--- the former (when the Simplifier identifies a new join points, for example).
--- In contrast to 'prependArgsDmdSig', this /appends/ extra arg demands if
--- necessary.
--- This works by looking at the 'DmdType' (which was produced under a call
--- demand for the old arity) and trying to transfer as many facts as we can to
--- the call demand of new arity.
--- An arity increase (resulting in a stronger incoming demand) can retain much
--- of the info, while an arity decrease (a weakening of the incoming demand)
--- must fall back to a conservative default.
-etaConvertDmdSig arity (DmdSig dmd_ty)
-  | arity < dmdTypeDepth dmd_ty = DmdSig $ decreaseArityDmdType dmd_ty
-  | otherwise                   = DmdSig $ etaExpandDmdType arity dmd_ty
+padDmdSig :: Arity -> DmdSig -> DmdSig
+-- ^ Make sure that a /bottoming/ signature has at least the given depth, by
+-- /appending/ default argument demands if necessary (see `etaExpandDmdType`).
+-- Non-bottoming signatures are returned unchanged.
+--
+-- We use this when the arity of an Id grows beyond the depth of its bottoming
+-- signature, to maintain (IDA1) in Note [idArity varies independently of
+-- dmdTypeDepth] in GHC.Core.Opt.DmdAnal.  The padded signature is sound:
+-- if a function diverges when applied to k arguments, it certainly diverges
+-- when applied to n >= k arguments.  (Indeed, once the arity has grown to n,
+-- the shallower signature may no longer be true: a call with fewer than n
+-- arguments is a partial application, and does not diverge.)
+padDmdSig n sig@(DmdSig dmd_ty)
+  | isDeadEndSig sig
+  , n > dmdTypeDepth dmd_ty = DmdSig (etaExpandDmdType n dmd_ty)
+  | otherwise               = sig
 
 {-
 ************************************************************************

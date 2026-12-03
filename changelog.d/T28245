@@ -1,0 +1,14 @@
+section: compiler
+synopsis: Small developer-visible changes
+issues: #28245
+mrs: !17097
+description: {
+  (1) ``-fno-strictness`` now disables the (obscure)
+      flag ``-fstrictness-before``, as it should.
+
+  (2) Debug CPR information is
+      displayed with its arity (previously elided), thus ``\3.b`` rather than just ``b``.
+
+  (3) With ``-dcore-lint``  there is a new check that a bottoming demand signature is no
+      shorter than the arity.
+}

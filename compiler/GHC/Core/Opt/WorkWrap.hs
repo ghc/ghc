@@ -772,10 +772,7 @@ by LitRubbish (see Note [Drop absent bindings]) so there is no great harm.
 splitFun :: WwOpts -> Id -> CoreExpr -> UniqSM [(Id, CoreExpr)]
 splitFun ww_opts fn_id rhs
   | Just (arg_vars, body) <- collectNValBinders_maybe ww_arity rhs
-  = warnPprTrace (not (wrap_dmds `lengthIs` (arityInfo fn_info)))
-                 "splitFun"
-                 (ppr fn_id <+> (ppr wrap_dmds $$ ppr cpr)) $
-    do { mb_stuff <- mkWwBodies ww_opts fn_id ww_arity arg_vars (exprType body) wrap_dmds cpr
+  = do { mb_stuff <- mkWwBodies ww_opts fn_id ww_arity arg_vars (exprType body) wrap_dmds cpr
        ; case mb_stuff of
             Nothing -> -- No useful wrapper; leave the binding alone
                        return [(fn_id, rhs)]
@@ -801,7 +798,7 @@ splitFun ww_opts fn_id rhs
               | otherwise
               -> do { work_uniq <- getUniqueM
                     ; return (mkWWBindPair ww_opts fn_id fn_info arg_vars body
-                                           work_uniq div stuff) } }
+                                           work_uniq div extra_dmds stuff) } }
 
   | otherwise    -- See Note [Don't eta expand in w/w]
   = return [(fn_id, rhs)]
@@ -814,6 +811,18 @@ splitFun ww_opts fn_id rhs
 
     (wrap_dmds, div) = splitDmdSig (dmdSigInfo fn_info)
 
+    -- extra_dmds: a join point's signature may have more demands than its
+    -- worker/wrapper arity (see (DAJ2) in Note [Demand analysis for join
+    -- points] in GHC.Core.Opt.DmdAnal), and `div` describes a call with /all/
+    -- of them.  So the worker's signature must have them too: if `div` is
+    -- bottoming, a signature with just the worker's own demands would claim,
+    -- wrongly, that the worker diverges when given just its own arguments
+    -- (test T28245b).  This is the worker/wrapper counterpart of `padDmdSig`,
+    -- but more precise: we keep the wrapper's demands on the extra arguments,
+    -- rather than using `topDmd`.  For non-join-points `extra_dmds` is usually
+    -- empty.
+    extra_dmds = drop ww_arity wrap_dmds
+
     cpr_ty = cprSigType (cprSigInfo fn_info)
     -- Arity of the CPR sig should match idArity when it's not a join point.
     -- See Note [Arity trimming for CPR signatures] in GHC.Core.Opt.CprAnal
@@ -823,10 +832,12 @@ splitFun ww_opts fn_id rhs
           ct_cpr cpr_ty
 
 mkWWBindPair :: WwOpts -> Id -> IdInfo
-             -> [Var] -> CoreExpr -> Unique -> Divergence
+             -> [Var] -> CoreExpr -> Unique
+             -> Divergence -> [Demand]   -- Divergence and extra demands for the
+                                         -- worker's signature; see `splitFun`
              -> ([Demand],JoinArity, Id -> CoreExpr, Expr CoreBndr -> CoreExpr)
              -> [(Id, CoreExpr)]
-mkWWBindPair ww_opts fn_id fn_info fn_args fn_body work_uniq div
+mkWWBindPair ww_opts fn_id fn_info fn_args fn_body work_uniq div extra_dmds
              (work_demands, join_arity, wrap_fn, work_fn)
   = -- pprTrace "mkWWBindPair" (ppr fn_id <+> ppr wrap_id <+> ppr work_id $$ ppr wrap_rhs) $
     [(work_id, work_rhs), (wrap_id, wrap_rhs)]
@@ -870,9 +881,10 @@ mkWWBindPair ww_opts fn_id fn_info fn_args fn_body work_uniq div
                 `setIdUnfolding` mkWorkerUnfolding simpl_opts work_fn fn_unfolding
                         -- See Note [Worker/wrapper for INLINABLE functions]
 
-                `setIdDmdSig` mkClosedDmdSig work_demands div
+                `setIdDmdSig` mkClosedDmdSig (work_demands ++ extra_dmds) div
                         -- Even though we may not be at top level,
                         -- it's ok to give it an empty DmdEnv
+                        -- extra_dmds: see `splitFun`
 
                 `setIdCprSig` topCprSig
 

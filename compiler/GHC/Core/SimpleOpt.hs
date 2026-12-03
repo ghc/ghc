@@ -43,7 +43,7 @@ import GHC.Types.InlinePragma ( isAlwaysActive )
 import GHC.Types.Var      ( isNonCoVarId )
 import GHC.Types.Var.Set
 import GHC.Types.Var.Env
-import GHC.Types.Demand( etaConvertDmdSig, topSubDmd )
+import GHC.Types.Demand( topSubDmd, padDmdSig )
 import GHC.Types.Tickish
 import GHC.Types.Basic
 
@@ -1147,14 +1147,23 @@ discover that f is an arity-2 join point, we'll eta-expand it to
 
    let f = \x y.  if x>200 then e1 else e1
 
-and now it's only strict if applied to two arguments.  So we should
-adjust the strictness info.
+What should we do about f's demand signature?
 
-A more common case is when
+* Usually, nothing.  The signature (with one argument demand) is still sound:
+  eta-expansion only makes `f` more defined.  A demand signature may vary
+  independently of the arity, and for join points in particular it may have
+  more argument demands than the arity, or fewer.  See (DAJ2) in Note [Demand
+  analysis for join points], and Note [idArity varies independently of
+  dmdTypeDepth], both in GHC.Core.Opt.DmdAnal.
 
-   f = \x. error ".."
+* But a /bottoming/ signature must be at least as deep as the arity; see (IDA1)
+  in Note [idArity varies independently of dmdTypeDepth].  For example (#15517)
 
-and again its arity increases (#15517)
+     f = \x. error ".."        -- Signature <L>b
+
+  may become a join point of arity 2.  The signature <L>b would then claim
+  that a call (f a), now a partial application, diverges.  So we pad the
+  signature to <L><L>b, using `padDmdSig`.
 -}
 
 
@@ -1187,14 +1196,17 @@ joinPointBinding_maybe bndr rhs
   -- sure that it can be made into a join point.
   | AlwaysTailCalled join_arity <- tailCallInfo (idOccInfo bndr)
   , (bndrs, body) <- etaExpandToJoinPoint join_arity rhs
-  , let str_sig   = idDmdSig bndr
-        str_arity = count isId bndrs  -- Strictness demands are for Ids only
-        join_bndr = bndr `asJoinId`        join_arity
-                         `setIdDmdSig` etaConvertDmdSig str_arity str_sig
+  , let join_bndr = pad_sig (count isId bndrs) (bndr `asJoinId` join_arity)
   = Just (join_bndr, mkLams bndrs body)
 
   | otherwise
   = Nothing
+  where
+    -- pad_sig: usually we leave the demand signature alone, but we pad
+    -- a bottoming signature that is shallower than the new arity.
+    -- See Note [Strictness and join points].
+    pad_sig :: Arity -> Id -> Id
+    pad_sig n_val_bndrs id = id `setIdDmdSig` padDmdSig n_val_bndrs (idDmdSig id)
 
 joinPointBindings_maybe :: [(InBndr, InExpr)] -> Maybe [(InBndr, InExpr)]
 joinPointBindings_maybe bndrs

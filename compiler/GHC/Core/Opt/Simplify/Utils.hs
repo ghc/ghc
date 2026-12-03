@@ -73,6 +73,7 @@ import GHC.Core.Opt.ConstantFold
 
 import GHC.Types.Name
 import GHC.Types.Id
+import GHC.Types.Id.Info
 import GHC.Types.InlinePragma
 import GHC.Types.Tickish
 import GHC.Types.Demand
@@ -795,27 +796,28 @@ mkArgInfo env fun rules_for_fun cont
     vanilla_dmds :: RemainingArgDmds
     vanilla_dmds  = repeat topDmd
 
-    arg_dmds :: RemainingArgDmds
+    arg_dmds :: RemainingArgDmds  -- Used only for saturated calls
     arg_dmds
       | not (seInline env)
       = vanilla_dmds -- See Note [Do not expose strictness if sm_inline=False]
       | otherwise
       = -- add_type_str fun_ty $
         case splitDmdSig (idDmdSig fun) of
-          (demands, result_info)
-               | not (demands `lengthExceeds` n_val_args)
+          (dmds, result_info)
+               | not (dmds `lengthExceeds` n_val_args)
                -> remaining_dmds     -- Enough args, use the strictness given.
-               | otherwise
-               -> simplWarnPprTrace env True "More demands than arity" (ppr fun <+> ppr (idArity fun)
-                                <+> ppr n_val_args <+> ppr demands) $
-                  vanilla_dmds      -- Not enough args, or no strictness
+
+               | otherwise  -- length dmds > n_val_args >= arity
+                  -- This can legitimately happen;
+                  -- see Note [idArity varies independently of dmdTypeDepth]
+               -> vanilla_dmds
 
                 where
                   remaining_dmds :: RemainingArgDmds
                   -- isDeadEndDiv: if remaining_dmds is finite, result is bottom
                   -- See (TC1) in Note [Trimming the continuation for bottoming functions]
-                  remaining_dmds | isDeadEndDiv result_info = demands
-                                 | otherwise                = demands ++ vanilla_dmds
+                  remaining_dmds | isDeadEndDiv result_info = dmds
+                                 | otherwise                = dmds ++ vanilla_dmds
 
     add_type_strictness :: Type -> RemainingArgDmds -> RemainingArgDmds
     -- If the function arg /types/ are strict, record that in the RemainingArgDmds
@@ -2390,8 +2392,12 @@ Wrinkles
 ************************************************************************
 -}
 
-tryEtaExpandRhs :: SimplEnv -> BindContext -> OutId -> OutExpr
-                -> SimplM (ArityType, OutExpr)
+tryEtaExpandRhs
+  :: SimplEnv -> BindContext -> OutId -> OutExpr
+  -> SimplM ( ArityType
+            , IdInfo    -- New IdInfo for the binder: new arity, and maybe
+                        --   adjusted strictness/CPR sigs.  The caller sets it.
+            , OutExpr ) -- Eta-expanded
 -- See Note [Eta-expanding at let bindings]
 tryEtaExpandRhs env bind_cxt bndr rhs
   | seEtaExpand env         -- If Eta-expansion is on
@@ -2400,14 +2406,16 @@ tryEtaExpandRhs env bind_cxt bndr rhs
                             --     than (exprArity e); NB: not manifestArity
                             --     See Note [Do not eta-expand PAPs]
                             --     (never true for join points)
-  =                         -- Do eta-expansion.
+  = -- Do eta-expansion.
     assertPpr( not (isJoinBC bind_cxt) ) (ppr bndr) $
        -- assert: this never happens for join points; see GHC.Core.Opt.Arity
        --         Note [Do not eta-expand join points]
     case etaExpandAT in_scope arity_type rhs of
       Just (arity_type', rhs') -> do { tick (EtaExpansion bndr)
-                                     ; return (arity_type', rhs') }
-      Nothing -> return (trimArityType (exprArity (idType bndr) rhs) arity_type, rhs)
+                                     ; return (arity_type', mk_new_info arity_type', rhs') }
+      Nothing -> return (trimmed_at, mk_new_info trimmed_at, rhs)
+        where
+          trimmed_at = trimArityType (exprArity (idType bndr) rhs) arity_type
         -- Nothing: we could not eta-expand at all, because of representation
         -- polymorphism; see (AIB2) in Note [Arity invariants for bindings]
         -- in GHC.Core.Opt.Arity. So:
@@ -2416,13 +2424,55 @@ tryEtaExpandRhs env bind_cxt bndr rhs
         --     arity of its RHS
 
   | otherwise
-  = return (arity_type, rhs)
+  = -- no Eta-expansion
+    return ( arity_type
+           , mk_new_info arity_type
+           , rhs)
 
   where
     in_scope   = getInScope env
     arity_opts = seArityOpts env
     is_rec     = bindContextRec bind_cxt
     (do_eta_expand, arity_type) = findRhsArity arity_opts is_rec bndr rhs
+
+    -- Whether or not we eta-expand, add arity and bottoming information,
+    -- taken from the final ArityType.
+    -- We do not widen a (non-bottoming) demand signature if we eta-expand;
+    -- see Note [idArity varies independently of dmdTypeDepth] in GHC.Core.Opt.DmdAnal
+    mk_new_info :: ArityType -> IdInfo
+    mk_new_info at = add_bot $ add_arity $ zap_call_arity info
+      where
+        new_arity = arityTypeArity at
+
+        add_arity :: IdInfo -> IdInfo
+        -- Always pin on the new arity
+        add_arity info_so_far = info_so_far `setArityInfo` new_arity
+
+        add_bot :: IdInfo -> IdInfo
+        -- If `at` is bottoming, forget the existing strictness/CPR signatures
+        -- and overwrite with bottoming signatures. See Note [Bottoming bindings]
+        -- Otherwise, if the existing demand signature is bottoming, make sure
+        -- it is at least as deep as the new arity, by padding it; see (IDA1) in
+        -- Note [idArity varies independently of dmdTypeDepth] in GHC.Core.Opt.DmdAnal
+        add_bot info_so_far
+          | Just (ar, str_sig, cpr_sig) <- arityTypeBotSigs_maybe at
+          = assert (ar == new_arity) $
+            info_so_far `setDmdSigInfo` str_sig
+                        `setCprSigInfo` cpr_sig
+          | otherwise
+          = info_so_far `setDmdSigInfo` padDmdSig new_arity (dmdSigInfo info_so_far)
+
+    info = idInfo bndr
+
+    -- As #13479 shows, there are corner cases where the simplifier decides to
+    -- not eta-expand a function as much as its call arity would suggest, but
+    -- instead transforms the code so that the call arity annotation becomes a lie.
+    --
+    -- As the call arity information is only meant to be used by the immediately
+    -- following simplifier run, it makes sense to simply zap call-arity as soon
+    -- as we have used it, namely here. (It is used by `findRhsArity` via
+    -- `useSiteCallCards`)
+    zap_call_arity = zapCallArityInfo
 
 wantEtaExpansion :: CoreExpr -> Bool
 -- Mostly True; but False of trivial RHSs, and of PAPs at the top of the RHS
@@ -2436,9 +2486,8 @@ wantEtaExpansion (Var {})               = False
 wantEtaExpansion (Lit {})               = False
 wantEtaExpansion _                      = True
 
-{-
-Note [Eta-expanding at let bindings]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+{- Note [Eta-expanding at let bindings]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 We now eta expand at let-bindings, which is where the payoff comes.
 The most significant thing is that we can do a simple arity analysis
 (in GHC.Core.Opt.Arity.findRhsArity), which we can't do for free-floating lambdas
@@ -2534,6 +2583,41 @@ We do not want to eta-expand to
 because then 'genMap' will inline, and it really shouldn't: at least
 as far as the programmer is concerned, it's not applied to two
 arguments!
+
+Note [Bottoming bindings]
+~~~~~~~~~~~~~~~~~~~~~~~~~
+Suppose we have
+   let x = error "urk"
+   in ...(case x of <alts>)...
+or
+   let f = \y. error (y ++ "urk")
+   in ...(case f "foo" of <alts>)...
+
+Then we'd like to drop the dead <alts> immediately.  So it's good to
+propagate the info that x's (or f's) RHS is bottom to x's (or f's)
+IdInfo as rapidly as possible.
+
+We use tryEtaExpandRhs on every binding, and it turns out that the
+arity computation it performs (via GHC.Core.Opt.Arity.findRhsArity) already
+does a simple bottoming-expression analysis.  So all we need to do
+is propagate that info to the binder's IdInfo.
+
+This showed up in #12150; see comment:16.
+
+There is a second reason for setting  the strictness signature. Consider
+   let -- f :: <[S]b>
+       f = \x. error "urk"
+   in ...(f a b c)...
+Then, in GHC.Core.Opt.Arity.findRhsArity we'll use the demand-info on `f`
+to eta-expand to
+   let f = \x y z. error "urk"
+   in ...(f a b c)...
+
+But now f's strictness signature has too short an arity; see
+GHC.Core.Opt.DmdAnal Note [idArity varies independently of dmdTypeDepth].
+Fortuitously, the same strictness-signature-fixup code
+gives the function a new strictness signature with the right number of
+arguments.  Example in stranal/should_compile/EtaExpansion.
 
 
 ************************************************************************

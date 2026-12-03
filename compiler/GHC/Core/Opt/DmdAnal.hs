@@ -1113,7 +1113,7 @@ dmdAnalRhsSig top_lvl rec_flag env let_sd id rhs
 
     body_sd | isJoinId id = let_sd
             | otherwise   = topSubDmd
-      -- See Note [Demand analysis for join points]
+      -- See Note [Demand analysis for join points] (DAJ2)
       -- See Note [Invariants on join points] invariant 2b, in GHC.Core
       --     ww_arity matches the join arity of the join point
 
@@ -1142,8 +1142,9 @@ dmdAnalRhsSig top_lvl rec_flag env let_sd id rhs
 
     dmd_sig_arity = ww_arity + strictCallArity body_sd
     sig = mkDmdSigForArity dmd_sig_arity (DmdType sig_env final_rhs_dmds)
-          -- strictCallArity is > 0 only for join points
           -- See Note [mkDmdSigForArity]
+          -- NB: strictCallArity is > 0 only for join points
+          --     See (DAJ2) in Note [Demand analysis for join points]
 
     opts       = ae_opts env
     final_id   = setIdDmdAndBoxSig opts id sig
@@ -1332,14 +1333,27 @@ Another win for join points!  #13543.
 
 BUT see Note [Worker/wrapper arity and join points].
 
-Note we may analyse the rhs of a join point with a demand that is either
-bigger than, or smaller than, the number of lambdas syntactically visible.
-* More lambdas than call demands:
-       join j x = \p q r -> blah in ...
-  in a context with demand Top.
+(DAJ1) A join point may get a demand signature that has
+    /fewer/ demands than even the visible arity of the binding. For example:
+           join j x = \p q r -> blah in ...
+    in a context with demand Top.  In this case we'll end up with a demand
+    signature with a dmdTypeDepth=1, but the (full) arity of `j` is 4.
 
-* More call demands than lambdas:
-       (join j x = h in ..(j 2)..(j 3)) a b c
+(DAJ2) A join point may also get a demand signature that has
+   /more/ demands than the arity of the join point.  Example
+           (join j x = rhs in ...(j 2)...(j 3)...) a b
+   We will call
+         dmdAnal rhs_sd (\x.rhs)
+   where rhs_sd = C(1,C(1,C(1,L))), reflecting the \x, /and/ the application
+   to `a`,`b` (see `body_sd` in `dmdAnalRhsSig`).
+
+   That call to `dmdAnal` will return a 1-argument DmdType, and we must produce a
+   3-argument DmdType to validate that stronger `rhs_sd`.  Hence adding
+   `strictCallArity body_sd` in `dmd_sig_arity`.
+
+   This example looks contrived, but the same happens in arguments to catch#:
+       catch# (join j = blah in body) e1 e2
+   The primop catch# applies a demand of MC(1,L) to its first argument.
 
 Note [Worker/wrapper arity and join points]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1375,7 +1389,7 @@ Instead if we w/w at all, we want to do so only with /one/ argument:
           j2 x = case x of I# x# -> $wj2 x#
      in ...(j2 3)...(j2 4)...
 Now all is fine.  BUT in `finaliseArgBoxities` we should trim y's boxity,
-to reflect the fact tta we aren't going to unbox `y` at all.
+to reflect the fact that we aren't going to unbox `y` at all.
 
 Conclusion:
 
@@ -1387,6 +1401,9 @@ Conclusion:
 
 (2) A join point's demand-signature arity may exceed the Id's worker/wrapper
     arity.  See the `arity_ok` assertion in `mkWwBodies`.
+
+    It may also exceed the join point's normal arity.
+    See (DAJ2) in Note [Demand analysis for join points]
 
 (3) In `finaliseArgBoxities`, do stripBoxity on any argument demands beyond
     the worker/wrapper arity.
@@ -1483,7 +1500,7 @@ In general, an Id `f` has two independently varying attributes:
 * f's idArity, and
 * the dmdTypeDepth of f's demand signature
 
-For example, if f's demand signature is <L><L>, f's arity could be
+For example, if f's demand signature is <L><L>, f's arity could in principle be
 greater than, or less than 2. Why?  Because both are conservative
 approximations:
 
@@ -1494,27 +1511,53 @@ approximations:
   when applied to n args".  This is /semantic/ property, unrelated to
   arity. See GHC.Types.Demand Note [Understanding DmdType and DmdSig]
 
-We used to check in GHC.Core.Lint that dmdTypeDepth <= idArity for a let-bound
-identifier. But that means we would have to zap demand signatures every time we
-reset or decrease arity.
+(IDA1) However, in the case of a /bottoming/ signature, f : <L><L>b, we can't
+  have an arity > 2, because an application to two arguments should return
+  bottom.  So for a bottoming demand signature we require
+           arity <= dmdSigDepth
+  Lint checks this constraint, in `GHC.Core.Lint.lintLetBind`.
 
-For example, consider the following expression:
+This "varies independently" stuff happens mainly for /join points/:
 
-    (let go x y = `x` seq ... in go) |> co
+  * We can have (dmdTypeDepth < arity)
+    See (DAJ1) in Note [Demand analysis for join points]
 
-`go` might have a strictness signature of `<1L><L>`. The simplifier will identify
-`go` as a nullary join point through `joinPointBinding_maybe` and float the
-coercion into the binding, leading to an arity decrease:
+  * We can have (dmdTypeDepth > arity)
+    See (DAJ2) in Note [Demand analysis for join points]
 
-    join go = (\x y -> `x` seq ...) |> co in go
+For /non-join-points/, dmdTypeDepth = arity when the signature is born, in
+`dmdAnalRhsSig`.  But it does not stay that way:
 
-With the CoreLint check, we would have to zap `go`'s perfectly viable strictness
-signature.
+  * When there is no signature at all, `nopSig`, dmdTypeDepth = 0.  That's fine.
 
-However, in the case of a /bottoming/ signature, f : <L><L>b, we /can/
-say that f's arity is no greater than 2, because it'd be false to say
-that f does no work when applied to 3 args.  Lint checks this constraint,
-in `GHC.Core.Lint.lintLetBind`.
+  * When a join point with (dmdTypeDepth /= arity) is floated to top level, its
+    join-point-hood is zapped but its (semantic) demand signature is left
+    unchanged (see `zapJoinId`).
+
+  * After demand analysis, the Simplifier may increase the arity of a binding,
+    without touching its demand signature, giving (dmdTypeDepth < arity).
+    It may do so by eta-expansion (in `tryEtaExpandRhs`), or by inlining a
+    binding into a one-shot lambda, thereby merging two lambda groups:
+         f = \x y. let w = e in \z{os}. w+z   ==>   f = \x y z. e+z
+    Is the old signature still OK?
+    - Its strictness part is still sound, because eta-expansion only makes the
+      function /more/ defined.
+    - But its used-once part may not be: in `f` above, the old signature may
+      say that `y` is used at most once, but after the transformation it is
+      used once per call of a partial application (f x y).
+    That is why we zap used-once info in worker/wrapper, and do a final run of
+    demand analysis; see Note [Final Demand Analyser run].  (These are also why
+    -fstrictness-before does nothing if -fstrictness is off.)
+
+    The exception is a /bottoming/ signature, which must stay consistent with
+    the arity (see above).  When `tryEtaExpandRhs` increases the arity of a
+    bottoming function, arity analysis sees the divergence too, so
+    `tryEtaExpandRhs` gives the function a new bottoming signature of the
+    right depth; see Note [Bottoming bindings] in GHC.Core.Opt.Simplify.Utils.
+
+Historical note: we used to check in GHC.Core.Lint that dmdTypeDepth <= idArity
+for a let-bound identifier. But that means we would have to zap demand
+signatures every time we reset or decrease arity.  End of historical note.
 
 Note [Demand analysis for trivial right-hand sides]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
