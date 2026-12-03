@@ -89,11 +89,12 @@ import GHC.Iface.Errors.Ppr
 import Data.Functor
 import Data.Bifunctor (first)
 import GHC.Types.PkgQual
-import GHC.ByteCode.Serialize (ModuleByteCode, gbc_hash)
+import GHC.ByteCode.Serialize (ModuleByteCode)
 import GHC.Unit.Home.Graph (lookupHugByModule)
 import GHC.Unit.Home.ModInfo (HomeModLinkable(..), HomeModInfo (..))
-import GHC.Linker.Types (linkableParts)
+import GHC.Linker.Types (LinkableWith, linkableHash)
 import GHC.Unit.Home.PackageTable
+import GHC.Linker.Finder (findByteCodeLinkableLazy)
 
 {-
   -----------------------------------------------
@@ -719,11 +720,11 @@ needInterface mod continue
         Nothing -> return $ NeedsRecompile MustCompile
         Just iface -> liftIO $ continue iface
 
-needBytecode :: Module -> (ModuleByteCode -> IO RecompileRequired)
+needBytecode :: Module -> (LinkableWith ModuleByteCode -> IO RecompileRequired)
              -> IfG RecompileRequired
 needBytecode mod continue
   = do
-      mb_recomp <- tryGetBytecode mod
+      mb_recomp <- tryGetBytecodeLinkable mod
       case mb_recomp of
         Nothing -> return $ NeedsRecompile MustCompile
         Just mbc -> liftIO $ continue mbc
@@ -749,8 +750,12 @@ tryGetModIface doc_msg mod
                   -- import and it's been deleted
       Succeeded iface -> pure $ Just iface
 
-tryGetBytecode :: Module -> IfG (Maybe ModuleByteCode)
-tryGetBytecode mod
+-- | Get the on-disk 'ModuleByteCode' linkable if it exists.
+--
+-- Avoid deserialising the whole 'ModuleByteCode' when checking the hash by only looking
+-- at 'linkableHash' which requires only the 'ModuleByteCode' header.
+tryGetBytecodeLinkable :: Module -> IfG (Maybe (LinkableWith ModuleByteCode))
+tryGetBytecodeLinkable mod
   = do  -- Load the imported bytecode if possible
     logger <- getLogger
     liftIO $ trace_hi_diffs logger (text "Checking bytecode hash for module" <+> ppr mod <+> ppr (moduleUnit mod))
@@ -758,11 +763,22 @@ tryGetBytecode mod
     mb_module_bytecode <- do
       env <- getTopEnv
       liftIO (lookupHugByModule mod (hsc_HUG env)) >>= \ case
-        Nothing -> pure Nothing
+        Nothing -> do
+          -- Get the on-disk bytecode linkable.
+          -- This is in theory only for one-shot mode, but shouldn't hurt in make mode either.
+          -- In make mode, this hint at a latent bug... however, I would expect other code paths
+          -- to crash if the make mode assumption that all prior modules are in the HPT is violated,
+          -- so let's avoid the 'isOneShotMode' check here.
+          env <- getTopEnv
+          liftIO $ runFinderM (findExactModule env (fmap toUnitId mod) NotBoot) >>= \ case
+            InstalledNoPackage{} -> pure Nothing
+            InstalledNotFound{} -> pure Nothing
+            InstalledFound mod_loc -> do
+              findByteCodeLinkableLazy env mod mod_loc
         Just hmi ->
           case homeMod_bytecode (hm_linkable hmi) of
             Nothing -> pure Nothing
-            Just gbc_linkable -> pure $ Just $ linkableParts gbc_linkable
+            Just gbc_linkable -> pure $ Just gbc_linkable
 
     case mb_module_bytecode of
       Nothing -> do
@@ -798,7 +814,7 @@ checkModUsage _  UsageHomeModuleBytecode{ usg_mod_name = mod_name
   logger <- getLogger
   needBytecode mod $ \cbc -> do
     let reason = ModuleChangedBytecode mod_name
-    checkBytecodeFingerprint logger reason old_bytecode_hash (gbc_hash cbc)
+    checkBytecodeFingerprint logger reason old_bytecode_hash (linkableHash cbc)
 
 checkModUsage _ UsageHomeModule{
                                 usg_mod_name = mod_name,
