@@ -11,6 +11,9 @@ import Control.Monad
 
 import Control.Concurrent
 import Control.Concurrent.STM
+#if !MIN_VERSION_base(4,23,0)
+import GHC.Conc (labelThread)
+#endif
 import qualified Data.Set as Set
 import qualified Unsafe.Coerce as Unsafe
 
@@ -46,6 +49,7 @@ spawnFinally ThreadManager{..} = unsafe_linear \fin -> \action -> \k ->
   forkFinally
     ( mask $ \unmask -> do
         tid <- myThreadId
+        labelThread tid "GHCi server worker"
         registered <- atomically $ do
           s <- readTVar managerClosed
           unless s $ modifyTVar' managedThreads (Set.insert tid)
