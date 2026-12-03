@@ -1683,6 +1683,7 @@ as such you shouldn't need to set any of them explicitly. A flag
     :category:
 
     Run an additional demand analysis before simplifier phase ⟨n⟩.
+    Has no effect if :ghc-flag:`-fstrictness` is off.
 
 .. ghc-flag:: -funbox-small-strict-fields
     :shortdesc: Flatten strict constructor fields with a pointer-sized

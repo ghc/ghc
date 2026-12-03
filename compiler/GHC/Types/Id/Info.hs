@@ -487,7 +487,7 @@ data IdInfo
         dmdSigInfo      :: DmdSig,
         -- ^ A strictness signature. Describes how a function uses its arguments
         --   See Note [idArity varies independently of dmdTypeDepth]
-        --       in GHC.Core.Opt.DmdAnal
+        --       in GHC.Core.Opt.Arity
         cprSigInfo      :: CprSig,
         -- ^ Information on whether the function will ultimately return a
         -- freshly allocated constructor.

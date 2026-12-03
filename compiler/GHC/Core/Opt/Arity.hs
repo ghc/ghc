@@ -177,24 +177,7 @@ idBotStrictness_maybe id
     dmd_sig     = idDmdSig id
 
 
-{- Note [exprArity for applications]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-When we come to an application we check that the arg is trivial.
-   eg  f (fac x) does not have arity 2,
-                 even if f has arity 3!
-
-* We require that is trivial rather merely cheap.  Suppose f has arity 2.
-  Then    f (Just y)
-  has arity 0, because if we gave it arity 1 and then inlined f we'd get
-          let v = Just y in \w. <f-body>
-  which has arity 0.  And we try to maintain the invariant that we don't
-  have arity decreases.
-
-*  The `max 0` is important!  (\x y -> f x) has arity 2, even if f is
-   unknown, hence arity 0
-
-
-************************************************************************
+{- *********************************************************************
 *                                                                      *
               typeArity and the "state hack"
 *                                                                      *
@@ -1123,14 +1106,26 @@ findRhsArity opts is_rec bndr rhs
     -- and Note [Arity for recursive join bindings]
     join_arity_type = case is_rec of
                          Recursive    -> go 0 botArityType
-                         NonRecursive -> trimArityTypeTy bndr_ty (cheapArityType rhs)
+                         NonRecursive -> cap_arity $
+                                         trimArityTypeTy bndr_ty (cheapArityType rhs)
 
     bndr_ty        = idType bndr
+    bndr_sig       = idDmdSig bndr
     use_call_cards = useSiteCallCards bndr
 
+    cap_arity :: ArityType -> ArityType
+    -- If the incoming `bndr` already has a /bottoming/ demand signature, never return
+    -- an arity greater than the depth of that signature.  See (IDA1) in
+    -- Note [idArity varies independently of dmdTypeDepth]
+    cap_arity at
+      | isDeadEndSig bndr_sig = trimArityType (dmdSigDepth bndr_sig) at
+      | otherwise             = at
+
     step :: ArityEnv -> SafeArityType
-    step env = safeArityType bndr_ty $ -- See Note [Arity invariants for bindings]
+    step env = cap_arity             $
+               safeArityType bndr_ty $ -- See Note [Arity invariants for bindings]
                combineWithCallCards env (arityType env rhs) use_call_cards
+       -- cap_arity: do not exceed the depth of a bottoming signature (IDA1)
        -- safeArityType: also trims to the type-arity of bndr_ty
        --                see Note [Trim arity inside the loop]
        -- combineWithCallCards: take account of the demand on the
@@ -1288,6 +1283,118 @@ The danger is that we get arity 3 from analysing this; and the
 next time arity 4, and so on for ever.  Solution: use `safeArityType`,
 which trims to the typeArity of the binder, on each iteration.
 
+Note [idArity varies independently of dmdTypeDepth]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In general, an Id `f` has two independently varying attributes:
+
+* f's idArity, and
+* the dmdTypeDepth of f's demand signature
+
+For example, if f's demand signature is <L><L>, f's arity could in principle be
+greater than, or less than 2. Why?  Because both are conservative
+approximations:
+
+* Arity n means "does no expensive work until applied to at least n args"
+  (e.g. (f x1..xm) is cheap to bring to HNF for m<n)
+
+* Dmd sig with n args means "here is how to transform the incoming demand
+  when applied to n args".  This is /semantic/ property, unrelated to
+  arity. See GHC.Types.Demand Note [Understanding DmdType and DmdSig]
+
+(IDA1) However, in the case of a /bottoming/ signature, f : <L><L>b, we can't
+  have an arity > 2, because an application to two arguments should /definitely/
+  return bottom, and arity > 2 says that it definitely /won't/ return bottom.
+  So for a bottoming demand signature we require
+           arity <= dmdSigDepth
+  Lint checks this constraint, in `GHC.Core.Lint.lintLetBind`.
+
+  Indeed, if `f` is advertised as having a demand signature <L><L>b, we must
+  /never/ give it arity > 2.  Reason: we might already have transformed
+      f True "hello" False  --->   case (f True "hello") of {}
+  since `f` diverges when applied to two arguments. If we now eta-expand `f`
+  to arity 3, that (f True "hello") becomes a partial application, and we
+  return to those empty alternatives.  Yikes!
+
+  Thus, when computing the arity in `tryEtaExpandRhs` we are careful to
+  honour this constraint; see `cap_arity` in `findRhsArity`.
+
+(IDA2) Similarly, if f : <L><L>b, then f's right-hand side cannot have more
+  than two manifest value lambdas
+      f = \x y z. blah        -- No!
+  because then (f True "hello") is a lambda, which is certainly not bottom.
+  So for a bottoming demand signature we also require
+           manifestArity rhs <= dmdSigDepth
+  Lint checks this constraint too, in `GHC.Core.Lint.lintLetBind`.
+
+  Everything that creates a bottoming signature respects this, because it
+  counts the lambdas: e.g. demand analysis discards the divergence if the
+  right-hand side has more lambdas than the depth at which it is analysed
+  (see `mkDmdSigForArity`).  And nothing subsequently adds lambdas, because
+  that would be eta-expansion, which (IDA1) forbids.
+
+This "varies independently" stuff happens mainly for /join points/:
+
+  * We can have (dmdTypeDepth < arity)
+    See (DAJ1) in Note [Demand analysis for join points] in GHC.Core.Opt.DmdAnal
+
+  * We can have (dmdTypeDepth > arity)
+    See (DAJ2) in Note [Demand analysis for join points] in GHC.Core.Opt.DmdAnal
+
+For /non-join-points/, dmdTypeDepth = arity when the signature is born, in
+`GHC.Core.Opt.DmdAnal.dmdAnalRhsSig`.  But it does not stay that way:
+
+  * When there is no signature at all, `nopSig`, dmdTypeDepth = 0.  That's fine.
+
+  * When a join point with (dmdTypeDepth /= arity) is floated to top level, its
+    join-point-hood is zapped but its (semantic) demand signature is left
+    unchanged (see `zapJoinId`).
+
+  * After demand analysis, the Simplifier may increase the arity of a binding,
+    without touching its demand signature, giving (dmdTypeDepth < arity).
+    It may do so by eta-expansion (in `tryEtaExpandRhs`), or by inlining a
+    binding into a one-shot lambda, thereby merging two lambda groups:
+         f = \x y. let w = e in \z{os}. w+z   ==>   f = \x y z. e+z
+    Is the old signature still OK?
+    - Its strictness part is still sound, because eta-expansion only makes the
+      function /more/ defined.
+    - But its used-once part may not be: in `f` above, the old signature may
+      say that `y` is used at most once, but after the transformation it is
+      used once per call of a partial application (f x y).
+    That is why we zap used-once info in worker/wrapper, and do a final run of
+    demand analysis; see Note [Final Demand Analyser run] in GHC.Core.Opt.DmdAnal.
+    (These are also why -fstrictness-before does nothing if -fstrictness is off.)
+
+  * The exception is a /bottoming/ signature: by (IDA1) the Simplifier must
+    not increase the arity beyond the signature's depth.  Usually arity
+    analysis has no wish to do so: after that many arguments the RHS is a dead
+    end, whose ArityType has no lambdas, and `combineWithCallCards` does not
+    add lambdas to a dead end.  But that relies on arity analysis seeing the
+    divergence that demand analysis saw, and it does not always do so.
+    Example (test T28245a):
+         f x = h2 (\y -> error (show (x+y)))   -- h2 calls its argument once
+    Demand analysis gives `f` a bottoming signature of depth 1; but arity
+    analysis ignores the divergence of an argument of a strict function, so
+    with a suitable call demand it would eta-expand `f` to arity 2.
+
+    So `findRhsArity` never returns an arity greater than the depth of the
+    binder's bottoming signature; see `cap_arity`.  Test T28245d shows what
+    goes wrong otherwise.
+
+    There are three other places where a bottoming signature might end up
+    shallower than the arity:
+      - Demand analysis may give a bottoming signature to a join point that
+        already has a greater arity; so it trims the arity.  See (DAJ3) in
+        Note [Demand analysis for join points] in GHC.Core.Opt.DmdAnal.
+      - `joinPointBinding_maybe`, which turns a binding into a join point,
+        /pads/ the signature; see Note [Strictness and join points] in
+        GHC.Core.SimpleOpt for why that is OK.
+      - Worker/wrapper gives the worker a deep enough signature; see
+        `extra_dmds` in `splitFun` in GHC.Core.Opt.WorkWrap (test T28245b).
+
+Historical note: we used to check in GHC.Core.Lint that dmdTypeDepth <= idArity
+for a let-bound identifier. But that means we would have to zap demand
+signatures every time we reset or decrease arity.  End of historical note.
+
 Note [Combining arity type with demand info]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Consider
@@ -1306,7 +1413,7 @@ Combining these two pieces of info, we can get the final ArityType
 result: arity=3, which is better than we could do from either
 source alone.
 
-The "combining" part is done by combineWithCallCards.  It
+The "combining" part is done by `combineWithCallCards`.  It
 uses info from both Call Arity and demand analysis.
 
 We may have /more/ call demands from the calls than we have lambdas
@@ -1593,8 +1700,8 @@ The Divergence in an ArityType may be `botDiv` (written ⊥ or `b`) or `exnDiv`
 (written `x`).  The latter means "diverges, or throws a /precise/ exception"; see
 Note [Precise exceptions and strictness analysis] in GHC.Types.Demand.  The
 difference matters, because the ArityType of a bottoming function is turned into a
-demand signature by `arityTypeBotSigs_maybe`; see `addLetBndrInfo` in
-GHC.Core.Opt.Simplify.Iteration.  If we say `b` when we should say `x`, a caller
+demand signature by `arityTypeBotSigs_maybe`; see `tryEtaExpandRhs` in
+GHC.Core.Opt.Simplify.Utils.  If we say `b` when we should say `x`, a caller
 may become too strict, and evaluate an argument (thereby throwing an imprecise
 exception) before the precise exception is thrown (#28333).
 
@@ -2145,8 +2252,25 @@ exprIsDeadEnd e
                  | otherwise                      = False
                  -- No isEmptyTy check here; see (BE2)
 
-{- Note [Bottoming expressions]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+{- Note [exprArity for applications]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When we come to an application we check that the arg is trivial.
+   eg  f (fac x) does not have arity 2,
+                 even if f has arity 3!
+
+* We require that is trivial rather merely cheap.  Suppose f has arity 2.
+  Then    f (Just y)
+  has arity 0, because if we gave it arity 1 and then inlined f we'd get
+          let v = Just y in \w. <f-body>
+  which has arity 0.  And we try to maintain the invariant that we don't
+  have arity decreases.
+
+*  The `max 0` is important!  (\x y -> f x) has arity 2, even if f is
+   unknown, hence arity 0
+
+
+Note [Bottoming expressions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A bottoming expression is guaranteed to diverge, or raise an
 exception.  We can test for it in two different ways, and
 `exprIsDeadEndOrEmpty` checks for both of these situations:

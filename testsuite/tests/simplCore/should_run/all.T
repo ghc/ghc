@@ -128,3 +128,6 @@ test('T27705', [extra_hc_opts('+RTS -M500M -RTS')], multimod_compile_and_run,
 test('T28333', [extra_files(['T28333_A.hs', 'T28333_B.hs'])], multimod_compile_and_run, ['T28333', '-O'])
 test('T22439r', [extra_files(['T22439r_A.hs'])], multimod_compile_and_run, ['T22439r', '-O'])
 test('T22439t', normal, compile_and_run, ['-O'])
+# T28245d: -fno-full-laziness stops the join points floating to top level
+test('T28245d', [ only_ways(['optasm']) ], compile_and_run, ['-fno-worker-wrapper -fno-full-laziness'])
+test('T28245f', [ only_ways(['optasm']) ], compile_and_run, ['-fno-worker-wrapper'])

@@ -152,7 +152,10 @@ getCoreToDo dflags this_mod hpt_rule_base extra_vars
     maybe_rule_check phase = runMaybe rule_check (CoreDoRuleCheck phase)
 
     maybe_strictness_before (Phase phase)
-      | phase `elem` strictnessBefore dflags = CoreDoDemand False
+      | opt_str   -- Only if -fstrictness is on; otherwise there is no final
+                  -- demand analysis to clean up after it.
+                  -- See Note [Final Demand Analyser run] in GHC.Core.Opt.DmdAnal
+      , phase `elem` strictnessBefore dflags = CoreDoDemand False
     maybe_strictness_before _
       = CoreDoNothing
 

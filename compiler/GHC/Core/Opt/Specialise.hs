@@ -1870,7 +1870,7 @@ bottoming, so is $sf, and if we don't record that fact, we may get
     Test T16979a showed this up.
 
 Often the signature of `f` is just the bottoming signature <L>..<L>b put on by
-the Simplifier (see Note [Bottoming bindings] in GHC.Core.Opt.Simplify.Iteration);
+the Simplifier (see Note [Bottoming bindings] in GHC.Core.Opt.Simplify.Utils);
 but for an imported `f`, or with late specialisation, it can be a full
 demand-analysed signature, and it is worth keeping all of it.
 

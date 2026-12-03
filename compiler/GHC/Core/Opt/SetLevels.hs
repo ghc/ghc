@@ -1391,7 +1391,7 @@ lvlBind env (AnnNonRec bndr rhs)
     is_bot_lam = not is_join && isJust (idBotStrictness_maybe bndr)
     -- We use bndr's existing demand signature, from demand analysis or
     -- from the Simplifier (see Note [Bottoming bindings] in
-    -- GHC.Core.Opt.Simplify.Iteration).  That is cheaper than calling
+    -- GHC.Core.Opt.Simplify.Utils).  That is cheaper than calling
     -- exprBotStrictness_maybe, and more accurate after demand analysis.
     -- The floated binder keeps that signature; see cloneLetVars and newPolyBndrs.
     -- is_bot_lam: looks like (\xy. bot), maybe zero lams

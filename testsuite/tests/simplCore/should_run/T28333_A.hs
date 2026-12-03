@@ -7,7 +7,7 @@ import Control.Exception
 
 -- No demand analysis in this module, so these functions get their
 -- demand signatures from arity analysis: see `findRhsArity` in
--- GHC.Core.Opt.Arity, and `addLetBndrInfo` in GHC.Core.Opt.Simplify.Iteration,
+-- GHC.Core.Opt.Arity, and `tryEtaExpandRhs` in GHC.Core.Opt.Simplify.Utils,
 -- which turns the resulting ArityType into a demand signature.
 -- They all throw a /precise/ exception, so the signature must say
 -- `x` (exnDiv) not `b` (botDiv).

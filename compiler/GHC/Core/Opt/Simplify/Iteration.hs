@@ -37,8 +37,7 @@ import GHC.Core.Ppr     ( pprCoreExpr )
 import GHC.Core.Unfold
 import GHC.Core.Unfold.Make
 import GHC.Core.Utils
-import GHC.Core.Opt.Arity ( ArityType, exprArity, arityTypeBotSigs_maybe
-                          , exprIsDeadEnd
+import GHC.Core.Opt.Arity ( ArityType, exprArity, exprIsDeadEnd
                           , typeArity, arityTypeArity, etaExpandAT )
 import GHC.Core.SimpleOpt ( exprIsConApp_maybe, joinPointBinding_maybe, joinPointBindings_maybe )
 import GHC.Core.FVs     ( mkRuleInfo {- exprsFreeIds -} )
@@ -633,7 +632,7 @@ tryCastWorkerWrapper env bind_cxt old_bndr bndr (Cast rhs co)
         ; (rhs_floats, work_rhs) <- prepareBinding env top_lvl is_rec is_strict
                                                    work_id (emptyFloats env) rhs
 
-        ; work_unf <- mk_worker_unfolding top_lvl work_id work_rhs
+        ; work_unf <- mk_worker_unfolding top_lvl work_rhs
         ; let  work_id_w_unf = work_id `setIdUnfolding` work_unf
                floats   = rhs_floats `addLetFloats`
                           unitLetFloat (NonRec work_id_w_unf work_rhs)
@@ -650,17 +649,18 @@ tryCastWorkerWrapper env bind_cxt old_bndr bndr (Cast rhs co)
                            , extendIdSubst (setInScopeFromF env floats) old_bndr $
                              DoneEx triv_rhs NotJoinPoint ) }
 
-          else do { wrap_unf <- mkLetUnfolding env top_lvl VanillaSrc bndr False triv_rhs
+          else do { wrap_unf <- mkLetUnfolding env top_lvl VanillaSrc is_dead_end False triv_rhs
                   ; let bndr' = bndr `setInlinePragma` mkCastWrapperInlinePrag (idInlinePragma bndr)
                                 `setIdUnfolding`  wrap_unf
                         floats' = floats `extendFloats` NonRec bndr' triv_rhs
                   ; return ( floats', setInScopeFromF env floats' ) } }
   where
     -- Force the occ_fs so that the old Id is not retained in the new Id.
-    !occ_fs = getOccFS bndr
-    work_ty = coercionLKind co
-    info   = idInfo bndr
-    work_arity = arityInfo info `min` typeArity work_ty
+    !occ_fs     = getOccFS bndr
+    work_ty     = coercionLKind co
+    info        = idInfo bndr
+    work_arity  = arityInfo info `min` typeArity work_ty
+    is_dead_end = isDeadEndSig (dmdSigInfo info)  -- Same for worker and wrapper
 
     work_info = vanillaIdInfo `setDmdSigInfo`     dmdSigInfo info
                               `setCprSigInfo`     cprSigInfo info
@@ -676,11 +676,11 @@ tryCastWorkerWrapper env bind_cxt old_bndr bndr (Cast rhs co)
     --   the next round of simplification will do the job
     -- Non-stable case: use work_rhs
     -- See (CWW4) of Note [Cast worker/wrapper]
-    mk_worker_unfolding top_lvl work_id work_rhs
+    mk_worker_unfolding top_lvl work_rhs
       = case realUnfoldingInfo info of -- NB: the real one, even for loop-breakers
            unf@(CoreUnfolding { uf_tmpl = unf_rhs, uf_src = src })
              | isStableSource src -> return (unf { uf_tmpl = mkCast unf_rhs (mkSymCo co) })
-           _ -> mkLetUnfolding env top_lvl VanillaSrc work_id False work_rhs
+           _ -> mkLetUnfolding env top_lvl VanillaSrc is_dead_end False work_rhs
 
 tryCastWorkerWrapper env _ _ bndr rhs  -- All other bindings
   = do { traceSmpl "tcww:no" (vcat [ text "bndr:" <+> ppr bndr
@@ -868,14 +868,15 @@ makeTrivial env top_lvl dmd occ_fs expr
 
         -- Now something very like completeBind,
         -- but without the postInlineUnconditionally part
-        ; (arity_type, expr2) <- tryEtaExpandRhs env (BC_Let top_lvl NonRecursive) var expr1
+        ; (_, eta_info, expr2) <- tryEtaExpandRhs env (BC_Let top_lvl NonRecursive) var expr1
           -- Technically we should extend the in-scope set in 'env' with
           -- the 'floats' from prepareRHS; but they are all fresh, so there is
           -- no danger of introducing name shadowing in eta expansion
 
-        ; unf <- mkLetUnfolding env top_lvl VanillaSrc var False expr2
+        ; unf <- mkLetUnfolding env top_lvl VanillaSrc
+                                (isDeadEndSig (dmdSigInfo eta_info)) False expr2
 
-        ; let final_id = addLetBndrInfo var arity_type unf
+        ; let final_id = addLetBndrInfo var eta_info unf
               bind     = NonRec final_id expr2
 
         ; traceSmpl "makeTrivial" (vcat [text "final_id" <+> ppr final_id, text "rhs" <+> ppr expr2 ])
@@ -969,17 +970,21 @@ completeBind bind_cxt (old_bndr, unf_se) (new_bndr, new_rhs, env)
 
          -- Do eta-expansion on the RHS of the binding
          -- See Note [Eta-expanding at let bindings] in GHC.Core.Opt.Simplify.Utils
-      ; (new_arity, eta_rhs) <- tryEtaExpandRhs env bind_cxt new_bndr new_rhs
+      ; (new_arity, eta_info, eta_rhs) <- tryEtaExpandRhs env bind_cxt new_bndr new_rhs
 
         -- Simplify the unfolding; see Note [Environment for simplLetUnfolding]
       ; new_unfolding <- simplLetUnfolding (unf_se `setInScopeFromE` env)
                             bind_cxt old_bndr
-                            eta_rhs (idType new_bndr) new_arity old_unf
+                            eta_rhs (idType new_bndr) new_arity
+                            (isDeadEndSig (dmdSigInfo eta_info)) old_unf
+                          -- isDeadEndSig: take the dead-end-ness from the new
+                          -- demand signature, which knows about divergence found
+                          -- by demand analysis as well as by arity analysis
 
-      ; let new_bndr_w_info = addLetBndrInfo new_bndr new_arity new_unfolding
+      ; let final_bndr = addLetBndrInfo new_bndr eta_info new_unfolding
         -- See Note [In-scope set as a substitution]
 
-      ; if postInlineUnconditionally env bind_cxt old_bndr new_bndr_w_info eta_rhs
+      ; if postInlineUnconditionally env bind_cxt old_bndr final_bndr eta_rhs
 
         then -- Inline and discard the binding
              do  { tick (PostInlineUnconditionally old_bndr)
@@ -995,73 +1000,23 @@ completeBind bind_cxt (old_bndr, unf_se) (new_bndr, new_rhs, env)
         else -- Keep the binding; do cast worker/wrapper
 --             simplTrace "completeBind" (vcat [ text "bndrs" <+> ppr old_bndr <+> ppr new_bndr
 --                                             , text "eta_rhs" <+> ppr eta_rhs ]) $
-             tryCastWorkerWrapper env bind_cxt old_bndr new_bndr_w_info eta_rhs }
+             tryCastWorkerWrapper env bind_cxt old_bndr final_bndr eta_rhs }
 
-addLetBndrInfo :: OutId -> ArityType -> Unfolding -> OutId
-addLetBndrInfo new_bndr new_arity_type new_unf
-  = new_bndr `setIdInfo` info5
+addLetBndrInfo :: OutId -> IdInfo -> Unfolding -> OutId
+-- The IdInfo comes from tryEtaExpandRhs, and has arity and strictness already set.
+-- We set the IdInfo of the binder just once here, to save allocation.
+addLetBndrInfo new_bndr info new_unf
+  = new_bndr `setIdInfo` info2
   where
-    new_arity = arityTypeArity new_arity_type
-    info1 = idInfo new_bndr `setArityInfo` new_arity
-
     -- Unfolding info: Note [Setting the new unfolding]
-    info2 = info1 `setUnfoldingInfo` new_unf
+    info1 = info `setUnfoldingInfo` new_unf
 
     -- Demand info: Note [Setting the demand info]
-    info3 | isEvaldUnfolding new_unf
-          = lazifyDemandInfo info2 `orElse` info2
-          | otherwise
-          = info2
-
-    -- Bottoming bindings: see Note [Bottoming bindings]
-    info4 = case arityTypeBotSigs_maybe new_arity_type of
-        Nothing -> info3
-        Just (ar, str_sig, cpr_sig) -> assert (ar == new_arity) $
-                                       info3 `setDmdSigInfo` str_sig
-                                             `setCprSigInfo` cpr_sig
-
-     -- Zap call arity info. We have used it by now (via
-     -- `tryEtaExpandRhs`), and the simplifier can invalidate this
-     -- information, leading to broken code later (e.g. #13479)
-    info5 = zapCallArityInfo info4
+    info2 | isEvaldUnfolding new_unf = lazifyDemandInfo info1 `orElse` info1
+          | otherwise                = info1
 
 
-{- Note [Bottoming bindings]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Suppose we have
-   let x = error "urk"
-   in ...(case x of <alts>)...
-or
-   let f = \y. error (y ++ "urk")
-   in ...(case f "foo" of <alts>)...
-
-Then we'd like to drop the dead <alts> immediately.  So it's good to
-propagate the info that x's (or f's) RHS is bottom to x's (or f's)
-IdInfo as rapidly as possible.
-
-We use tryEtaExpandRhs on every binding, and it turns out that the
-arity computation it performs (via GHC.Core.Opt.Arity.findRhsArity) already
-does a simple bottoming-expression analysis.  So all we need to do
-is propagate that info to the binder's IdInfo.
-
-This showed up in #12150; see comment:16.
-
-There is a second reason for settting  the strictness signature. Consider
-   let -- f :: <[S]b>
-       f = \x. error "urk"
-   in ...(f a b c)...
-Then, in GHC.Core.Opt.Arity.findRhsArity we'll use the demand-info on `f`
-to eta-expand to
-   let f = \x y z. error "urk"
-   in ...(f a b c)...
-
-But now f's strictness signature has too short an arity; see
-GHC.Core.Opt.DmdAnal Note [idArity varies independently of dmdTypeDepth].
-Fortuitously, the same strictness-signature-fixup code
-gives the function a new strictness signature with the right number of
-arguments.  Example in stranal/should_compile/EtaExpansion.
-
-Note [Setting the demand info]
+{- Note [Setting the demand info]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 If the unfolding is a value, the demand info may
 go pear-shaped, so we nuke it.  Example:
@@ -4929,10 +4884,11 @@ simplLetUnfolding :: SimplEnv
                   -> BindContext
                   -> InId
                   -> OutExpr -> OutType -> ArityType
+                  -> Bool        -- True <=> the binding is a dead end
                   -> Unfolding -> SimplM Unfolding
-simplLetUnfolding env bind_cxt id new_rhs rhs_ty arity unf
+simplLetUnfolding env bind_cxt id new_rhs rhs_ty arity is_dead_end unf
   | isStableUnfolding unf
-  = simplStableUnfolding env bind_cxt id rhs_ty arity unf
+  = simplStableUnfolding env bind_cxt id rhs_ty arity is_dead_end unf
 
   | freshly_born_join_point id
   = -- This is a tricky one!
@@ -4944,7 +4900,8 @@ simplLetUnfolding env bind_cxt id new_rhs rhs_ty arity unf
     return noUnfolding
 
   | otherwise
-  = mkLetUnfolding env (bindContextLevel bind_cxt) VanillaSrc id is_join_point new_rhs
+  = mkLetUnfolding env (bindContextLevel bind_cxt) VanillaSrc
+                   is_dead_end is_join_point new_rhs
 
   where
     is_join_point = isJoinId id
@@ -4953,10 +4910,13 @@ simplLetUnfolding env bind_cxt id new_rhs rhs_ty arity unf
 
 -------------------
 mkLetUnfolding :: SimplEnv -> TopLevelFlag -> UnfoldingSource
-               -> InId -> Bool    -- True <=> this is a join point
+               -> Bool    -- True <=> the binding is a dead end
+                          --          (only relevant for top-level bindings)
+               -> Bool    -- True <=> this is a join point
                -> OutExpr -> SimplM Unfolding
-mkLetUnfolding env top_lvl src id is_join new_rhs
-  = return (mkUnfolding uf_opts src is_top_lvl is_bottoming is_join new_rhs Nothing)
+mkLetUnfolding env top_lvl src !is_dead_end is_join new_rhs
+    -- Bang on is_dead_end: see Note [Force bottoming field]
+  = return (mkUnfolding uf_opts src is_top_lvl is_dead_end is_join new_rhs Nothing)
             -- We make an  unfolding *even for loop-breakers*.
             -- Reason: (a) It might be useful to know that they are WHNF
             --         (b) In GHC.Iface.Tidy we currently assume that, if we want to
@@ -4970,18 +4930,17 @@ mkLetUnfolding env top_lvl src id is_join new_rhs
     -- Might as well force this, profiles indicate up to
     -- 0.5MB of thunks just from this site.
     !is_top_lvl   = isTopLevel top_lvl
-    -- See Note [Force bottoming field]
-    !is_bottoming = isDeadEndId id
 
 -------------------
 simplStableUnfolding :: SimplEnv -> BindContext
                      -> InId
                      -> OutType
                      -> ArityType      -- Used to eta expand, but only for non-join-points
+                     -> Bool           -- True <=> the binding is a dead end
                      -> Unfolding
                      -> SimplM Unfolding
 -- Note [Setting the new unfolding]
-simplStableUnfolding env bind_cxt id rhs_ty id_arity unf
+simplStableUnfolding env bind_cxt id rhs_ty id_arity is_dead_end unf
   = case unf of
       NoUnfolding   -> return unf
       BootUnfolding -> return unf
@@ -5023,7 +4982,7 @@ simplStableUnfolding env bind_cxt id rhs_ty id_arity unf
                             -- See Note [Top-level flag on inline rules] in GHC.Core.Unfold
 
                   _other              -- Happens for INLINABLE things
-                     -> mkLetUnfolding env top_lvl src id False expr' }
+                     -> mkLetUnfolding env top_lvl src is_dead_end False expr' }
                 -- If the guidance is UnfIfGoodArgs, this is an INLINABLE
                 -- unfolding, and we need to make sure the guidance is kept up
                 -- to date with respect to any changes in the unfolding.
@@ -5084,8 +5043,9 @@ Wrinkles
 
 Note [Force bottoming field]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-We need to force bottoming, or the new unfolding holds
-on to the old unfolding (which is part of the id).
+We need to force the is_dead_end argument of mkLetUnfolding, or the
+new unfolding may hold on to the old unfolding (e.g. in tryCastWorkerWrapper
+the argument is (isDeadEndSig (dmdSigInfo info)), and info has the old unfolding).
 
 Note [Setting the new unfolding]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
