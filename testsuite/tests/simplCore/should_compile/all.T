@@ -630,6 +630,10 @@ test('T27749',
 test('T28187a', normal, compile, ['-O'])
 test('T28187b', normal, compile, ['-O'])
 test('T27629', only_ways(['optasm']), makefile_test, ['T27629'])
+
+# T28245 tests for debug failures including warnings, hence -ddebug-output
+test('T28245', normal, compile, ['-O -ddebug-output'])
+
 test('T27936', normal, compile, [''])
 test('T27910', grep_errmsg(r'KnownBranch'), compile, ['-O -dno-typeable-binds -ddump-simpl-stats -dsuppress-uniques'])
 test('T27892', grep_errmsg(r'^f = g$'), compile, ['-O -ddump-cse -dsuppress-all -dsuppress-uniques'])

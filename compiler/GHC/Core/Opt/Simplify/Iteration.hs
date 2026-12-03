@@ -37,8 +37,7 @@ import GHC.Core.Ppr     ( pprCoreExpr )
 import GHC.Core.Unfold
 import GHC.Core.Unfold.Make
 import GHC.Core.Utils
-import GHC.Core.Opt.Arity ( ArityType, exprArity, arityTypeBotSigs_maybe
-                          , exprIsDeadEnd
+import GHC.Core.Opt.Arity ( ArityType, exprArity, exprIsDeadEnd
                           , typeArity, arityTypeArity, etaExpandAT )
 import GHC.Core.SimpleOpt ( exprIsConApp_maybe, joinPointBinding_maybe, joinPointBindings_maybe )
 import GHC.Core.FVs     ( mkRuleInfo {- exprsFreeIds -} )
@@ -868,14 +867,14 @@ makeTrivial env top_lvl dmd occ_fs expr
 
         -- Now something very like completeBind,
         -- but without the postInlineUnconditionally part
-        ; (arity_type, expr2) <- tryEtaExpandRhs env (BC_Let top_lvl NonRecursive) var expr1
+        ; (_, var2, expr2) <- tryEtaExpandRhs env (BC_Let top_lvl NonRecursive) var expr1
           -- Technically we should extend the in-scope set in 'env' with
           -- the 'floats' from prepareRHS; but they are all fresh, so there is
           -- no danger of introducing name shadowing in eta expansion
 
-        ; unf <- mkLetUnfolding env top_lvl VanillaSrc var False expr2
+        ; unf <- mkLetUnfolding env top_lvl VanillaSrc var2 False expr2
 
-        ; let final_id = addLetBndrInfo var arity_type unf
+        ; let final_id = addLetBndrInfo var2 unf
               bind     = NonRec final_id expr2
 
         ; traceSmpl "makeTrivial" (vcat [text "final_id" <+> ppr final_id, text "rhs" <+> ppr expr2 ])
@@ -969,17 +968,17 @@ completeBind bind_cxt (old_bndr, unf_se) (new_bndr, new_rhs, env)
 
          -- Do eta-expansion on the RHS of the binding
          -- See Note [Eta-expanding at let bindings] in GHC.Core.Opt.Simplify.Utils
-      ; (new_arity, eta_rhs) <- tryEtaExpandRhs env bind_cxt new_bndr new_rhs
+      ; (new_arity, eta_bndr, eta_rhs) <- tryEtaExpandRhs env bind_cxt new_bndr new_rhs
 
         -- Simplify the unfolding; see Note [Environment for simplLetUnfolding]
       ; new_unfolding <- simplLetUnfolding (unf_se `setInScopeFromE` env)
                             bind_cxt old_bndr
-                            eta_rhs (idType new_bndr) new_arity old_unf
+                            eta_rhs (idType eta_bndr) new_arity old_unf
 
-      ; let new_bndr_w_info = addLetBndrInfo new_bndr new_arity new_unfolding
+      ; let final_bndr = addLetBndrInfo eta_bndr new_unfolding
         -- See Note [In-scope set as a substitution]
 
-      ; if postInlineUnconditionally env bind_cxt old_bndr new_bndr_w_info eta_rhs
+      ; if postInlineUnconditionally env bind_cxt old_bndr final_bndr eta_rhs
 
         then -- Inline and discard the binding
              do  { tick (PostInlineUnconditionally old_bndr)
@@ -995,73 +994,23 @@ completeBind bind_cxt (old_bndr, unf_se) (new_bndr, new_rhs, env)
         else -- Keep the binding; do cast worker/wrapper
 --             simplTrace "completeBind" (vcat [ text "bndrs" <+> ppr old_bndr <+> ppr new_bndr
 --                                             , text "eta_rhs" <+> ppr eta_rhs ]) $
-             tryCastWorkerWrapper env bind_cxt old_bndr new_bndr_w_info eta_rhs }
+             tryCastWorkerWrapper env bind_cxt old_bndr final_bndr eta_rhs }
 
-addLetBndrInfo :: OutId -> ArityType -> Unfolding -> OutId
-addLetBndrInfo new_bndr new_arity_type new_unf
-  = new_bndr `setIdInfo` info5
+addLetBndrInfo :: OutId -> Unfolding -> OutId
+addLetBndrInfo new_bndr new_unf
+  = new_bndr `setIdInfo` info2
   where
-    new_arity = arityTypeArity new_arity_type
-    info1 = idInfo new_bndr `setArityInfo` new_arity
+    info = idInfo new_bndr  -- Has arity and strictness already set by tryEtaExpandRhs
 
     -- Unfolding info: Note [Setting the new unfolding]
-    info2 = info1 `setUnfoldingInfo` new_unf
+    info1 = info `setUnfoldingInfo` new_unf
 
     -- Demand info: Note [Setting the demand info]
-    info3 | isEvaldUnfolding new_unf
-          = lazifyDemandInfo info2 `orElse` info2
-          | otherwise
-          = info2
-
-    -- Bottoming bindings: see Note [Bottoming bindings]
-    info4 = case arityTypeBotSigs_maybe new_arity_type of
-        Nothing -> info3
-        Just (ar, str_sig, cpr_sig) -> assert (ar == new_arity) $
-                                       info3 `setDmdSigInfo` str_sig
-                                             `setCprSigInfo` cpr_sig
-
-     -- Zap call arity info. We have used it by now (via
-     -- `tryEtaExpandRhs`), and the simplifier can invalidate this
-     -- information, leading to broken code later (e.g. #13479)
-    info5 = zapCallArityInfo info4
+    info2 | isEvaldUnfolding new_unf = lazifyDemandInfo info1 `orElse` info1
+          | otherwise                = info1
 
 
-{- Note [Bottoming bindings]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Suppose we have
-   let x = error "urk"
-   in ...(case x of <alts>)...
-or
-   let f = \y. error (y ++ "urk")
-   in ...(case f "foo" of <alts>)...
-
-Then we'd like to drop the dead <alts> immediately.  So it's good to
-propagate the info that x's (or f's) RHS is bottom to x's (or f's)
-IdInfo as rapidly as possible.
-
-We use tryEtaExpandRhs on every binding, and it turns out that the
-arity computation it performs (via GHC.Core.Opt.Arity.findRhsArity) already
-does a simple bottoming-expression analysis.  So all we need to do
-is propagate that info to the binder's IdInfo.
-
-This showed up in #12150; see comment:16.
-
-There is a second reason for settting  the strictness signature. Consider
-   let -- f :: <[S]b>
-       f = \x. error "urk"
-   in ...(f a b c)...
-Then, in GHC.Core.Opt.Arity.findRhsArity we'll use the demand-info on `f`
-to eta-expand to
-   let f = \x y z. error "urk"
-   in ...(f a b c)...
-
-But now f's strictness signature has too short an arity; see
-GHC.Core.Opt.DmdAnal Note [idArity varies independently of dmdTypeDepth].
-Fortuitously, the same strictness-signature-fixup code
-gives the function a new strictness signature with the right number of
-arguments.  Example in stranal/should_compile/EtaExpansion.
-
-Note [Setting the demand info]
+{- Note [Setting the demand info]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 If the unfolding is a value, the demand info may
 go pear-shaped, so we nuke it.  Example:
