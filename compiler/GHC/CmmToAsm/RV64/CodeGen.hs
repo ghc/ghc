@@ -863,16 +863,14 @@ getRegister' config plat expr =
         w' = formatToWidth (cmmTypeFormat (cmmRegType reg))
         r' = getRegisterReg plat reg
     CmmMachOp (MO_U_Quot w) [x, y] | w == W8 || w == W16 -> do
-      (reg_x, format_x, code_x) <- getSomeReg x
-      (reg_y, format_y, code_y) <- getSomeReg y
+      (reg_x, _format_x, code_x) <- getSomeReg x
+      (reg_y, _format_y, code_y) <- getSomeReg y
       return
         $ Any
           (intFormat w)
           ( \dst ->
               code_x
-                `appOL` truncateReg (formatToWidth format_x) w reg_x
                 `appOL` code_y
-                `appOL` truncateReg (formatToWidth format_y) w reg_y
                 `snocOL` annExpr expr (DIVU (OpReg w dst) (OpReg w reg_x) (OpReg w reg_y))
           )
 
@@ -900,15 +898,14 @@ getRegister' config plat expr =
                 `appOL` truncateReg w w dst
           )
     CmmMachOp (MO_U_Shr w) [x, CmmLit (CmmInt n _)] | fitsIn12bitImm n -> do
-      (reg_x, format_x, code_x) <- getSomeReg x
+      -- SRL is 64-bit; the operand and result stay zero-extended.
+      (reg_x, _format_x, code_x) <- getSomeReg x
       return
         $ Any
           (intFormat w)
           ( \dst ->
               code_x
-                `appOL` truncateReg (formatToWidth format_x) w reg_x
                 `snocOL` annExpr expr (SRL (OpReg w dst) (OpReg w reg_x) (OpImm (ImmInteger n)))
-                `appOL` truncateReg w w dst
           )
     -- 3. Logic &&, ||
     CmmMachOp (MO_And w) [CmmReg reg, CmmLit (CmmInt n _)]

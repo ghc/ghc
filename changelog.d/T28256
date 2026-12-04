@@ -1,0 +1,11 @@
+section: codegen
+synopsis: RISC-V NCG: remove redundant truncation of unsigned division and shift operands
+mrs: !17113
+issues: #28256
+description: {
+  The RISC-V native code generator's sub-word unsigned division and
+  immediate unsigned shift selectors applied redundant in-place truncations
+  to their operands; MO_U_Shr also truncated its result. Sub-word values are
+  already zero-extended and DIVU/SRL preserve that form, so these
+  truncations are unnecessary.
+}
