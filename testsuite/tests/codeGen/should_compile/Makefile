@@ -60,6 +60,12 @@ T15155l:
 	'$(TEST_HC)' $(TEST_HC_OPTS) -c -O0 -fllvm -ddump-llvm T15155l.hs 2>/dev/null | \
 		grep -F "@T15155_b_closure = alias i8, i8* @T15155_a_closure"
 
+# T26121.a_closure is an alias of a module-local closure. Check its symbol type.
+T26121:
+	'$(TEST_HC)' $(TEST_HC_OPTS) -c -O0 -ddump-asm T26121.hs | \
+		grep -o -F ".equiv T26121.a_closure"
+	readelf -sW T26121.o | awk '/T26121_a_closure/ { print $$4, $$8 }'
+
 # Without -fcatch-nonexhaustive-cases `f` is non-CAFFY. With
 # -fcatch-nonexhaustive-cases it becomes CAFFY. Before CafInfo rework
 # (c846618a) this used to cause incorrect CafInfo attached to `f` in the

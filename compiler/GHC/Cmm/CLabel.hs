@@ -1933,7 +1933,13 @@ T15155.a_closure:
 
 ==== AFTER
 .globl T15155.a_closure                 -- exported newtype wrapped value
-.equiv a1_rXq_closure,T15155.a_closure  -- both are shared
+.type T15155.a_closure, @object         -- see below
+.equiv T15155.a_closure,a1_rXq_closure  -- both are shared
+
+The alias needs its own '.type': the assembler would give it the type of
+the indirectee, but a module-local indirectee like a1_rXq_closure has
+none. GNU ld warns when an object file refers to such an untyped symbol
+of a shared library (#26121).
 
 The transformation is performed because
      T15155.a_closure `mayRedirectTo` a1_rXq_closure+1
