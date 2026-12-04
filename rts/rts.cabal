@@ -233,15 +233,14 @@ library
             wsock32 gdi32 winmm
             dbghelp
             psapi
-         -- TODO: Hadrian will use this cabal file, so drop WINVER from Hadrian's configs.
          -- Minimum supported Windows version.
          -- These numbers can be found at:
          --  https://msdn.microsoft.com/en-us/library/windows/desktop/aa383745(v=vs.85).aspx
-         -- If we're compiling on windows, enforce that we only support Windows 7+
+         -- If we're compiling on windows, enforce that we only support Windows 10+
          -- Adding this here means it doesn't have to be done in individual .c files
          -- and also centralizes the versioning.
-         cpp-options: -D_WIN32_WINNT=0x06010000
-         cc-options: -D_WIN32_WINNT=0x06010000
+         cpp-options: -D_WIN32_WINNT=0x0A00
+         cc-options: -D_WIN32_WINNT=0x0A00
       if flag(need-atomic)
          -- for sub-word-sized atomic operations (#19119)
          extra-libraries: atomic
