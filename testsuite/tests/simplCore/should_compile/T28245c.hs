@@ -5,7 +5,7 @@
 -- diverge; and `g` is strict, so `f` gets a bottoming signature of depth 1.
 -- Then the Simplifier pushes the continuation (g <hole>) into the join
 -- points, and `joinPointAdjuster` discards their demand signatures; see
--- Note [Demand signatures for join points] in GHC.Core.Opt.Simplify.Utils.
+-- Note [Zapping analysis results for join points] in GHC.Core.Opt.Simplify.Utils.
 --
 -- Arity analysis cannot rediscover the divergence of a /mutually/ recursive
 -- group: the fixpoint for `j1` assumes bottom only for `j1` itself, and

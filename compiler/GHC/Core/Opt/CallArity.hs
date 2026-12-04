@@ -35,7 +35,6 @@ import Data.List.NonEmpty ( NonEmpty (..) )
 
 Note [Call Arity: The goal]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 The goal of this analysis is to find out if we can eta-expand a local function
 based on how it is being called. The motivating example is this code,
 which comes up when we implement foldl using foldr, and do list fusion:
@@ -57,7 +56,7 @@ multiple times), we would be doing the work in `...` multiple times.
 So `callArityAnalProgram` looks at the whole let expression to figure out if
 all calls are nice, i.e. have a high enough arity. It then stores the result in
 the `calledArity` field of the `IdInfo` of `go`, which the next simplifier
-phase will eta-expand.
+phase will eta-expand.  But see Note [Zapping call arity].
 
 The specification of the `calledArity` field is:
 
@@ -65,7 +64,6 @@ The specification of the `calledArity` field is:
 
 What we want to know for a variable
 -----------------------------------
-
 For every let-bound variable we'd like to know:
   1. A lower bound on the arity of all calls to the variable, and
   2. whether the variable is being called at most once or possibly multiple
@@ -78,7 +76,6 @@ correct.
 
 What we want to know from an expression
 ---------------------------------------
-
 In order to obtain that information for variables, we analyze expression and
 obtain bits of information:
 
@@ -98,9 +95,21 @@ For efficiency reasons, we gather this information only for a set of
 The two analysis are not completely independent, as a higher arity can improve
 the information about what variables are being called once or multiple times.
 
+Note [Zapping call arity]
+~~~~~~~~~~~~~~~~~~~~~~~~~
+As #13479 shows, there are corner cases where the simplifier decides to not
+eta-expand a function as much as its call arity would suggest, but instead
+transforms the code so that the call arity annotation becomes a lie.
+
+So it makes sense to simply zap call-arity as soon as we have used it, namely in
+`GHC.Core.Opt.Simplify.Utils.tryEtaExpandRhs`.  (The call arity is used just
+beforehand, by `findRhsArity` via `useSiteCallCards`)
+
+So call arity is very short-lived; after call-arity analysis, the call-arity info
+survives only until the immediately-following simplifier run.
+
 Note [Analysis I: The arity analysis]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 The arity analysis is quite straightforward: The information about an
 expression is an
     VarEnv Arity
@@ -116,7 +125,6 @@ minimum (considering Nothing an infinity).
 
 Note [Analysis II: The Co-Called analysis]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 The second part is more sophisticated. For reasons explained below, it is not
 sufficient to simply know how often an expression evaluates a variable. Instead
 we need to know which variables are possibly called together.
@@ -221,7 +229,6 @@ function. Therefore, we check whether {v,v} ∈ G.
 
 Why the co-call graph?
 ----------------------
-
 Why is it not sufficient to simply remember which variables are called once and
 which are called multiple times? It would be in the previous example, but consider
 
@@ -252,7 +259,6 @@ while in the second case find out that `go` and `n` are not called together.
 
 Why co-call information for functions?
 --------------------------------------
-
 Although for eta-expansion we need the information only for thunks, we still
 need to know whether functions are being called once or multiple times, and
 together with what other functions.
@@ -276,7 +282,6 @@ together with what other functions.
 
 Note [Analysis type signature]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 The workhorse of the analysis is the function `callArityAnal`, with the
 following type:
 
@@ -306,7 +311,6 @@ and the following specification:
 
 Note [Which variables are interesting]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 The analysis would quickly become prohibitive expensive if we would analyse all
 variables; for most variables we simply do not care about how often they are
 called, i.e. variables bound in a pattern match. So interesting are variables that are
@@ -315,7 +319,6 @@ called, i.e. variables bound in a pattern match. So interesting are variables th
 
 Note [Taking boring variables into account]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 If we decide that the variable bound in `let x = e1 in e2` is not interesting,
 the analysis of `e2` will not report anything about `x`. To ensure that
 `callArityBind` does still do the right thing we have to take that into account
@@ -335,7 +338,6 @@ recursive groups (#10293).
 
 Note [Recursion and fixpointing]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 For a mutually recursive let, we begin by
  1. analysing the body, using the same incoming arity as for the whole expression.
  2. Then we iterate, memoizing for each of the bound variables the last
@@ -351,7 +353,6 @@ For a mutually recursive let, we begin by
 
 Note [Thunks in recursive groups]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 We never eta-expand a thunk in a recursive group, on the grounds that if it is
 part of a recursive group, then it will be called multiple times.
 
@@ -370,7 +371,6 @@ relevant in the wild.
 
 Note [Analysing top-level binds]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 We can eta-expand top-level-binds if they are not exported, as we see all calls
 to them. The plan is as follows: Treat the top-level binds as nested lets around
 a body representing “all external calls”, which returns a pessimistic
@@ -399,7 +399,6 @@ the case for Core!
 
 Note [What is a thunk]
 ~~~~~~~~~~~~~~~~~~~~~~
-
 Originally, everything that is not in WHNF (`exprIsWHNF`) is considered a
 thunk, not eta-expanded, to avoid losing any sharing. This is also how the
 published papers on Call Arity describe it.
@@ -411,7 +410,6 @@ Call Arity considers everything that is not cheap (`exprIsCheap`) as a thunk.
 
 Note [Call Arity and Join Points]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-
 The Call Arity analysis does not care about join points, and treats them just
 like normal functions. This is ok.
 
@@ -423,11 +421,15 @@ This *might* be more efficient (for example, join points would not have to be
 considered interesting variables), but it would also add redundant code. So for
 now we do not do that.
 
-The simplifier never eta-expands join points (it instead pushes extra arguments from
-an eta-expanded context into the join point’s RHS), so the call arity
-annotation on join points is not actually used. As it would be equally valid
-(though less efficient) to eta-expand join points, this is the simplifier's
-choice, and hence Call Arity sets the call arity for join points as well.
+The simplifier never eta-expands join points
+(see Note [Do not eta-expand join points] in GHC.Core.Opt.Arity).
+But the call arity annotation on a join point is still used: for a /recursive/
+join point, `findRhsArity` consults it (via `useSiteCallCards`) when computing the
+join point's `idArity`, which may exceed its join arity; see Note [Arity for
+recursive join bindings] in GHC.Core.Opt.Arity.
+
+See also Note [Zapping analysis results for join points]
+in GHC.Core.Opt.Simplify.Utils.
 -}
 
 -- Main entry point

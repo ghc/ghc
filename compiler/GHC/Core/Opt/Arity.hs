@@ -1097,7 +1097,7 @@ findRhsArity opts is_rec bndr rhs
 
     -- Non-join-points only
     non_join_arity_type = case is_rec of
-                             Recursive    -> go 0 botArityType
+                             Recursive    -> go 0 botArityType  -- See (AA3)
                              NonRecursive -> step init_env
     arity_increased = arityTypeArity non_join_arity_type > old_arity
 
@@ -1226,13 +1226,13 @@ We do the necessary, quite simple fixed-point iteration in 'findRhsArity',
 which assumes for a single binding 'ABot' on the first run and iterates
 until it finds a stable arity type. Two wrinkles
 
-* We often have to ask (see the Case or Let case of 'arityType') whether some
+(AA1) We often have to ask (see the Case or Let case of 'arityType') whether some
   expression is cheap. In the case of an application, that depends on the arity
   of the application head! That's why we have our own version of 'exprIsCheap',
   'myExprIsCheap', that will integrate the optimistic arity types we have on
   f and g into the cheapness check.
 
-* Consider this (#18793)
+(AA2) Consider this (#18793)
 
     go = \ds. case ds of
            []     -> id
@@ -1245,6 +1245,11 @@ until it finds a stable arity type. Two wrinkles
   tail call to @acc@ in the True branch has sufficient arity.  This is done
   by the 'am_sigs' field in 'FindRhsArity', and 'lookupSigEnv' in the Var case
   of 'arityType'.
+
+(AA3) This arity analysis is simple-minded.  It works well for non-recursive
+  bindings and for self-recursive ones, but it can't find a fixpoint across a
+  /mutually-recursive/ group.  We could fix that, but so far it has never
+  proved important enough to do so.
 
 Note [Exciting arity]
 ~~~~~~~~~~~~~~~~~~~~~
@@ -1450,9 +1455,13 @@ Wrinkles:
 
 Note [Do not eta-expand join points]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Similarly to CPR (see Note [Don't w/w join points for CPR] in
-GHC.Core.Opt.WorkWrap), a join point stands well to gain from its outer binding's
-eta-expansion, and eta-expanding a join point is fraught with issues like how to
+`findRhsArity` never asks to eta-expand a join point.
+
+Like CPR (see Note [Don't w/w join points for CPR] in GHC.Core.Opt.WorkWrap),
+a join point can directly benefit from its outer binding's eta-expansion,
+without itself being eta-expanded.
+
+Moreover, eta-expanding a join point is fraught with issues like how to
 deal with a cast:
 
     let join $j1 :: IO ()
@@ -1486,6 +1495,7 @@ CorePrep comes around, the code is very likely to look more like this:
              $j2 :: Int -> State# RealWorld -> (# State# RealWorld, ())
              $j2 = if n > 0 then $j1
                             else (...) eta
+
 
 Note [Arity for recursive join bindings]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1845,7 +1855,8 @@ data ArityEnv
        , am_sigs :: !(IdEnv ArityType)
          -- NB: these ArityTypes need not be safe (Note [SafeArityType]);
          --     see the comments on `myIsCheapApp`
-         -- See Note [Arity analysis] for details about fixed-point iteration.
+         -- See Note [Arity analysis] for details about fixed-point iteration,
+         -- and esp (AA2).
 
        , am_free_joins :: !Bool  -- True <=> free join points allowed
          -- Used /only/ to support assertion checks
@@ -1910,6 +1921,7 @@ exprCost env e mb_ty
 -- | A version of 'exprIsCheap' that considers results from arity analysis
 -- and optionally the expression's type.
 -- Under 'exprBotStrictness_maybe', no expressions are cheap.
+-- See (AA1) in Note [Arity analysis]
 myExprIsCheap :: ArityEnv -> CoreExpr -> Maybe Type -> Bool
 myExprIsCheap (AE { am_opts = opts, am_sigs = sigs }) e mb_ty
   = cheap_dict || cheap_fun e
