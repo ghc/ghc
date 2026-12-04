@@ -1,0 +1,7 @@
+section: compiler
+synopsis: Fix an unsound stricness signature for join points
+description:
+  A very obscure and hard-to-provoke bug meant that GHC could attribute
+  utterly wrong strictness to a function.
+issues: #28257
+mrs: !17097

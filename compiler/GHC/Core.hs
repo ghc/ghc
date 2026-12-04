@@ -1192,9 +1192,9 @@ and case-of-case] in GHC.Core.Opt.Simplify):
 
 The body of the join point now returns a Bool, so the label `j` has to
 have its type updated accordingly, which is done by
-GHC.Core.Opt.Simplify.Env.adjustJoinPointType. Inconvenient though
-this may be, it has the advantage that 'GHC.Core.Utils.exprType' can
-still return a type for any expression, including a jump.
+`GHC.Core.Opt.Simplify.Utils.joinPointAdjuster`, via `adjustJoinPointType`.
+Inconvenient though this may be, it has the advantage that 'GHC.Core.Utils.exprType'
+can still return a type for any expression, including a jump.
 
 Relationship to the paper
 
