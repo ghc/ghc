@@ -631,6 +631,12 @@ test('T27629', only_ways(['optasm']), makefile_test, ['T27629'])
 # T28245 tests for debug failures including warnings, hence -ddebug-output
 test('T28245', normal, compile, ['-O -ddebug-output'])
 
+# T28257: the call-arity dump comes after the Simplifier has pushed the
+# continuation into the join point, but before demand analysis runs again.
+# The stale signature must not appear there.
+test('T28257', grep_errmsg(r'Str=<ML><1P'), compile,
+     ['-O -fno-full-laziness -fstrictness-before=1 -ddump-call-arity -dsuppress-uniques'])
+
 test('T27936', normal, compile, [''])
 test('T27910', grep_errmsg(r'KnownBranch'), compile, ['-O -dno-typeable-binds -ddump-simpl-stats -dsuppress-uniques'])
 test('T27892', grep_errmsg(r'^f = g$'), compile, ['-O -ddump-cse -dsuppress-all -dsuppress-uniques'])

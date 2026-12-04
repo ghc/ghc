@@ -29,7 +29,7 @@ import qualified GHC.Core.Coercion as Coercion
 import GHC.Core.Reduction
 import GHC.Core.Coercion.Opt    ( optCoercion )
 import GHC.Core.Type hiding ( substCo, substTy, substTyVar, extendTvSubst, extendCvSubst )
-import GHC.Core.TyCo.Compare( eqType )
+import GHC.Core.TyCo.Compare( eqTypeIgnoringMultiplicity )
 import GHC.Core.TyCo.Subst( isEmptyTvSubst )
 import GHC.Core.FamInstEnv      ( FamInstEnv, topNormaliseType_maybe )
 import GHC.Core.DataCon
@@ -54,6 +54,7 @@ import GHC.Types.Id.Info
 import GHC.Types.InlinePragma
 import GHC.Types.Name   ( mkSystemVarName, isExternalName, getOccFS )
 import GHC.Types.Demand
+import GHC.Types.Cpr   ( topCprSig )
 import GHC.Types.Unique ( hasKey )
 import GHC.Types.Basic
 import GHC.Types.Tickish
@@ -1971,9 +1972,7 @@ simplNonRecJoinPoint env bndr rhs body cont
      wrapJoinCont env cont $ \ env cont ->
      do { -- We push join_cont into the join RHS and the body;
           -- and wrap wrap_cont around the whole thing
-        ; let mult   = contHoleScaling cont
-              res_ty = contResultType cont
-        ; (env1, bndr1)    <- simplNonRecJoinBndr env bndr mult res_ty
+        ; (env1, bndr1)    <- simplNonRecJoinBndr env bndr (joinBndrAdjuster cont)
         ; (env2, bndr2)    <- addBndrRules env1 bndr bndr1 (BC_Join NonRecursive cont)
         ; (floats1, env3)  <- simplJoinBind NonRecursive cont (bndr,env) (bndr2,env2) (rhs,env)
         ; (floats2, body') <- simplExprF env3 body cont
@@ -1987,14 +1986,64 @@ simplRecJoinPoint :: SimplEnv -> [(InId, InExpr)]
 simplRecJoinPoint env pairs body cont
   = wrapJoinCont env cont $ \ env cont ->
     do { let bndrs  = map fst pairs
-             mult   = contHoleScaling cont
-             res_ty = contResultType cont
-       ; env1 <- simplRecJoinBndrs env bndrs mult res_ty
+       ; env1 <- simplRecJoinBndrs env bndrs (joinBndrAdjuster cont)
                -- NB: bndrs' don't have unfoldings or rules
                -- We add them as we go down
        ; (floats1, env2)  <- simplRecBind env1 (BC_Join Recursive cont) pairs
        ; (floats2, body') <- simplExprF env2 body cont
        ; return (floats1 `addFloats` floats2, body') }
+
+--------------------
+joinBndrAdjuster :: SimplCont -> OutId -> OutId
+-- Adjust the IdInfo of a join point, given the continuation `cont`
+-- that we are about to push into its RHS
+joinBndrAdjuster cont join_id
+  | contIsStop cont
+  = -- Common case: we are not pushing anything into the RHS,
+    -- so the type and demand signature need no adjustment
+    assertPpr (adjusted_type `eqTypeIgnoringMultiplicity` idType join_id)
+              (ppr join_id <+> dcolon <+> ppr (idType join_id) $$ ppr cont) $
+    join_id
+
+  | otherwise
+  = join_id `setIdType`   adjusted_type
+            `setIdDmdSig` nopSig
+            `setIdCprSig` topCprSig
+    -- setidDmdSig: see Note [Demand signatures for join points with a pushed-in continuation]
+  where
+    -- See Note [Return type for join points] in GHC.Core.Opt.Simplify.Env
+    adjusted_type = adjustJoinPointType join_id mult res_ty
+    mult          = contHoleScaling cont
+    res_ty        = contResultType cont
+
+{- Note [Demand signatures for join points with a pushed-in continuation]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+See also: Note [Return type for join points].
+
+When the Simplifier pushes a non-trivial continuation into the RHS of a
+join point, the signature may become wrong (#28257).  Example:
+   (join { j x = \y. case y of (a,b) -> \z. blah } in stuff) arg
+Demand analysis may give `j` a signature <L><1L>, where the <1L> is for `y`,
+the argument supplied by the context. Pushing (ApplyTo arg) into the RHS gives
+   join { j x = case arg of (a,b) -> \z. blah } in stuff
+Now the <1L> would apply to `z`, which is totally bogus; and the free-variable
+demands of the signature do not mention `arg`.
+
+The same goes for the join point's CPR signature, which describes what the
+RHS returns: pushing in a continuation changes that too.
+
+Rather than try to adjust the signatures, we simply discard them whenever we
+push a non-trivial continuation into the RHS, as `joinBndrAdjuster` does.
+
+In short, when we push the continuation into the RHS of `j` we get an entirely
+different `j`!  Even its type may differ (Note [Return type for join points]).
+So it's not surprising that we need to take care. We do the adjustment in
+`joinBndrAdjuster`, which
+   * Adjusts the types
+   * Zaps the strictness and CPR signatures
+UNLESS (common case) the continuation is a `Stop` in which case no adjustment
+is needed at all.
+-}
 
 --------------------
 wrapJoinCont :: SimplEnv -> SimplCont
@@ -3608,7 +3657,8 @@ addAltUnfoldings env case_bndr bndr_swap con_app
 addBinderUnfolding :: SimplEnv -> Id -> Unfolding -> SimplEnv
 addBinderUnfolding env bndr unf
   | debugIsOn, Just tmpl <- maybeUnfoldingTemplate unf
-  = simplWarnPprTrace env (not (eqType (idType bndr) (exprType tmpl)))
+  = simplWarnPprTrace env (not $ eqTypeIgnoringMultiplicity
+                                   (idType bndr) (exprType tmpl))
           "unfolding type mismatch"
           (ppr bndr $$ ppr (idType bndr) $$ ppr tmpl $$ ppr (exprType tmpl)) $
           modifyInScope env (bndr `setIdUnfolding` unf)

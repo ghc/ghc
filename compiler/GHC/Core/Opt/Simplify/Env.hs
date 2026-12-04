@@ -33,6 +33,7 @@ module GHC.Core.Opt.Simplify.Env (
 
         -- * Simplifying 'Id' binders
         simplNonRecBndr, simplNonRecJoinBndr, simplRecBndrs, simplRecJoinBndrs,
+        adjustJoinPointType,
         simplBinder, simplBinders,
         substTy, substTyVar, getFullSubst, getTCvSubst,
         substCo, substCoVar,
@@ -1129,9 +1130,12 @@ Notice that the "apply to 77" continuation went into the RHS of the
 join point.  And that meant that the return type of the join point
 changed!!
 
-That's why we pass res_ty into simplNonRecJoinBndr, and substIdBndr
-takes a (Just res_ty) argument so that it knows to do the type-changing
-thing.
+That's why simplNonRecJoinBndr and simplRecJoinBndrs take an adjuster
+function, which uses adjustJoinPointType to do the type-changing thing.
+The adjuster is built by joinBndrAdjuster in GHC.Core.Opt.Simplify.Iteration.
+Pushing the continuation in also affects the join point's demand signature;
+see Note [Demand signatures for join points with a pushed-in continuation]
+in GHC.Core.Opt.Simplify.Iteration.
 
 See also Note [Scaling join point arguments].
 -}
@@ -1283,39 +1287,39 @@ the letrec.
 ********************************************************************* -}
 
 simplNonRecJoinBndr :: SimplEnv -> InBndr
-                    -> Mult -> OutType
+                    -> (OutId -> OutId)   -- Adjust the join point's type etc
                     -> SimplM (SimplEnv, OutBndr)
 
 -- A non-recursive let binder for a join point;
 -- context being pushed inward may change the type
 -- See Note [Return type for join points]
-simplNonRecJoinBndr env id mult res_ty
-  = do { let (env1, id1) = simplJoinBndr mult res_ty env id
+simplNonRecJoinBndr env id adjust
+  = do { let (env1, id1) = simplJoinBndr adjust env id
        ; seqId id1 `seq` return (env1, id1) }
 
 simplRecJoinBndrs :: SimplEnv -> [InBndr]
-                  -> Mult -> OutType
+                  -> (OutId -> OutId)   -- Adjust the join points' types etc
                   -> SimplM SimplEnv
 -- Recursive let binders for join points;
 -- context being pushed inward may change types
 -- See Note [Return type for join points]
-simplRecJoinBndrs env@(SimplEnv {}) ids mult res_ty
+simplRecJoinBndrs env@(SimplEnv {}) ids adjust
   = assert (all isJoinId ids) $
-    do  { let (env1, ids1) = mapAccumL (simplJoinBndr mult res_ty) env ids
+    do  { let (env1, ids1) = mapAccumL (simplJoinBndr adjust) env ids
         ; seqIds ids1 `seq` return env1 }
 
 ---------------
-simplJoinBndr :: Mult -> OutType
+simplJoinBndr :: (OutId -> OutId)
               -> SimplEnv -> InBndr
               -> (SimplEnv, OutBndr)
-simplJoinBndr mult res_ty env id
-  = subst_id_bndr env id (adjustJoinPointType mult res_ty)
+simplJoinBndr adjust env id
+  = subst_id_bndr env id adjust
 
 ---------------
-adjustJoinPointType :: Mult
+adjustJoinPointType :: Id       -- Old join-point Id
+                    -> Mult
                     -> Type     -- New result type
-                    -> Id       -- Old join-point Id
-                    -> Id       -- Adjusted join-point Id
+                    -> Type     -- Adjusted join-point Id type
 -- (adjustJoinPointType mult new_res_ty join_id) does two things:
 --
 --   1. Set the return type of the join_id to new_res_ty
@@ -1326,15 +1330,13 @@ adjustJoinPointType :: Mult
 --
 -- INVARIANT: If any of the first n binders are foralls, those tyvars
 -- cannot appear in the original result type. See isValidJoinPointType.
-adjustJoinPointType mult new_res_ty join_id
+adjustJoinPointType join_id mult new_res_ty
   = assert (isJoinId join_id) $
-    setIdType join_id new_join_ty
+    go join_arity orig_ty
   where
     join_arity = idJoinArity join_id
     orig_ty    = idType join_id
     res_torc   = typeTypeOrConstraint new_res_ty :: TypeOrConstraint
-
-    new_join_ty = go join_arity orig_ty :: Type
 
     go :: JoinArity -> Type -> Type
     go n ty
