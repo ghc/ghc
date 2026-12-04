@@ -63,6 +63,12 @@ module Control.Concurrent (
         threadWaitReadSTM,
         threadWaitWriteSTM,
 
+        -- $closing
+
+        -- *** Known bug on macOS
+
+        -- $macosTTY
+
         -- * Communication abstractions
 
         module GHC.Internal.Control.Concurrent.MVar,
@@ -259,13 +265,44 @@ waiting for the results in the main thread.
 -- ---------------------------------------------------------------------------
 -- threadWaitRead/threadWaitWrite
 
+{- $closing
+   #closing#
+
+Ensure that a file descriptor is not closed while 'threadWaitRead' or
+'threadWaitWrite' is ongoing, or while the STM action of 'threadWaitReadSTM'
+or 'threadWaitWriteSTM' may be waiting on it: before closing the file
+descriptor, make sure the wait is either completed or cancelled (e.g. by
+throwing an async exception, or, for the STM variants, with the IO action they
+return for the purpose). If the file is closed concurrently then behaviour of
+the wait is unspecified: it may throw an exception, or it may block (for the
+STM action, retry) forever.
+
+It is possible to use 'GHC.Conc.closeFdWith', which cancels ongoing wait
+operations such as these (by throwing an 'IOError') and then closes the file
+descriptor. Unfortunately using this is not a reliable solution. Firstly it
+only provides this behaviour on some platforms (only threaded RTS on Posix
+platforms). And secondly its use is inherently subject to a race condition: if
+the close happens first then the wait operation may act on a closed file
+descriptor or one that refers to an unrelated file. The only reliable method
+is for the program to guarantee that wait and close operations on the same
+file descriptor are not concurrent.
+-}
+
+{- $macosTTY
+   #macos-tty#
+
+On macOS (with the threaded RTS) 'threadWaitRead', 'threadWaitWrite' and
+their STM variants do not work for @\/dev\/tty@: the wait returns
+immediately although there is nothing to read.
+See GHC issue #21503.
+-}
+
 -- | Block the current thread until data is available to read on the
 -- given file descriptor (GHC only).
 --
--- This will throw an 'IOError' if the file descriptor was closed
--- while this thread was blocked.  To safely close a file descriptor
--- that has been used with 'threadWaitRead', use
--- 'GHC.Conc.closeFdWith'.
+-- Do not close the file descriptor while this operation is ongoing; see
+-- "Control.Concurrent#closing" for what to do instead.
+-- For a known bug on macOS, see "Control.Concurrent#macos-tty".
 threadWaitRead :: Fd -> IO ()
 threadWaitRead fd
 #if defined(mingw32_HOST_OS)
@@ -287,10 +324,9 @@ threadWaitRead fd
 -- | Block the current thread until data can be written to the
 -- given file descriptor (GHC only).
 --
--- This will throw an 'IOError' if the file descriptor was closed
--- while this thread was blocked.  To safely close a file descriptor
--- that has been used with 'threadWaitWrite', use
--- 'GHC.Conc.closeFdWith'.
+-- Do not close the file descriptor while this operation is ongoing; see
+-- "Control.Concurrent#closing" for what to do instead.
+-- For a known bug on macOS, see "Control.Concurrent#macos-tty".
 threadWaitWrite :: Fd -> IO ()
 threadWaitWrite fd
 #if defined(mingw32_HOST_OS)
@@ -304,6 +340,10 @@ threadWaitWrite fd
 -- to read from a file descriptor. The second returned value
 -- is an IO action that can be used to deregister interest
 -- in the file descriptor.
+--
+-- Do not close the file descriptor while the STM action may be waiting on
+-- it; see "Control.Concurrent#closing" for what to do instead.
+-- For a known bug on macOS, see "Control.Concurrent#macos-tty".
 --
 -- @since 4.7.0.0
 threadWaitReadSTM :: Fd -> IO (STM (), IO ())
@@ -331,6 +371,10 @@ threadWaitReadSTM fd
 -- can be written to a file descriptor. The second returned value
 -- is an IO action that can be used to deregister interest
 -- in the file descriptor.
+--
+-- Do not close the file descriptor while the STM action may be waiting on
+-- it; see "Control.Concurrent#closing" for what to do instead.
+-- For a known bug on macOS, see "Control.Concurrent#macos-tty".
 --
 -- @since 4.7.0.0
 threadWaitWriteSTM :: Fd -> IO (STM (), IO ())

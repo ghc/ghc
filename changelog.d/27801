@@ -1,0 +1,14 @@
+section: base
+synopsis:
+  Correct the documentation of `threadWaitRead`/`threadWaitWrite` and their STM
+  variants
+description:
+  The documentation was imprecise and gave unclear and bad advice about
+  concurrent use of `threadWaitRead`/`threadWaitWrite` and `close`.
+  The documentation now states the obligation instead: do not close a
+  descriptor concurrently while a thread is waiting on it.
+
+  It also records the known bug that on macOS (threaded RTS) none of these
+  wait operations work for ``/dev/tty``.
+mrs: !16709
+issues: #27801 #21503
