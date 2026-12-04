@@ -216,9 +216,9 @@ exitifyRec in_scope pairs
       | not is_interesting
       = return e
 
-      -- Cannot float out if local join points are used, as
-      -- we cannot abstract over them
-      | captures_join_points
+      -- Cannot float out if local join points or dead-end Ids are used;
+      -- see captures_join_or_dead_end
+      | captures_join_or_dead_end
       = return e
 
       -- We have something to float out!
@@ -244,9 +244,10 @@ exitifyRec in_scope pairs
 
         -- The arguments of this exit join point
         -- See Note [Picking arguments to abstract over]
-        abs_vars = snd $ foldr pick (fvs, []) captured
+        abs_vars = map zap captured_fvs
+        captured_fvs = snd $ foldr pick (fvs, []) captured
           where
-            pick v (fvs', acc) | v `elemVarSet` fvs' = (fvs' `delVarSet` v, zap v : acc)
+            pick v (fvs', acc) | v `elemVarSet` fvs' = (fvs' `delVarSet` v, v : acc)
                                | otherwise           = (fvs',               acc)
 
         -- We are going to abstract over these variables, so we must
@@ -255,8 +256,12 @@ exitifyRec in_scope pairs
         zap v | isId v = setIdInfo v vanillaIdInfo
               | otherwise = v
 
-        -- We cannot abstract over join points
-        captures_join_points = any isJoinId abs_vars
+        -- We cannot abstract over join points (they can't be lambda-bound).
+        -- We could abstract over dead-end Ids, but we would lose their
+        -- signature; see (BF5) in Note [Bottoming floats] in GHC.Core.Opt.SetLevels.
+        -- Test captured_fvs, not abs_vars, because zap discards that signature.
+        captures_join_or_dead_end = any is_join_or_dead_end captured_fvs
+        is_join_or_dead_end v = isJoinId v || isDeadEndId v
 
 
 addExit :: InScopeSet -> JoinArity -> CoreExpr -> ExitifyM JoinId
