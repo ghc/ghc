@@ -494,7 +494,10 @@ opRegWidth w = pprPanic "opRegWidth" (text "Unsupported width" <+> ppr w)
 -- sign-/zero-extending operands and truncate results as necessary. For
 -- simplicity we maintain the invariant that a register containing a
 -- sub-word-size value always contains the zero-extended form of that value
--- in between operations.
+-- in between operations. This invariant is established for values entering a
+-- procedure (see 'copyIn' and 'MO_XX_Conv' in GHC.Cmm.Graph) and by
+-- zero-extending loads, so unsigned selectors can consume sub-word operands
+-- directly.
 --
 -- For instance, consider the program,
 --
@@ -1432,24 +1435,14 @@ genCondJump bid expr = do
     -- Generic case.
     CmmMachOp mop [x, y] -> do
       let ubcond w cmp = do
-            -- compute both sides.
-            (reg_x, format_x, code_x) <- getSomeReg x
-            (reg_y, format_y, code_y) <- getSomeReg y
+            -- Compute both sides.
+            (reg_x, _format_x, code_x) <- getSomeReg x
+            (reg_y, _format_y, code_y) <- getSomeReg y
             let x' = OpReg w reg_x
                 y' = OpReg w reg_y
-            return $ case w of
-              w
-                | w == W8 || w == W16 ->
-                    code_x
-                      `appOL` truncateReg (formatToWidth format_x) w reg_x
-                      `appOL` code_y
-                      `appOL` truncateReg (formatToWidth format_y) w reg_y
-                      `appOL` code_y
-                      `snocOL` annExpr expr (BCOND cmp x' y' (TBlock bid))
-              _ ->
-                code_x
-                  `appOL` code_y
-                  `snocOL` annExpr expr (BCOND cmp x' y' (TBlock bid))
+            return $ code_x
+              `appOL` code_y
+              `snocOL` annExpr expr (BCOND cmp x' y' (TBlock bid))
 
           sbcond w cmp = do
             -- compute both sides.

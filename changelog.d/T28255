@@ -1,0 +1,11 @@
+section: codegen
+synopsis: RISC-V NCG: remove redundant truncation of unsigned branch operands
+mrs: !17111
+issues: #28255
+description: {
+  The RISC-V native code generator's unsigned W8/W16 comparison path
+  applied redundant in-place truncations to its operands and emitted the
+  second operand's code twice. Sub-word values are already zero-extended,
+  so it now compares the operands directly and emits the second operand
+  once.
+}
