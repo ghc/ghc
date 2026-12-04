@@ -50,7 +50,7 @@ module GHC.Types.Demand (
     Divergence(..), topDiv, botDiv, exnDiv, lubDivergence, isDeadEndDiv,
 
     -- * Demand environments
-    DmdEnv(..), addVarDmdEnv, mkTermDmdEnv, nopDmdEnv, plusDmdEnv, plusDmdEnvs,
+    DmdEnv(..), addVarDmdEnv, mkTermDmdEnv, nopDmdEnv, botDmdEnv, plusDmdEnv, plusDmdEnvs,
     lubDmdEnv, multDmdEnv, reuseEnv,
 
     -- * Demand types

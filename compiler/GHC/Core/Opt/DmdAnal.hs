@@ -446,7 +446,12 @@ dmdAnal' _ _ (Coercion co)
   = WithDmdType (noArgsDmdType (coercionDmdEnv co)) (Coercion co)
 
 dmdAnal' env dmd (Var var)
-  = WithDmdType (dmdTransform env var dmd) (Var var)
+  | isEmptyTy (idType var)   -- See Note [dmdAnal for variables of empty type]
+  = WithDmdType (dmd_ty `plusDmdType` botDmdEnv) (Var var)
+  | otherwise
+  = WithDmdType dmd_ty (Var var)
+  where
+    dmd_ty = dmdTransform env var dmd
 
 dmdAnal' env dmd (Cast e co)
   = WithDmdType (dmd_ty `plusDmdType` coercionDmdEnv co) (Cast e' co)
@@ -1498,6 +1503,31 @@ However, in the case of a /bottoming/ signature, f : <L><L>b, we /can/
 say that f's arity is no greater than 2, because it'd be false to say
 that f does no work when applied to 3 args.  Lint checks this constraint,
 in `GHC.Core.Lint.lintLetBind`.
+
+Note [dmdAnal for variables of empty type]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+If (v :: T), where T is an empty type (no data constructor can match; see
+GHC.Core.Utils.isEmptyTy), then evaluating `v` must diverge, exactly as
+(case v of {}) does.  So in the (Var v) case of dmdAnal' we add `botDiv` to
+its DmdType, just as `dmdAnalSumAlts` uses `botDmdType` for an empty list of
+alternatives.
+
+This makes the demand analyser agree with `idArityType` and `exprIsDeadEnd` in
+GHC.Core.Opt.Arity.  If they disagree, `tidyTopIdInfo` complains that the demand
+signature hides a bottom (#28248).  E.g.
+   f :: Void -> Void
+   f v = v
+Here the demand analyser said <1L>, but `exprBotStrictness_maybe` said "bottom
+after one argument".
+
+We use `botDiv`, not `exnDiv`: as for an empty case, a value of empty type can
+only be an imprecise exception or a loop.
+
+This is sound wherever `v` occurs: in a lazy context (e.g. a lazy argument) the
+divergence is discarded by `multDmdType`, as usual.
+
+We could make the same change in CPR analysis but it's harmless for CPR
+to be more conservative.
 
 Note [Demand analysis for trivial right-hand sides]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
