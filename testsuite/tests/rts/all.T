@@ -422,6 +422,17 @@ test('T10590', [ ignore_stderr
                , all_available_io_managers
                ], compile_and_run, [''])
 
+# The other half of what T10590 touches: closing with 'closeFdWith', which is
+# the supported way and is documented to wake the waiting thread.  See
+# T27801.hs and #27801.  Threaded ways only -- the non-threaded RTS
+# does not go through the in-library IO manager at all.
+test('T27801',
+     [ only_ways(['threaded1','threaded2', 'nonmoving_thr', 'profthreaded'])
+     , when(opsys('mingw32'), skip) # POSIX only; Windows has its own IO manager
+     , js_skip # JS backend doesn't support pipes
+     , req_process
+     ], compile_and_run, [''])
+
 # Run with stdin and stdout closed -- that is what leaves those descriptors
 # free for the runtime to take, which is the whole of #24450.  What the test
 # has to say therefore goes to stderr and is checked against T24450.stderr.
