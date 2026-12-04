@@ -65,7 +65,6 @@ import GHC.Core.Utils
 import GHC.Core.Subst( substExpr )
 import GHC.Core.Unfold
 import GHC.Core.TyCo.Subst (emptyIdSubstEnv, mkSubst)
-import GHC.Core.Multiplicity( Scaled(..), mkMultMul )
 import GHC.Core.Make            ( mkWildValBinder, mkCoreLet )
 import GHC.Core.Type hiding     ( substTy, substTyVar, substTyVarBndr, substCo
                                 , extendTvSubst, extendCvSubst )
@@ -1095,45 +1094,19 @@ lookupRecBndr (SimplEnv { seInScope = in_scope, seIdSubst = ids }) v
         Just _ -> pprPanic "lookupRecBndr" (ppr v)
         Nothing -> refineFromInScope in_scope v
 
-{-
-************************************************************************
+
+{- *********************************************************************
 *                                                                      *
-\section{Substituting an Id binder}
+             Substituting an Id binder
+     These functions are in the monad only so that they
+     can be made strict via seq.
 *                                                                      *
-************************************************************************
+********************************************************************* -}
 
-
-These functions are in the monad only so that they can be made strict via seq.
-
-Note [Return type for join points]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Consider
-
-   (join j :: Char -> Int -> Int) 77
-   (     j x = \y. y + ord x    )
-   (in case v of                )
-   (     A -> j 'x'             )
-   (     B -> j 'y'             )
-   (     C -> <blah>            )
-
-The simplifier pushes the "apply to 77" continuation inwards to give
-
-   join j :: Char -> Int
-        j x = (\y. y + ord x) 77
-   in case v of
-        A -> j 'x'
-        B -> j 'y'
-        C -> <blah> 77
-
-Notice that the "apply to 77" continuation went into the RHS of the
-join point.  And that meant that the return type of the join point
-changed!!
-
-That's why we pass res_ty into simplNonRecJoinBndr, and substIdBndr
-takes a (Just res_ty) argument so that it knows to do the type-changing
-thing.
-
-See also Note [Scaling join point arguments].
+{- Note [Dead binders]
+~~~~~~~~~~~~~~~~~~~~~~
+Note that dead-ness is maintained by the simplifier, so that it is
+accurate after simplification as well as before.
 -}
 
 simplBinders :: SimplEnv -> [InBndr] -> SimplM (SimplEnv, [OutBndr])
@@ -1213,11 +1186,11 @@ subst_id_bndr env@(SimplEnv { seInScope = in_scope, seIdSubst = id_subst })
   = assertPpr (not (isCoVar old_id)) (ppr old_id)
     (env { seInScope = new_in_scope,
            seIdSubst = new_subst }, new_id)
-    -- It's important that both seInScope and seIdSubst are updated with
-    -- the new_id, /after/ applying adjust_type. That's why adjust_type
-    -- is done here.  If we did adjust_type in simplJoinBndr (the only
+    -- It's important that both `seInScope` and `seIdSubst` are updated with
+    -- the new_id, /after/ applying `adjust_type`. That's why `adjust_type`
+    -- is done here.  If we did `adjust_type` in `simplJoinBndr` (the only
     -- place that gives a non-identity adjust_type) we'd have to fiddle
-    -- afresh with both seInScope and seIdSubst
+    -- afresh with both `seInScope` and `seIdSubst`
   where
     -- See Note [Bangs in the Simplifier]
     !id1  = uniqAway in_scope old_id
@@ -1283,106 +1256,33 @@ the letrec.
 ********************************************************************* -}
 
 simplNonRecJoinBndr :: SimplEnv -> InBndr
-                    -> Mult -> OutType
+                    -> (OutId -> OutId)   -- Adjust the join point's type etc
                     -> SimplM (SimplEnv, OutBndr)
 
 -- A non-recursive let binder for a join point;
 -- context being pushed inward may change the type
 -- See Note [Return type for join points]
-simplNonRecJoinBndr env id mult res_ty
-  = do { let (env1, id1) = simplJoinBndr mult res_ty env id
+simplNonRecJoinBndr env id adjust
+  = do { let (env1, id1) = simplJoinBndr adjust env id
        ; seqId id1 `seq` return (env1, id1) }
 
 simplRecJoinBndrs :: SimplEnv -> [InBndr]
-                  -> Mult -> OutType
+                  -> (OutId -> OutId)   -- Adjust the join points' types etc
                   -> SimplM SimplEnv
 -- Recursive let binders for join points;
 -- context being pushed inward may change types
 -- See Note [Return type for join points]
-simplRecJoinBndrs env@(SimplEnv {}) ids mult res_ty
+simplRecJoinBndrs env@(SimplEnv {}) ids adjust
   = assert (all isJoinId ids) $
-    do  { let (env1, ids1) = mapAccumL (simplJoinBndr mult res_ty) env ids
+    do  { let (env1, ids1) = mapAccumL (simplJoinBndr adjust) env ids
         ; seqIds ids1 `seq` return env1 }
 
 ---------------
-simplJoinBndr :: Mult -> OutType
+simplJoinBndr :: (OutId -> OutId)
               -> SimplEnv -> InBndr
               -> (SimplEnv, OutBndr)
-simplJoinBndr mult res_ty env id
-  = subst_id_bndr env id (adjustJoinPointType mult res_ty)
-
----------------
-adjustJoinPointType :: Mult
-                    -> Type     -- New result type
-                    -> Id       -- Old join-point Id
-                    -> Id       -- Adjusted join-point Id
--- (adjustJoinPointType mult new_res_ty join_id) does two things:
---
---   1. Set the return type of the join_id to new_res_ty
---      See Note [Return type for join points]
---
---   2. Adjust the multiplicity of arrows in join_id's type, as
---      directed by 'mult'. See Note [Scaling join point arguments]
---
--- INVARIANT: If any of the first n binders are foralls, those tyvars
--- cannot appear in the original result type. See isValidJoinPointType.
-adjustJoinPointType mult new_res_ty join_id
-  = assert (isJoinId join_id) $
-    setIdType join_id new_join_ty
-  where
-    join_arity = idJoinArity join_id
-    orig_ty    = idType join_id
-    res_torc   = typeTypeOrConstraint new_res_ty :: TypeOrConstraint
-
-    new_join_ty = go join_arity orig_ty :: Type
-
-    go :: JoinArity -> Type -> Type
-    go n ty
-      | n == 0
-      = new_res_ty
-
-      | Just (arg_bndr, body_ty) <- splitPiTy_maybe ty
-      , let body_ty' = go (n-1) body_ty
-      = case arg_bndr of
-          Named b                          -> mkForAllTy b body_ty'
-          Anon (Scaled arg_mult arg_ty) af -> mkFunTy af' arg_mult' arg_ty body_ty'
-              where
-                -- Using "!": See Note [Bangs in the Simplifier]
-                -- mkMultMul: see Note [Scaling join point arguments]
-                !arg_mult' = arg_mult `mkMultMul` mult
-
-                -- the new_res_ty might be ConstraintLike while the original
-                -- one was TypeLike.  So we may need to adjust the FunTyFlag.
-                -- (see #23952)
-                !af' = mkFunTyFlag (funTyFlagArgTypeOrConstraint af) res_torc
-
-      | otherwise
-      = pprPanic "adjustJoinPointType" (ppr join_arity <+> ppr orig_ty)
-
-{- Note [Scaling join point arguments]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Consider a join point which is linear in its variable, in some context E:
-
-E[join j :: a %1 -> a
-       j x = x
-  in case v of
-       A -> j 'x'
-       B -> <blah>]
-
-The simplifier changes to:
-
-join j :: a %1 -> a
-     j x = E[x]
-in case v of
-     A -> j 'x'
-     B -> E[<blah>]
-
-If E uses its argument in a nonlinear way (e.g. a case['Many]), then
-this is wrong: the join point has to change its type to a -> a.
-Otherwise, we'd get a linearity error.
-
-See also Note [Return type for join points] and Note [Join points and case-of-case].
--}
+simplJoinBndr adjust env id
+  = subst_id_bndr env id adjust
 
 {-
 ************************************************************************

@@ -41,8 +41,8 @@ module GHC.Core.Opt.Simplify.Utils (
 
         abstractFloats,
 
-        -- Utilities
-        isExitJoinId
+        -- Join points
+        isExitJoinId, joinPointAdjuster
     ) where
 
 import GHC.Prelude hiding (head, init, last, tail)
@@ -76,6 +76,8 @@ import GHC.Types.Id
 import GHC.Types.InlinePragma
 import GHC.Types.Tickish
 import GHC.Types.Demand
+import GHC.Types.Cpr( topCprSig )
+import GHC.Types.Var
 import GHC.Types.Var.Set
 import GHC.Types.Basic
 import GHC.Types.Name.Env
@@ -3270,6 +3272,13 @@ in GHC.Core.Opt.ConstantFold)
 mkCase3 _mode scrut bndr alts_ty alts
   = return (Case scrut bndr alts_ty alts)
 
+
+{- *********************************************************************
+*                                                                      *
+                Join points
+*                                                                      *
+********************************************************************* -}
+
 -- See Note [Exitification] and Note [Do not inline exit join points] in
 -- GHC.Core.Opt.Exitify
 -- This lives here (and not in Id) because occurrence info is only valid on
@@ -3282,10 +3291,153 @@ isExitJoinId id
         OneOcc { occ_in_lam = IsInsideLam } -> True
         _                                   -> False
 
-{-
-Note [Dead binders]
-~~~~~~~~~~~~~~~~~~~~
-Note that dead-ness is maintained by the simplifier, so that it is
-accurate after simplification as well as before.
+{- Note [Return type for join points]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Consider
 
+   (join j :: Char -> Int -> Int) 77
+   (     j x = \y. y + ord x    )
+   (in case v of                )
+   (     A -> j 'x'             )
+   (     B -> j 'y'             )
+   (     C -> <blah>            )
+
+The simplifier pushes the "apply to 77" continuation inwards to give
+
+   join j :: Char -> Int
+        j x = (\y. y + ord x) 77
+   in case v of
+        A -> j 'x'
+        B -> j 'y'
+        C -> <blah> 77
+
+Notice that the "apply to 77" continuation went into the RHS of the
+join point.  And that meant that the return type of the join point
+changed!!
+
+In short, when we push the continuation into the RHS of `j` we get an entirely
+different `j`!  So it's not surprising that we need to take care. We do the
+adjustment in `joinBndrAdjuster`, which does three things:
+
+  * Adjusts the type, as above
+  * Adjusts the multiplicity; see Note [Scaling join point arguments].
+  * Zaps the demand and CPR signatures;
+    see Note [Demand signatures for join points]
+
+UNLESS (common case) the continuation is a `Stop` in which case no adjustment
+is needed at all.
+
+Then `simplNonRecJoinBndr` and `simplRecJoinBndrs` are given "adjuster
+function", which uses `adjustJoinPointType` to do the type-changing thing.
+
+Note [Demand signatures for join points]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+See also: Note [Return type for join points].
+
+When the Simplifier pushes a non-trivial continuation into the RHS of a
+join point, the signature may become wrong (#28257).  Example:
+   (join { j x = \y. case y of (a,b) -> \z. blah } in stuff) arg
+Demand analysis may give `j` a signature <L><1L>, where the <1L> is for `y`,
+the argument supplied by the context. Pushing (ApplyTo arg) into the RHS gives
+   join { j x = case arg of (a,b) -> \z. blah } in stuff
+Now the <1L> would apply to `z`, which is totally bogus; and the free-variable
+demands of the signature do not mention `arg`.
+
+The same goes for the join point's CPR signature, which describes what the
+RHS returns: pushing in a continuation changes that too.
+
+Rather than try to adjust the signatures, we simply discard them whenever we
+push a non-trivial continuation into the RHS; see `joinPointAdjuster`.
+
+Note [Scaling join point arguments]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Consider a join point which is linear in its variable, in some context E:
+
+E[join j :: a %1 -> a
+       j x = x
+  in case v of
+       A -> j 'x'
+       B -> <blah>]
+
+The simplifier changes to:
+
+join j :: a %1 -> a
+     j x = E[x]
+in case v of
+     A -> j 'x'
+     B -> E[<blah>]
+
+If E uses its argument in a nonlinear way (e.g. a case['Many]), then
+this is wrong: the join point has to change its type to a -> a.
+Otherwise, we'd get a linearity error.
+
+See also Note [Return type for join points] and Note [Join points and case-of-case].
 -}
+
+joinPointAdjuster :: SimplCont -> OutId -> OutId
+-- Adjust the type and IdInfo of a join point, given the continuation `cont`
+-- that we are about to push into its RHS
+joinPointAdjuster cont join_id
+  | contIsStop cont
+  = -- Common case: we are not pushing anything into the RHS,
+    -- so the type and demand signature need no adjustment
+    assertPpr (adjusted_type `eqTypeIgnoringMultiplicity` idType join_id)
+              (ppr join_id <+> dcolon <+> ppr (idType join_id) $$ ppr cont) $
+    join_id
+
+  | otherwise
+  = join_id `setIdType`   adjusted_type
+            `setIdDmdSig` nopSig
+            `setIdCprSig` topCprSig
+    -- setidDmdSig: see Note [Demand signatures for join points with a pushed-in continuation]
+  where
+    -- See Note [Return type for join points] in GHC.Core.Opt.Simplify.Env
+    adjusted_type = adjustJoinPointType join_id mult res_ty
+    mult          = contHoleScaling cont
+    res_ty        = contResultType cont
+
+
+adjustJoinPointType :: Id       -- Old join-point Id
+                    -> Mult
+                    -> Type     -- New result type
+                    -> Type     -- Adjusted join-point Id type
+-- (adjustJoinPointType mult new_res_ty join_id) does two things:
+--
+--   1. Set the return type of the join_id to new_res_ty
+--      See Note [Return type for join points]
+--
+--   2. Adjust the multiplicity of arrows in join_id's type, as
+--      directed by 'mult'. See Note [Scaling join point arguments]
+--
+-- INVARIANT: If any of the first n binders are foralls, those tyvars
+-- cannot appear in the original result type. See isValidJoinPointType.
+adjustJoinPointType join_id mult new_res_ty
+  = assert (isJoinId join_id) $
+    go join_arity orig_ty
+  where
+    join_arity = idJoinArity join_id
+    orig_ty    = idType join_id
+    res_torc   = typeTypeOrConstraint new_res_ty :: TypeOrConstraint
+
+    go :: JoinArity -> Type -> Type
+    go n ty
+      | n == 0
+      = new_res_ty
+
+      | Just (arg_bndr, body_ty) <- splitPiTy_maybe ty
+      , let body_ty' = go (n-1) body_ty
+      = case arg_bndr of
+          Named b                          -> mkForAllTy b body_ty'
+          Anon (Scaled arg_mult arg_ty) af -> mkFunTy af' arg_mult' arg_ty body_ty'
+              where
+                -- Using "!": See Note [Bangs in the Simplifier]
+                -- mkMultMul: see Note [Scaling join point arguments]
+                !arg_mult' = arg_mult `mkMultMul` mult
+
+                -- the new_res_ty might be ConstraintLike while the original
+                -- one was TypeLike.  So we may need to adjust the FunTyFlag.
+                -- (see #23952)
+                !af' = mkFunTyFlag (funTyFlagArgTypeOrConstraint af) res_torc
+
+      | otherwise
+      = pprPanic "adjustJoinPointType" (ppr join_arity <+> ppr orig_ty)

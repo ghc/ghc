@@ -29,7 +29,7 @@ import qualified GHC.Core.Coercion as Coercion
 import GHC.Core.Reduction
 import GHC.Core.Coercion.Opt    ( optCoercion )
 import GHC.Core.Type hiding ( substCo, substTy, substTyVar, extendTvSubst, extendCvSubst )
-import GHC.Core.TyCo.Compare( eqType )
+import GHC.Core.TyCo.Compare( eqTypeIgnoringMultiplicity )
 import GHC.Core.TyCo.Subst( isEmptyTvSubst )
 import GHC.Core.FamInstEnv      ( FamInstEnv, topNormaliseType_maybe )
 import GHC.Core.DataCon
@@ -1971,9 +1971,7 @@ simplNonRecJoinPoint env bndr rhs body cont
      wrapJoinCont env cont $ \ env cont ->
      do { -- We push join_cont into the join RHS and the body;
           -- and wrap wrap_cont around the whole thing
-        ; let mult   = contHoleScaling cont
-              res_ty = contResultType cont
-        ; (env1, bndr1)    <- simplNonRecJoinBndr env bndr mult res_ty
+        ; (env1, bndr1)    <- simplNonRecJoinBndr env bndr (joinPointAdjuster cont)
         ; (env2, bndr2)    <- addBndrRules env1 bndr bndr1 (BC_Join NonRecursive cont)
         ; (floats1, env3)  <- simplJoinBind NonRecursive cont (bndr,env) (bndr2,env2) (rhs,env)
         ; (floats2, body') <- simplExprF env3 body cont
@@ -1987,9 +1985,7 @@ simplRecJoinPoint :: SimplEnv -> [(InId, InExpr)]
 simplRecJoinPoint env pairs body cont
   = wrapJoinCont env cont $ \ env cont ->
     do { let bndrs  = map fst pairs
-             mult   = contHoleScaling cont
-             res_ty = contResultType cont
-       ; env1 <- simplRecJoinBndrs env bndrs mult res_ty
+       ; env1 <- simplRecJoinBndrs env bndrs (joinPointAdjuster cont)
                -- NB: bndrs' don't have unfoldings or rules
                -- We add them as we go down
        ; (floats1, env2)  <- simplRecBind env1 (BC_Join Recursive cont) pairs
@@ -3608,7 +3604,8 @@ addAltUnfoldings env case_bndr bndr_swap con_app
 addBinderUnfolding :: SimplEnv -> Id -> Unfolding -> SimplEnv
 addBinderUnfolding env bndr unf
   | debugIsOn, Just tmpl <- maybeUnfoldingTemplate unf
-  = simplWarnPprTrace env (not (eqType (idType bndr) (exprType tmpl)))
+  = simplWarnPprTrace env (not $ eqTypeIgnoringMultiplicity
+                                   (idType bndr) (exprType tmpl))
           "unfolding type mismatch"
           (ppr bndr $$ ppr (idType bndr) $$ ppr tmpl $$ ppr (exprType tmpl)) $
           modifyInScope env (bndr `setIdUnfolding` unf)
