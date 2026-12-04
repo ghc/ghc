@@ -188,6 +188,7 @@ pprDatas config (CmmStaticsRaw alias [CmmStaticLit (CmmLabel lbl), CmmStaticLit 
     Just ind' <- labelInd ind,
     alias `mayRedirectTo` ind' =
       pprGloblDecl (ncgPlatform config) alias
+        $$ pprTypeDecl (ncgPlatform config) alias
         $$ line (text ".equiv" <+> pprAsmLabel (ncgPlatform config) alias <> comma <> pprAsmLabel (ncgPlatform config) ind')
 pprDatas config (CmmStaticsRaw lbl dats) =
   vcat (pprLabel platform lbl : map (pprData config) dats)

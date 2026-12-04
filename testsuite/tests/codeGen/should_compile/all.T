@@ -64,6 +64,10 @@ test('T15155l',
      [when(unregisterised(), skip), unless(have_llvm(), skip), only_ways(llvm_ways)],
      makefile_test, [])
 
+test('T26121',
+  [ unless(have_ncg() and opsys('linux') and have_readelf(), skip)
+  ], makefile_test, [])
+
 test('T16449_1', normal, compile, [''])
 
 # Verify that we keep the CFG in sync on x86
