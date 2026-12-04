@@ -638,6 +638,18 @@ test('T28245b', normal, compile, ['-O -dcore-lint'])
 # T28245c: -fno-full-laziness stops the join points floating to top level
 test('T28245c', normal, compile, ['-O -fno-worker-wrapper -fno-full-laziness -dcore-lint'])
 
+# T28257: the call-arity dump comes after the Simplifier has pushed the
+# continuation into the join point, but before demand analysis runs again.
+# The stale signature must not appear there.
+test('T28257', grep_errmsg(r'Str=<ML><1P'), compile,
+     ['-O -fno-full-laziness -fstrictness-before=1 -ddump-call-arity -dsuppress-uniques'])
+
+# T28257a: f should get arity 2, not 3; check its lambdas: (\ n arg ->)
+# NB: the regexp uses '.' for the lambda, because the testsuite driver
+#     turns backslashes into slashes before grep_errmsg sees the output
+test('T28257a', [grep_errmsg(r'^f = (.[^>]*->)', [1])], compile,
+     ['-O -fno-full-laziness -fstrictness-before=1 -ddump-simpl -dsuppress-all -dsuppress-uniques'])
+
 test('T27936', normal, compile, [''])
 test('T27910', grep_errmsg(r'KnownBranch'), compile, ['-O -dno-typeable-binds -ddump-simpl-stats -dsuppress-uniques'])
 test('T27892', grep_errmsg(r'^f = g$'), compile, ['-O -ddump-cse -dsuppress-all -dsuppress-uniques'])
