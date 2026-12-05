@@ -144,9 +144,12 @@ class Foldable t where
     fold = foldMap id
 
     -- | Map each element of the structure into a monoid, and combine the
-    -- results with @('<>')@.  This fold is right-associative and lazy in the
-    -- accumulator.  For strict left-associative folds consider 'foldMap''
-    -- instead.
+    -- results with @('<>')@.  This fold is lazy in the accumulator.
+    --
+    -- For strict folds consider 'foldMap'' instead.
+    --
+    -- The default implementation is right-associative, however some instances
+    -- might chose a different associativity for performance reasons.
     --
     -- ==== __Examples__
     --
@@ -178,9 +181,14 @@ class Foldable t where
     -- This INLINE allows more list functions to fuse.  See #9848.
     foldMap f = foldr (mappend . f) mempty
 
-    -- | A left-associative variant of 'foldMap' that is strict in the
-    -- accumulator.  Use this method for strict reduction when partial
+    -- | A variant of 'foldMap' that is strict in the accumulator.
+    --
+    -- Use this method for strict reduction when partial
     -- results are merged via @('<>')@.
+    --
+    -- The default implementation is left-associative, however some instances
+    -- might chose a different associativity for performance reasons.
+
     --
     -- ==== __Examples__
     --
