@@ -39,6 +39,19 @@ T14999:
 	gdb --batch -ex 'set disassembly-flavor intel' -ex 'file T14999.o' -ex 'disassemble stg_catch_frame_info' --nx | tr -s '[[:blank:]\n]'
 	LANG=C readelf --debug-dump=frames-interp T14999.o | tr -s '[[:blank:]\n]'
 
+# .debug_frame is aligned to the word size (#28264). `.align 8`, meant as
+# 8 bytes, aligned it to 256 bytes on targets where .align takes a power of
+# two (RISC-V, LoongArch, 64-bit PowerPC).
+T28264:
+	'$(TEST_HC)' $(TEST_HC_OPTS) -g -c -v0 T28264.hs
+	LANG=C readelf -hSW T28264.o | awk ' \
+	  $$1 == "Class:" { w = ($$2 == "ELF64") ? 8 : 4 } \
+	  { sub(/^ *\[ *[0-9]+\] */, "") } \
+	  $$1 == ".debug_frame" { a = $$NF } \
+	  END { if (a == "") print "no .debug_frame"; \
+	        else if (a == w) print ".debug_frame is aligned to the word size"; \
+	        else print ".debug_frame is aligned to " a " bytes, not " w }'
+
 T15196:
 	'$(TEST_HC)' $(TEST_HC_OPTS) -c -O -ddump-asm T15196.hs | grep "jp " ; echo $$?
 

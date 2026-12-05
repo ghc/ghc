@@ -1,0 +1,12 @@
+section: codegen
+synopsis: DWARF call frame information emitted with :ghc-flag:`-g` is no
+  longer padded to 256 bytes per entry on PowerPC, RISC-V and LoongArch.
+issues: #28264
+mrs: !17106
+description: {
+  GHC aligned each entry of the ``.debug_frame`` section with ``.align 8``,
+  which the assemblers for these targets read as a power of two, so every
+  entry was padded to 256 bytes. GHC now uses ``.balign 8``, which always
+  means bytes. The section is several times smaller on these targets; the
+  output on x86 is unchanged.
+}

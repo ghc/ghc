@@ -44,6 +44,14 @@ test('T14999',
       unless(opsys('linux') and arch('x86_64') and have_gdb() and
         have_readelf(), skip)],
      makefile_test, [])
+# NCG DWARF is off on AArch64 ELF, and -g panics on big-endian
+# 64-bit PowerPC (#11261).
+test('T28264',
+     [when(unregisterised(), skip),
+      unless(opsys('linux') and have_readelf(), skip),
+      when(arch('aarch64') or arch('powerpc64') or arch('powerpc'), skip),
+      only_ways(['normal'])],
+     makefile_test, [])
 
 # Verify that -g produces a .debug_str section with deduplicated strings
 # referenced via DW_FORM_strp instead of inline DW_FORM_string (#17609),

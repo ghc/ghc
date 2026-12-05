@@ -767,11 +767,7 @@ pprUndefUnwind plat g  = pprByte dW_CFA_undefined $$
 -- | Align assembly at (machine) word boundary
 wordAlign :: IsDoc doc => Platform -> doc
 wordAlign plat =
-  line $ text "\t.align " <> case platformOS plat of
-    OSDarwin -> case platformWordSize plat of
-      PW8 -> char '3'
-      PW4 -> char '2'
-    _other   -> int (platformWordSizeInBytes plat)
+  line $ text "\t.balign " <> int (platformWordSizeInBytes plat)
 {-# SPECIALIZE wordAlign :: Platform -> SDoc #-}
 {-# SPECIALIZE wordAlign :: Platform -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 
