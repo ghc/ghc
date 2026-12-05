@@ -1,0 +1,7 @@
+section: rts
+synopsis: Fix a live data accounting bug when using the non-moving GC
+description:
+  We fix double-counting the live data used by large and compact data living 
+  in the non-moving generation.
+mrs: !17190
+issues: #28326
