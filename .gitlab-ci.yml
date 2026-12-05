@@ -152,7 +152,7 @@ workflow:
   - apt install -qy build-essential curl libffi-dev libffi8 libgmp-dev libgmp10 libncurses-dev libncurses6 libtinfo6 pkg-config python3 cmake git happy alex autoconf automake python3 libgmp-dev libnuma-dev libncurses-dev
   - curl --proto '=https' --tlsv1.2 -sSf https://get-ghcup.haskell.org | BOOTSTRAP_HASKELL_NONINTERACTIVE=1 BOOTSTRAP_HASKELL_MINIMAL=1 sh
   - source /root/.ghcup/env
-  - ghcup --no-verbose install ghc --set --install-targets 'install_bin install_lib update_package_db' '9.10'
+  - ghcup --no-verbose install ghc --set --install-targets 'install_bin install_lib update_package_db' '9.10.3'
   - ghcup --no-verbose install cabal --set
   - ghc --info
   - cabal --version
