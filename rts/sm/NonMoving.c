@@ -1331,7 +1331,7 @@ concurrent_marking:
 
     nonmoving_large_words = countOccupied(nonmoving_marked_large_objects);
     nonmoving_compact_words = n_nonmoving_marked_compact_blocks * BLOCK_SIZE_W;
-    oldest_gen->live_estimate = nonmoving_segment_live_words + nonmoving_large_words + nonmoving_compact_words;
+    oldest_gen->live_estimate = nonmoving_segment_live_words;
     oldest_gen->n_old_blocks = 0;
     resizeGenerations();
 

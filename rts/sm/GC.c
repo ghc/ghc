@@ -1995,6 +1995,7 @@ mark_root(void *user USED_IF_THREADS, StgClosure **root)
    percentage of the maximum heap size available to allocate into.
    ------------------------------------------------------------------------- */
 
+// TODO: this only makes sense if only the oldest gen contains data, but this does'nt work with -G3 -xn for instance!
 void
 resizeGenerations (void)
 {
@@ -2004,12 +2005,13 @@ resizeGenerations (void)
     const W_ gens = RtsFlags.GcFlags.generations;
 
     // live in the oldest generations
+    // TODO: maybe use genLiveUncopiedWords?
     if (oldest_gen->live_estimate != 0) {
         words = oldest_gen->live_estimate;
     } else {
         words = oldest_gen->n_words;
     }
-    live = (words + BLOCK_SIZE_W - 1) / BLOCK_SIZE_W +
+    live = (words + nonmoving_large_words + nonmoving_compact_words + BLOCK_SIZE_W - 1) / BLOCK_SIZE_W +
         oldest_gen->n_large_blocks +
         oldest_gen->n_compact_blocks;
 
