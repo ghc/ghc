@@ -1,0 +1,8 @@
+T24812: Uncaught exception ghc-internal:GHC.Internal.Exception.ErrorCall:
+
+uncaughtError
+
+IPE backtrace:
+  Main.throwsError (T24812.hs:7:1-35)
+HasCallStack backtrace:
+  error, called at T24812.hs:<line>:<column> in <package-id>:Main

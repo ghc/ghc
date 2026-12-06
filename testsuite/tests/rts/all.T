@@ -891,3 +891,12 @@ test('T28171',
        extra_ways(['nonmoving_thr', 'nonmoving_thr_sanity']),
        only_ways(['nonmoving_thr', 'nonmoving_thr_sanity'])],
      compile_and_run, [''])
+
+test('T24812',
+     [ exit_code(1)
+     , when(have_profiling(), extra_ways(['prof']))
+     , only_ways(['normal', 'prof'])
+     , when(ghc_with_ipe(), skip)
+     ],
+     compile_and_run, [''])
+

@@ -1,6 +1,6 @@
 section: ghc-heap
 issues: #24812
-mrs: !16228
+mrs: !16228 !17134
 synopsis:
   Introduce a `OrigThunkInfo` frame type in `StackFrame`, exposing frames
   produced by `-forig-thunk-info`.
