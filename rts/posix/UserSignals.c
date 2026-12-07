@@ -35,10 +35,14 @@ static StgInt *signal_handlers = NULL; /* Dynamically grown array of
 static StgInt nHandlers = 0;           /* Size of handlers array */
 
 static sigset_t userSignals;
-static sigset_t savedSignals;
+
+/* Per thread, since the process library calls blockUserSignals and
+ * unblockUserSignals around fork, maybe from several threads at once.
+ */
+static __thread sigset_t savedSignals;
 
 #if defined(THREADED_RTS)
-static Mutex sig_mutex; // protects signal_handlers, nHandlers
+static Mutex sig_mutex; // protects signal_handlers, nHandlers, userSignals
 #endif
 
 /* -----------------------------------------------------------------------------
@@ -100,7 +104,10 @@ more_handlers(int sig)
 void
 blockUserSignals(void)
 {
-    pthread_sigmask(SIG_BLOCK, &userSignals, &savedSignals);
+    ACQUIRE_LOCK(&sig_mutex);
+    sigset_t signals = userSignals;
+    RELEASE_LOCK(&sig_mutex);
+    pthread_sigmask(SIG_BLOCK, &signals, &savedSignals);
 }
 
 void
