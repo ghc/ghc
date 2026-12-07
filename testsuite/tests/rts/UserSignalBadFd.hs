@@ -1,6 +1,8 @@
 -- A thread waits on an fd that another thread closes, so select fails with
 -- EBADF. Then the selectbis I/O manager tests each fd alone. A signal that is
 -- pending at the same time must not stop the program.
+-- main does not block, so the scheduler polls but never waits. The signal
+-- handler must still run.
 
 import Control.Concurrent
 import Control.Exception
@@ -21,6 +23,7 @@ main = do
   yield
   closeFd r
   raiseSignal sigUSR1
-  takeMVar done
+  let loop = tryTakeMVar done >>= maybe (yield >> loop) pure
+  loop
   threadDelay 100000
   putStrLn "ok"

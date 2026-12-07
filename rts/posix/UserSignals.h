@@ -36,6 +36,8 @@ void writeSignalInfoToPipe (int  sig, siginfo_t *info, int fd);
 
 /* For the poll and selectbis I/O managers */
 void selfPipeSignalHandler(int sig, siginfo_t *info, void *p);
+void setSignalPending(void);
+bool takeSignalPending(void);
 void processSignalPipe(Capability *cap, int fd);
 
 #endif

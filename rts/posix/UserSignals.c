@@ -294,7 +294,13 @@ void writeSignalInfoToPipe(int sig, siginfo_t *info, int fd)
 }
 
 #if defined(IOMGR_ENABLED_POLL) || defined(IOMGR_ENABLED_SELECTBIS)
-static void readSignalInfoFromPipe(int *sig, siginfo_t *info, int fd)
+/* Whether the signal pipe may have data. The I/O manager need not poll when
+ * this is false and there is nothing else to poll for.
+ */
+static bool signal_pending = false;
+
+/* Returns false if the pipe is empty. */
+static bool readSignalInfoFromPipe(int *sig, siginfo_t *info, int fd)
 {
     /* We rely on the POSIX guarantee that writes less than PIPE_BUF are
      * atomic. Our message sizes really should be a lot less than PIPE_BUF. */
@@ -303,9 +309,11 @@ static void readSignalInfoFromPipe(int *sig, siginfo_t *info, int fd)
     StgWord8 buf[sizeof(siginfo_t) + 1];
 
     int r = read(fd, buf, sizeof(siginfo_t)+1);
+    if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return false;
     CHECK(r == sizeof(siginfo_t)+1);
     *sig = (int) buf[0];
     memcpy(info, buf+1, sizeof(siginfo_t));
+    return true;
 }
 
 /* The low level signal handler of the poll and selectbis I/O managers.
@@ -318,6 +326,7 @@ void selfPipeSignalHandler(int sig, siginfo_t *info, void *p STG_UNUSED)
     int signal_fd_w = RELAXED_LOAD_ALWAYS(&iomgr_shared.signal_fd_w);
     if (signal_fd_w >= 0) {
         writeSignalInfoToPipe(sig, info, signal_fd_w);
+        setSignalPending();
         /* The scheduler reads the pipe, so make the running Haskell thread
          * return to it. The scheduler clears this request before it runs a
          * thread. A signal can arrive after the scheduler checks for signals
@@ -330,15 +339,33 @@ void selfPipeSignalHandler(int sig, siginfo_t *info, void *p STG_UNUSED)
     errno = saved_errno;
 }
 
+void setSignalPending(void)
+{
+    RELEASE_STORE_ALWAYS(&signal_pending, true);
+}
+
+/* Returns the flag and clears it. If it returns true, the caller must poll,
+ * and if the signal pipe is ready, call processSignalPipe.
+ * A failed poll gives no result for the pipe, so the caller must then call
+ * setSignalPending. It can do this after any failed poll, also when the flag
+ * was false, since that only costs one more poll.
+ */
+bool takeSignalPending(void)
+{
+    return SEQ_CST_XCHG_ALWAYS(&signal_pending, false);
+}
+
 /* Called by the poll and selectbis I/O managers when the read end of the
- * signal pipe is ready.
+ * signal pipe is ready. It empties the pipe, since takeSignalPending reports
+ * each signal only once.
  */
 void processSignalPipe(Capability *cap, int fd)
 {
     int sig; siginfo_t info;
-    readSignalInfoFromPipe(&sig, &info, fd);
-    startSignalHandler(cap, sig, &info);
-    debugTrace(DEBUG_iomanager, "Dispatched signal %d in I/O manager", sig);
+    while (readSignalInfoFromPipe(&sig, &info, fd)) {
+        startSignalHandler(cap, sig, &info);
+        debugTrace(DEBUG_iomanager, "Dispatched signal %d in I/O manager", sig);
+    }
 }
 #endif
 

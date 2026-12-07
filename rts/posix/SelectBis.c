@@ -474,7 +474,7 @@ void pollCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
         processTimeoutCompletions(iomgr, now);
     }
 
-    if (!isEmptyClosureTable(&iomgr->aiop_table)) {
+    if (shouldPoll(iomgr)) {
         /* Prepare to poll for I/O readiness: collect all of the fd's that
          * we're interested in.
          */
@@ -506,6 +506,10 @@ void pollCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
         } else {
             reportSelectError();
         }
+#if defined(RTS_USER_SIGNALS)
+        /* See takeSignalPending */
+        if (res < 0) setSignalPending();
+#endif
     }
 }
 

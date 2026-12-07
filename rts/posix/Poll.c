@@ -479,7 +479,7 @@ void pollCompletedTimeoutsOrIOPoll(CapIOManager *iomgr)
         processTimeoutCompletions(iomgr, now);
     }
 
-    if (!isEmptyClosureTable(&iomgr->aiop_table)) {
+    if (shouldPoll(iomgr)) {
 
         nfds_t nfds = sizeClosureTable(&iomgr->aiop_table);
 
@@ -516,6 +516,10 @@ void pollCompletedTimeoutsOrIOPoll(CapIOManager *iomgr)
         } else {
             reportPollError(res, nfds);
         }
+#if defined(RTS_USER_SIGNALS)
+        /* See takeSignalPending */
+        if (res < 0) setSignalPending();
+#endif
     }
 }
 

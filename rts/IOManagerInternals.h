@@ -18,6 +18,7 @@
  || defined(IOMGR_ENABLED_POLL)
 #include "ClosureTable.h"
 #include "TimeoutQueue.h"
+#include "posix/UserSignals.h" /* for takeSignalPending */
 #endif
 
 #if defined(IOMGR_ENABLED_SELECTBIS)
@@ -159,3 +160,22 @@ INLINE_HEADER void setTsoIOOpOutcome (StgTSO *tso,
     tso->stackobj->sp[1] = (W_)outcome;
     tso->stackobj->sp[2] = (W_)result;
 }
+
+#if defined(IOMGR_ENABLED_SELECTBIS) \
+ || defined(IOMGR_ENABLED_POLL)
+/* Whether the poll and selectbis I/O managers must poll without waiting. The
+ * special fds alone do not need it: the interrupt fd only matters when we
+ * wait, and the signal pipe only when a signal is pending. It clears the
+ * signal pending flag, so when it returns true the caller must poll.
+ */
+INLINE_HEADER bool shouldPoll(CapIOManager *iomgr)
+{
+#if defined(RTS_USER_SIGNALS)
+    bool signal_pending = iomgr->cap->no == 0 && takeSignalPending();
+#else
+    bool signal_pending = false;
+#endif
+    return sizeClosureTable(&iomgr->aiop_table) > iomgr->n_special_fds
+        || signal_pending;
+}
+#endif
