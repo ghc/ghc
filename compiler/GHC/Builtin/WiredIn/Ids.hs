@@ -777,12 +777,16 @@ E.g.
 
 This comes up in strictness analysis
 
-Note [evaldUnfoldings]
-~~~~~~~~~~~~~~~~~~~~~~
-The evaldUnfolding makes it look that some primitive value is
-evaluated, which in turn makes Simplify.interestingArg return True,
-which in turn makes INLINE things applied to said value likely to be
-inlined.
+Historical Note [evaldUnfoldings]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+We give an `evaldUnfolding` to `realWorldPrimId` and `proxyHashId`.  The
+original idea was that doing so would make Simplify.interestingArg return True,
+which in turn makes INLINE things applied to said value likely to be inlined.
+But
+  * `interestingArg` no longer treats `evaldUnfolding` specially.
+  * I'm not sure what we are seeking to inline.
+So this historical not is just to record what we used to do, in case
+anyone finds there way here in the future.
 -}
 
 realWorldPrimId :: Id   -- :: State# RealWorld
