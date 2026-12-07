@@ -20,6 +20,8 @@
 #include "Libdw.h"
 #include "MIO.h"
 #include "AllocArray.h"
+#include "IOManager.h"
+#include "IOManagerInternals.h"
 
 #include <unistd.h>
 #include <limits.h>
@@ -248,11 +250,10 @@ void startSignalHandler(Capability *cap, int sig, siginfo_t *info)
  * poll/select will return. If the signal arrives during the poll/select call
  * then they will return with EINTR.
  *
- * In the RTS context, this is done by the I/O managers: the in-RTS ones use
- * newNonBlockingPipe on startup, have their low level signal handler use
- * writeSignalInfoToPipe, and when the I/O manager finds the other end of the
- * pipe is readable then it calls readSignalInfoFromPipe, and can then use
- * startSignalHandler.
+ * In the RTS context, this is done by the I/O managers: poll and selectbis use
+ * newNonBlockingPipe on startup, install selfPipeSignalHandler as their low
+ * level signal handler, and when the I/O manager finds the other end of the
+ * pipe is readable then it calls processSignalPipe.
  *
  * The in-Haskell MIO I/O manager does essentially the same.
  *
@@ -287,7 +288,8 @@ void writeSignalInfoToPipe(int sig, siginfo_t *info, int fd)
      */
 }
 
-void readSignalInfoFromPipe(int *sig, siginfo_t *info, int fd)
+#if defined(IOMGR_ENABLED_POLL) || defined(IOMGR_ENABLED_SELECTBIS)
+static void readSignalInfoFromPipe(int *sig, siginfo_t *info, int fd)
 {
     /* We rely on the POSIX guarantee that writes less than PIPE_BUF are
      * atomic. Our message sizes really should be a lot less than PIPE_BUF. */
@@ -300,5 +302,29 @@ void readSignalInfoFromPipe(int *sig, siginfo_t *info, int fd)
     *sig = (int) buf[0];
     memcpy(info, buf+1, sizeof(siginfo_t));
 }
+
+/* The low level signal handler of the poll and selectbis I/O managers.
+ * See Note [Non-racy signal handling using the self-pipe trick].
+ */
+void selfPipeSignalHandler(int sig, siginfo_t *info, void *p STG_UNUSED)
+{
+    /* See struct _CapIOManagerShared for why we use iomgr_shared directly */
+    int signal_fd_w = RELAXED_LOAD_ALWAYS(&iomgr_shared.signal_fd_w);
+    if (signal_fd_w >= 0) {
+        writeSignalInfoToPipe(sig, info, signal_fd_w);
+    }
+}
+
+/* Called by the poll and selectbis I/O managers when the read end of the
+ * signal pipe is ready.
+ */
+void processSignalPipe(Capability *cap, int fd)
+{
+    int sig; siginfo_t info;
+    readSignalInfoFromPipe(&sig, &info, fd);
+    startSignalHandler(cap, sig, &info);
+    debugTrace(DEBUG_iomanager, "Dispatched signal %d in I/O manager", sig);
+}
+#endif
 
 #endif

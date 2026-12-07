@@ -465,11 +465,7 @@ static void processSpecialFd(CapIOManager *iomgr     USED_IF_PREEMPTION,
         /* See Note [Non-racy signal handling using the self-pipe trick] */
         case SignalFd:
             ASSERT(fd == iomgr->shared->signal_fd_r);
-            int sig; siginfo_t info;
-            readSignalInfoFromPipe(&sig, &info, fd);
-            startSignalHandler(iomgr->cap, sig, &info);
-            debugTrace(DEBUG_iomanager,
-                       "Dispatched signal %d in I/O manager", sig);
+            processSignalPipe(iomgr->cap, fd);
             break;
 #endif
         default:
@@ -671,20 +667,11 @@ void interruptIOManagerPoll(CapIOManager *iomgr USED_IF_PREEMPTION)
 
 
 #if defined(RTS_USER_SIGNALS)
-static void signal_handler(int sig, siginfo_t *info, void *p STG_UNUSED)
-{
-    /* See struct _CapIOManagerShared for why we use iomgr_shared directly */
-    int signal_fd_w = RELAXED_LOAD_ALWAYS(&iomgr_shared.signal_fd_w);
-    if (signal_fd_w >= 0) {
-        writeSignalInfoToPipe(sig, info, signal_fd_w);
-    }
-}
-
-
 int installUserSignalHandlerPoll(int sig, int spi, sigset_t *mask,
                                  bool nocldstop)
 {
-    return installSignalHandler(sig, spi, mask, nocldstop, signal_handler);
+    return installSignalHandler(sig, spi, mask, nocldstop,
+                                selfPipeSignalHandler);
 }
 #endif
 

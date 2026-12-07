@@ -217,8 +217,7 @@ void startCapabilityIOManagerSelectBis(CapIOManager *iomgr)
 }
 
 
-/* For special fds, we add a dummy entry to the aiop_table and a
- * corresponding real entry to the aiop_poll_table.
+/* For special fds, we add an internal entry to the aiop_table.
  */
 static void insertSpecialFd(CapIOManager  *iomgr,
                             enum SpecialFd special_fd_kind,
@@ -453,18 +452,15 @@ static void processSpecialFd(CapIOManager *iomgr     USED_IF_PREEMPTION,
             ASSERT(fd == iomgr->interrupt_fd_r);
             collectFdWakeup(fd);
             *interrupt = true;
-            debugTrace(DEBUG_iomanager, "Received interrupt in poll I/O manager");
+            debugTrace(DEBUG_iomanager,
+                       "Received interrupt in selectbis I/O manager");
             break;
 #endif
 #if defined(RTS_USER_SIGNALS)
         /* See Note [Non-racy signal handling using the self-pipe trick] */
         case SignalFd:
             ASSERT(fd == iomgr->shared->signal_fd_r);
-            int sig; siginfo_t info;
-            readSignalInfoFromPipe(&sig, &info, fd);
-            startSignalHandler(iomgr->cap, sig, &info);
-            debugTrace(DEBUG_iomanager,
-                       "Dispatched signal %d in I/O manager", sig);
+            processSignalPipe(iomgr->cap, fd);
             break;
 #endif
         default:
@@ -609,11 +605,11 @@ bool awaitCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
              *    via the signal_fd_r pipe, which we handle by starting new
              *    threads, which will terminate the loop (non-empty run queue).
              *  + The backup ctl-c signal handler sets sched_state, and to avoid
-             *    races, it also calls interruptIOManagerPoll (which causes
+             *    races, it also calls interruptIOManagerSelectBis (which causes
              *    interrupt_fd_r to become ready). We're in the EINTR case here
              *    so we know the signal arrived while we were waiting, so it is
              *    the getSchedState condition that will will terminate the loop.
-             *    (If the signal arrives before the call to poll then we will
+             *    (If the signal arrives before the call to select then we will
              *    notice interrupt_fd_r is ready and set interrupt=true, which
              *    will terminate the loop).
              *
@@ -714,20 +710,11 @@ void interruptIOManagerSelectBis(CapIOManager *iomgr USED_IF_PREEMPTION)
 
 
 #if defined(RTS_USER_SIGNALS)
-static void signal_handler(int sig, siginfo_t *info, void *p STG_UNUSED)
-{
-    /* See struct _CapIOManagerShared for why we use iomgr_shared directly */
-    int signal_fd_w = RELAXED_LOAD_ALWAYS(&iomgr_shared.signal_fd_w);
-    if (signal_fd_w >= 0) {
-        writeSignalInfoToPipe(sig, info, signal_fd_w);
-    }
-}
-
-
 int installUserSignalHandlerSelectBis(int sig, int spi, sigset_t *mask,
                                       bool nocldstop)
 {
-    return installSignalHandler(sig, spi, mask, nocldstop, signal_handler);
+    return installSignalHandler(sig, spi, mask, nocldstop,
+                                selfPipeSignalHandler);
 }
 #endif
 
