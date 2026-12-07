@@ -11,14 +11,11 @@
 
 #if defined(RTS_USER_SIGNALS)
 
-#include "RtsSignals.h"
 #include "UserSignals.h"
 #include "RtsUtils.h"
 #include "Schedule.h"
 #include "Prelude.h"
 #include "ThreadLabels.h"
-#include "Libdw.h"
-#include "MIO.h"
 #include "AllocArray.h"
 #include "IOManager.h"
 #include "IOManagerInternals.h"

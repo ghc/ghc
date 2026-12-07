@@ -492,7 +492,7 @@ void pollCompletedTimeoutsOrIOSelectBis(CapIOManager *iomgr)
 
         } else if (res > 0) {
             int ncompletions = res;
-            ASSERT(ncompletions <= sizeClosureTable(&iomgr->aiop_table)+1);
+            ASSERT(ncompletions <= sizeClosureTable(&iomgr->aiop_table));
             processIOCompletions(iomgr, ncompletions);
 
         } else if (errno == EBADF) {
