@@ -49,10 +49,9 @@ resetTerminalSettings (void)
     // more details, including the reason we temporarily mask
     // SIGTTOU here.
     //
-    // This masking best effort only: it will only be effective if the
-    // calling thread is the only thread left in the process with
-    // signals unmasked. This should typically be true when this is
-    // called during shutdown, but there are many ways to make it false.
+    // Masking SIGTTOU in this thread is enough, even when other threads
+    // have it unmasked, because tcsetattr checks the mask of the calling
+    // thread.
     //
     // See Note [pthread_sigmask and the ineffectiveness of masking signals].
     {

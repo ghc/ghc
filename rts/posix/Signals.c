@@ -42,7 +42,7 @@
  *    thread itself (though sigprocmask on macOS breaks this).
  *  + Signal masks are inherited when new threads or processes are created (or
  *    can be set as an attribute in posix spawn on some platforms).
- *  + Most signals are processes directed, while some are thread-directed.
+ *  + Most signals are process-directed, while some are thread-directed.
  *  + Process-directed signals will be delivered to _any_ thread that does not
  *    have the signal masked.
  *
@@ -54,13 +54,20 @@
  *    the signal will likely still be unmasked in some other thread and thus
  *    be delivered there.
  *
- * Thus we should avoid use the masking signals as a mechanism that we rely on,
+ * Thus we should avoid using signal masking as a mechanism that we rely on,
  * since it will not in general be effective. In best-effort cases where there
- * is a reasonable likelyhood that the calling thread is the only thread with
+ * is a reasonable likelihood that the calling thread is the only thread with
  * signals unmasked then it is ok.
  *
+ * An exception is when the OS looks at the mask of the calling thread to
+ * decide whether to send a signal at all. For example, Posix says that
+ * tcsetattr from a background process sends SIGTTOU unless the calling thread
+ * masks it (or the process ignores it). So masking SIGTTOU in the calling
+ * thread is effective there. See resetTerminalSettings and
+ * System.Posix.Internals.tcSetAttr.
+ *
  * Closely related: always avoid sigprocmask, and prefer pthread_sigmask.
- * The older function is sigprocmask but it's meaning in multi-threaded
+ * The older function is sigprocmask but its meaning in multi-threaded
  * programs is explicitly unspecified by Posix. On Linux it modifies the
  * calling thread's signal mask, but on macOS it modifies the signal mask of
  * every thread in the process, leading to chaos. The new function is
