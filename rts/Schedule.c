@@ -559,8 +559,7 @@ schedule (Capability *initialCapability, Task *task)
           // just adjust the stack for this thread, then pop it back
           // on the run queue.
           threadStackOverflow(cap, t);
-          pushOnRunQueue(cap,t);
-          break;
+          goto run_thread;
 
       case ThreadYielding:
           if (scheduleHandleYield(t, prev_what_next)) {
