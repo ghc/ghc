@@ -106,8 +106,15 @@ struct _CapIOManager {
 /* Much like above, but for I/O manager data that is shared between the
  * I/O manager instances for all the capabilities.
  *
- * This gets allocated and linked by the shared IOManager.c code, and should be
- * initialised by the individual I/O manager's init function but only for cap 0.
+ * There is one instance, iomgr_shared, and every iomgr->shared points to it.
+ * It should be initialised and released by the individual I/O manager's init
+ * and free functions, but only for cap 0.
+ *
+ * It is a static variable, not heap allocated, because low-level signal
+ * handlers use it. They can run at any time, also during and after RTS
+ * shutdown, when the capabilities have been freed. For the same reason the
+ * signal handlers use iomgr_shared directly, and an fd that a signal handler
+ * uses must be set to -1 before it is closed.
  */
 struct _CapIOManagerShared {
 
@@ -129,6 +136,8 @@ struct _CapIOManagerShared {
     int timer_manager_control_wr_fd;
 #endif
 };
+
+extern CapIOManagerShared iomgr_shared;
 
 
 /* Fill in the outcome and result/error on the TSO's stack frame.

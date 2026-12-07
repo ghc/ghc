@@ -246,8 +246,10 @@ void freeCapabilityIOManagerSelectBis(CapIOManager *iomgr)
 #if defined(RTS_USER_SIGNALS)
     if (iomgr->cap->no == 0) {
         finiUserSignals();
+        int signal_fd_w = iomgr->shared->signal_fd_w;
+        RELAXED_STORE_ALWAYS(&iomgr->shared->signal_fd_w, -1);
         close(iomgr->shared->signal_fd_r);
-        close(iomgr->shared->signal_fd_w);
+        close(signal_fd_w);
     }
 #endif
     stgFree(iomgr->rfds);
@@ -714,8 +716,11 @@ void interruptIOManagerSelectBis(CapIOManager *iomgr USED_IF_PREEMPTION)
 #if defined(RTS_USER_SIGNALS)
 static void signal_handler(int sig, siginfo_t *info, void *p STG_UNUSED)
 {
-    int signal_fd_w = getCapability(0)->iomgr->shared->signal_fd_w;
-    writeSignalInfoToPipe(sig, info, signal_fd_w);
+    /* See struct _CapIOManagerShared for why we use iomgr_shared directly */
+    int signal_fd_w = RELAXED_LOAD_ALWAYS(&iomgr_shared.signal_fd_w);
+    if (signal_fd_w >= 0) {
+        writeSignalInfoToPipe(sig, info, signal_fd_w);
+    }
 }
 
 
