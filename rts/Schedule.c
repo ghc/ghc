@@ -562,11 +562,10 @@ schedule (Capability *initialCapability, Task *task)
               pushOnRunQueue(cap,t);
               break;
           } else {
-              // Just adjust the stack for this thread, then pop it
-              // back on the run queue.
+              // Just adjust the stack for this thread, then continue
+              // to run this thread (short-cutting the scheduler loop)
               threadStackOverflow(cap, t);
-              pushOnRunQueue(cap,t);
-              break;
+              goto run_thread;
           }
 
       case ThreadYielding:
