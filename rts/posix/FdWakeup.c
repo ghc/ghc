@@ -39,18 +39,35 @@
 #include <sys/eventfd.h>
 #endif
 
-#if !defined(HAVE_EVENTFD) \
- || (defined(HAVE_EVENTFD) && !(defined(EFD_CLOEXEC) && defined(EFD_NONBLOCK)))
 static void fcntl_CLOEXEC_NONBLOCK(int fd)
 {
     int res1 = fcntl(fd, F_SETFD, FD_CLOEXEC);
     int res2 = fcntl(fd, F_SETFL, O_NONBLOCK);
     if (RTS_UNLIKELY(res1 < 0 || res2 < 0)) {
-        sysErrorBelch("newFdWakeup fcntl()");
+        sysErrorBelch("fcntl(FD_CLOEXEC, O_NONBLOCK)");
         stg_exit(EXIT_FAILURE);
     }
 }
-#endif
+
+/* Make a pipe with both ends non-blocking and close-on-exec. Unlike an
+ * eventfd, a pipe can carry data, which the signal pipe needs.
+ */
+void newNonBlockingPipe(int *pipe_fd_r, int *pipe_fd_w)
+{
+    /* In theory we could use pipe2 here, but in practice it's not worth it.
+     * Getting it to work on FreeBSD (where it's theoretically supported) is
+     * an exercise in pain. See FreeBSD comments in rts/PosixSource.h
+     */
+    int pipefd[2];
+    if (RTS_UNLIKELY(pipe(pipefd) < 0)) {
+        sysErrorBelch("newNonBlockingPipe");
+        stg_exit(EXIT_FAILURE);
+    }
+    fcntl_CLOEXEC_NONBLOCK(pipefd[0]);
+    fcntl_CLOEXEC_NONBLOCK(pipefd[1]);
+    *pipe_fd_r = pipefd[0]; /* read end */
+    *pipe_fd_w = pipefd[1]; /* write end */
+}
 
 void newFdWakeup(int *wakeup_fd_r, int *wakeup_fd_w)
 {
@@ -70,17 +87,7 @@ void newFdWakeup(int *wakeup_fd_r, int *wakeup_fd_w)
     *wakeup_fd_r = wakeup_fd;
     *wakeup_fd_w = wakeup_fd;
 #else
-    int pipefd[2];
-    int res;
-    res = pipe(pipefd);
-    if (RTS_UNLIKELY(res < 0)) {
-        sysErrorBelch("newFdWakeup pipe");
-        stg_exit(EXIT_FAILURE);
-    }
-    fcntl_CLOEXEC_NONBLOCK(pipefd[0]);
-    fcntl_CLOEXEC_NONBLOCK(pipefd[1]);
-    *wakeup_fd_r = pipefd[0]; /* read end */
-    *wakeup_fd_w = pipefd[1]; /* write end */
+    newNonBlockingPipe(wakeup_fd_r, wakeup_fd_w);
 #endif
 }
 

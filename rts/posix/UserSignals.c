@@ -22,7 +22,6 @@
 #include "AllocArray.h"
 
 #include <unistd.h>
-#include <fcntl.h>
 #include <limits.h>
 #include <string.h>
 
@@ -259,30 +258,6 @@ void startSignalHandler(Capability *cap, int sig, siginfo_t *info)
  *
  * See issue #27540.
  */
-
-void newNonBlockingPipe(int *pipe_fd_r, int *pipe_fd_w)
-{
-    /* In theory we could use pipe2 here, but in practice it's not worth it.
-     * Getting it to work on FreeBSD (where it's theoretically supported) is
-     * an exercise in pain. See FreeBSD comments in rts/PosixSource.h
-     */
-    int pipefd[2];
-    int res = pipe(pipefd);
-    if (RTS_UNLIKELY(res < 0)) {
-        sysErrorBelch("newNonBlockingPipe");
-        stg_exit(EXIT_FAILURE);
-    }
-    for (int i = 0; i < 2; i++) {
-        int res1 = fcntl(pipefd[i], F_SETFD, FD_CLOEXEC);
-        int res2 = fcntl(pipefd[i], F_SETFL, O_NONBLOCK);
-        if (RTS_UNLIKELY(res1 < 0 || res2 < 0)) {
-            sysErrorBelch("newFdWakeup fcntl()");
-            stg_exit(EXIT_FAILURE);
-        }
-    }
-    *pipe_fd_r = pipefd[0]; /* read end */
-    *pipe_fd_w = pipefd[1]; /* write end */
-}
 
 /* Write the signal number and siginfo into the given fd (which is
  * typically a pipe in non-blocking mode).
