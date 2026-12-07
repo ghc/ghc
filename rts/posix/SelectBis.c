@@ -179,9 +179,8 @@ void initCapabilityIOManagerSelectBis(CapIOManager *iomgr)
     iomgr->wfds = stgMallocBytes(sizeof (fd_set), "IOManagerSelectBis");
 
 #if defined(RTS_USER_SIGNALS)
-    /* Signal handlers are shared across all caps. Only init once. */
+    /* The signal pipe is shared across all caps. Only init once. */
     if (iomgr->cap->no == 0) {
-        initUserSignals();
         /* See Note [Non-racy signal handling using the self-pipe trick] */
         newNonBlockingPipe(&iomgr->shared->signal_fd_r,
                            &iomgr->shared->signal_fd_w);
@@ -244,7 +243,6 @@ void freeCapabilityIOManagerSelectBis(CapIOManager *iomgr)
 {
 #if defined(RTS_USER_SIGNALS)
     if (iomgr->cap->no == 0) {
-        finiUserSignals();
         int signal_fd_w = iomgr->shared->signal_fd_w;
         RELAXED_STORE_ALWAYS(&iomgr->shared->signal_fd_w, -1);
         close(iomgr->shared->signal_fd_r);

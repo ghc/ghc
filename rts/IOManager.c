@@ -44,8 +44,11 @@
 
 #if defined(IOMGR_ENABLED_MIO_POSIX)
 #include "posix/MIO.h"
-#include "posix/UserSignals.h"
 #include "Prelude.h"
+#endif
+
+#if !defined(mingw32_HOST_OS)
+#include "posix/UserSignals.h"
 #endif
 
 #if defined(IOMGR_ENABLED_MIO_WIN32)
@@ -475,6 +478,13 @@ void startIOManager(void)
                "starting %s I/O manager; features bitset 0x%" FMT_HexWord,
                showIOManager(), rts_IOManagerFeatures);
 
+#if defined(RTS_USER_SIGNALS) && !defined(mingw32_HOST_OS)
+    /* Once per process, not per capability: forkProcess re-initialises the
+     * capabilities, but the child keeps the signal handlers of the parent.
+     */
+    initUserSignals();
+#endif
+
     switch (iomgr_type) {
 
 #if defined(IOMGR_ENABLED_SELECTBIS)
@@ -634,12 +644,11 @@ stopIOManager(void)
 void
 exitIOManager(bool wait_threads)
 {
-    switch (iomgr_type) {
-#if defined(IOMGR_ENABLED_MIO_POSIX)
-        case IO_MANAGER_MIO_POSIX:
-            finiUserSignals();
-            break;
+#if defined(RTS_USER_SIGNALS) && !defined(mingw32_HOST_OS)
+    finiUserSignals();
 #endif
+
+    switch (iomgr_type) {
 #if defined(IOMGR_ENABLED_MIO_WIN32)
         case IO_MANAGER_MIO_WIN32:
             finiConsoleEvents(); //TODO: fully integrate
