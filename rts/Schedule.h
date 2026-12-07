@@ -84,9 +84,6 @@ extern bool heap_overflow;
 extern Mutex sched_mutex;
 #endif
 
-/* Called by shutdown_handler(). */
-void interruptStgRts (void);
-
 void resurrectThreads (StgTSO *);
 
 /* -----------------------------------------------------------------------------
