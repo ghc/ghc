@@ -285,6 +285,13 @@ test('T6006', [ omit_ways(prof_ways + ghci_ways),
                  # needs it.
                compile_and_run, ['T6006_c.c -no-hs-main'])
 
+# MALLOC_PERTURB_ fills freed memory, so a use of it after hs_exit fails.
+test('UserSignalAfterExit',
+     [when(opsys('mingw32'), skip), when(arch('wasm32'), skip), js_skip, req_c,
+      omit_ways(prof_ways + ghci_ways), all_available_io_managers,
+      cmd_prefix('MALLOC_PERTURB_=165')],
+     compile_and_run, ['UserSignalAfterExit_c.c -no-hs-main'])
+
 test('T7037', req_c, makefile_test, ['T7037'])
 
 test('T7087', exit_code(1), compile_and_run, [''])

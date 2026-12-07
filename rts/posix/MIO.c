@@ -52,9 +52,9 @@ void setTimerManagerControlFd(int fd) {
 
 void interruptIOManagerFromSignalMIO(void)
 {
-    int *timer_manager_control_wr_fd =
-            &getCapability(0)->iomgr->shared->timer_manager_control_wr_fd;
-    int timer_control_fd = RELAXED_LOAD(timer_manager_control_wr_fd);
+    /* See struct _CapIOManagerShared for why we use iomgr_shared directly */
+    int timer_control_fd =
+            RELAXED_LOAD(&iomgr_shared.timer_manager_control_wr_fd);
     if (0 <= timer_control_fd)
     {
         StgWord8 byte = IO_MANAGER_WAKEUP;
@@ -65,12 +65,9 @@ void interruptIOManagerFromSignalMIO(void)
 
 static void signal_handler(int sig, siginfo_t *info, void *p STG_UNUSED)
 {
-    /* In the signal handler we do not have Capability context, so access the
-     * control fd via capability 0.
-     */
-    int *timer_manager_control_wr_fd =
-            &getCapability(0)->iomgr->shared->timer_manager_control_wr_fd;
-    int timer_control_fd = RELAXED_LOAD(timer_manager_control_wr_fd);
+    /* See struct _CapIOManagerShared for why we use iomgr_shared directly */
+    int timer_control_fd =
+            RELAXED_LOAD(&iomgr_shared.timer_manager_control_wr_fd);
     if (0 <= timer_control_fd)
     {
         writeSignalInfoToPipe(sig, info, timer_control_fd);
@@ -103,9 +100,11 @@ ioManagerDie (void)
         // Shut down timer manager
         const int fd = RELAXED_LOAD(timer_manager_control_wr_fd);
         if (0 <= fd) {
+            /* The timer manager closes the fd when it gets the message, so
+             * signal handlers must stop using it first. */
+            RELAXED_STORE(timer_manager_control_wr_fd, -1);
             r = write(fd, &byte, 1);
             if (r == -1) { sysErrorBelch("ioManagerDie: write"); }
-            RELAXED_STORE(timer_manager_control_wr_fd, -1);
         }
     }
 
