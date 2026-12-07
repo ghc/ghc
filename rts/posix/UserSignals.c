@@ -312,6 +312,14 @@ void selfPipeSignalHandler(int sig, siginfo_t *info, void *p STG_UNUSED)
     int signal_fd_w = RELAXED_LOAD_ALWAYS(&iomgr_shared.signal_fd_w);
     if (signal_fd_w >= 0) {
         writeSignalInfoToPipe(sig, info, signal_fd_w);
+        /* The scheduler reads the pipe, so make the running Haskell thread
+         * return to it. The scheduler clears this request before it runs a
+         * thread. A signal can arrive after the scheduler checks for signals
+         * and before a thread runs. Then that thread continues until it
+         * returns to the scheduler for another reason, for example at a
+         * context switch.
+         */
+        interruptCapability(&MainCapability);
     }
 }
 
