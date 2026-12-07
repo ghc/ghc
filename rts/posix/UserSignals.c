@@ -26,6 +26,7 @@
 #include <unistd.h>
 #include <limits.h>
 #include <string.h>
+#include <errno.h>
 
 /* -----------------------------------------------------------------------------
  * The table of signal handlers
@@ -308,6 +309,7 @@ static void readSignalInfoFromPipe(int *sig, siginfo_t *info, int fd)
  */
 void selfPipeSignalHandler(int sig, siginfo_t *info, void *p STG_UNUSED)
 {
+    int saved_errno = errno;
     /* See struct _CapIOManagerShared for why we use iomgr_shared directly */
     int signal_fd_w = RELAXED_LOAD_ALWAYS(&iomgr_shared.signal_fd_w);
     if (signal_fd_w >= 0) {
@@ -321,6 +323,7 @@ void selfPipeSignalHandler(int sig, siginfo_t *info, void *p STG_UNUSED)
          */
         interruptCapability(&MainCapability);
     }
+    errno = saved_errno;
 }
 
 /* Called by the poll and selectbis I/O managers when the read end of the

@@ -31,6 +31,7 @@
 #include <signal.h>
 #include <termios.h>
 #include <string.h>
+#include <errno.h>
 
 /* Note [pthread_sigmask and the ineffectiveness of masking signals]
  * ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -90,11 +91,13 @@ shutdown_handler(int sig STG_UNUSED)
         // signal-safe. See #23417.
         _exit(EXIT_INTERRUPTED);
     } else {
+        int saved_errno = errno;
         setSchedState(SCHED_INTERRUPTING);
         interruptAllCapabilities();
         /* It may be that all capabilities are idle. If so, we must wake one up.
          */
         interruptIOManagerFromSignal();
+        errno = saved_errno;
     }
 }
 
@@ -122,8 +125,10 @@ backtrace_handler(int sig STG_UNUSED)
     fprintf(stderr, "This build does not support backtraces.\n");
 #endif
 #endif
+    int saved_errno = errno;
     const char msg[] = "\nCaught SIGQUIT; backtraces are currently disabled\n";
     int r STG_UNUSED = write(2, msg, sizeof(msg) - 1);
+    errno = saved_errno;
 }
 
 /* -----------------------------------------------------------------------------
