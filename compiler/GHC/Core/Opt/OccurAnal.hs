@@ -684,12 +684,13 @@ through A, so it should have ManyOcc.  Bear this case in mind!
   treatment to /pre-existing/ non-recursive join points, not the ones that we
   discover for the first time in this sweep of the occurrence analyser.
 
-* In occ_env, the new (occ_join_points :: IdEnv OccInfoEnv) maps
+* In occ_env, the new (occ_join_points :: IdEnv GhostOccEnv) maps
   each in-scope non-recursive join point, such as `j` above, to
-  a "zeroed form" of its RHS's usage details. The "zeroed form"
-    * has only occ_nested_lets in its domain  (see (W4) below)
-    * deletes ManyOccs
-    * maps a OneOcc to OneOcc{ occ_n_br = 0 }
+  the "ghost occurrences" of its RHS's usage details.
+
+* A GhostOccEnv maps an Id in `occ_nested_lets` (see (W4)) to a /ghost occurrence/:
+    * No ManyOccL, only OneOccL
+    * All of those OneOccL have lo_n_br = 0
   In our example, assuming `v` is locally-let-bound, occ_join_points will
   be extended with
       [j :-> [v :-> OneOcc{occ_n_br=0}]]
@@ -709,8 +710,8 @@ through A, so it should have ManyOcc.  Bear this case in mind!
      - If `v` occurs `ManyOcc` in the join-point RHS, the variable won't be in
        `occ_join_points`; but we'll get `ManyOcc` anyway.
      - If `v` occurs `OneOcc` in the join-point RHS, the variable will be in
-       `occ_join_points` and we'll thereby get a `OneOcc{occ_n_br=0}` from
-       each of j's tail calls.  We can `or` that with the `OncOcc{occ_n_br=n}`
+       `occ_join_points` and we'll thereby get a ghost-occurrence `OneOcc{occ_n_br=0}`
+       from each of j's tail calls.  We can `or` that with the `OneOcc{occ_n_br=n}`
        from j's RHS.
 
   The only reason for `occ_nested_lets` is to reduce the size of the info
@@ -719,17 +720,17 @@ through A, so it should have ManyOcc.  Bear this case in mind!
 
 Here are the consequences
 
-* Because of the perhaps-surprising OneOcc{occ_n_br=0} idea of the zeroed
-  form, the occ_n_br field of a OneOcc binder still counts the number of
+* Because of the perhaps-surprising OneOcc{occ_n_br=0} idea of the GhostOccEnv
+  the `occ_n_br` field of a OneOcc binder still counts the number of
   /actual lexical occurrences/ of the variable.  In Program P2, for example,
   `v` will end up with OneOcc{occ_n_br=2}, not occ_n_br=3.
   There are two lexical occurrences of `v`!
-  (NB: `orUDs` adds occ_n_br together, so occ_n_br=1 is impossible, too.)
+  (NB: `orUDs` adds lo_n_br together, so lo_n_br=1 is impossible, too.)
 
 * In the tricky (P3), when analysing `case (f v) of ...`, we'll get
   an `andUDs` of
-    * OneOcc{occ_n_br=0} from the occurrences of `j`
-    * OneOcc{occ_n_br=1} from the (f v)
+    * OneOccL{lo_n_br=0} from the occurrences of `j`
+    * OneOccL{lo_n_br=1} from the (f v)
   These are `andUDs` together in `addOccInfo`, and hence
   `v` gets ManyOccs, just as it should.  Clever!
 
@@ -779,10 +780,10 @@ Wrinkles (W1) and (W2) are very similar to Note [Binder swap] (BS3).
      NB: this is just about efficiency: it is always safe /not/ to zap the
      occ_join_points.
 
-(W4) Other things being equal, we want keep the OccInfoEnv stored in
+(W4) Other things being equal, we want to keep the GhostOccEnv stored in
   `occ_join_points` as small as possible, because it is /duplicated/ at
   /every occurrence/ of the join point.  We really only want to include
-  OccInfo for
+  LocalOcc info for
        * Local, non-recursive let-bound Ids
        * that occur just once in the RHS of the join point
   particularly including
@@ -809,6 +810,37 @@ Wrinkles (W1) and (W2) are very similar to Note [Binder swap] (BS3).
 
   This fancy footwork can matter in extreme cases: it gave a 25% reduction in
   total compiler allocation in #26425..
+
+(W5) Tricky point about inside-lam occurrences (#28275).  Consider
+          join j = ...y...
+          in joinrec go x = case x of
+                                A -> jump go x'
+                                B -> jump j
+
+  The jump to `j` inside `go` gives rise (via `occ_join_points`) to a ghost
+  occurrence `y`.  Since `go` is recursive, we `markAllInsideLam` the usage of
+  its RHS.  But that occurrence of `y` should /not/ be regarded as inside-lam: a
+  jump to `j` leaves the loop, so it is executed at most once.  (A ghost
+  occurrence in the body of a loop always comes from a jump to a join point
+  bound /outside/ the loop.  If `j` were bound inside the loop, its ghost
+  occurrences would be combined with the genuine ones from its RHS at its
+  binding site, before we reach `markAllInsideLam`.)  And the only
+  genuine occurrence of `y` is in the RHS of `j`, which is not inside any
+  lambda.  If we did regard `y` as InsideLam, then some of the benefits of Note
+  [Exitification] disappear (#28275):
+    * If `y` is bound to a thunk, we would not inline it
+    * If `y` was itself a join point we would think it is an exit join point
+      (see `isExitJoinId`), and we would not inline it
+
+  We deal with this easily, by never marking the ghost occurrences as
+  inside-lambda.  Specifically: `lookupOccInfoByUnique` does not report
+  `IsInsideLam` for a ghost occurrence.
+
+  This means the `ud_z_in_lam` is no longer a simple set; it really is a finite
+  map whose range is important.  And when combining two `ud_z_in_lam` sets, in
+  `combineUsageDetailsWith`, we should keep a genuine (non-ghost) entry in
+  preference to a ghost one, so that a genuine occurrence inside a lambda is
+  still marked.
 
 Note [Finding join points]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3043,7 +3075,11 @@ data OccEnv
                 -- compile-time allocation very slightly: 0.1% on average
            }
 
-type JoinPointInfo = IdEnv OccInfoEnv
+-- JoinPointInfo and GhostOccEnv: see Note [Occurrence analysis for join points]
+type JoinPointInfo = IdEnv GhostOccEnv  -- Domain is join points
+type GhostOccEnv   = OccInfoEnv         -- Every OccInfo in the range
+                                        -- is a "ghost occurrence"
+                                        -- i.e. a OneOccL, with lo_n_br = 0
 
 -----------------------------
 {- Note [OccEncl]
@@ -3353,13 +3389,13 @@ addLocalLet env@(OccEnv { occ_nested_lets = ids }) top_lvl id
 addJoinPoint :: OccEnv -> Id -> UsageDetails -> OccEnv
 addJoinPoint env@(OccEnv { occ_join_points = join_points, occ_nested_lets = nested_lets })
              join_bndr (UD { ud_env = rhs_occs })
-  | isEmptyVarEnv zeroed_form
+  | isEmptyVarEnv ghost_occs
   = env
   | otherwise
-  = env { occ_join_points = extendVarEnv join_points join_bndr zeroed_form }
+  = env { occ_join_points = extendVarEnv join_points join_bndr ghost_occs }
   where
-    zeroed_form = mapMaybeUniqSetToUFM do_one nested_lets
-     -- See Note [Occurrence analysis for join points] for "zeroed form"
+    ghost_occs = mapMaybeUniqSetToUFM do_one nested_lets
+     -- See Note [Occurrence analysis for join points] for "ghost occurrences"
 
     do_one :: Var -> Maybe LocalOcc
     do_one bndr = case lookupVarEnv rhs_occs bndr of
@@ -3824,11 +3860,13 @@ type ZappedSet = OccInfoEnv -- Values are ignored
 
 data UsageDetails
   = UD { ud_env       :: !OccInfoEnv
-       , ud_z_many    :: !ZappedSet   -- apply 'markMany' to these
-       , ud_z_in_lam  :: !ZappedSet   -- apply 'markInsideLam' to these
-       , ud_z_tail    :: !ZappedSet   -- zap tail-call info for these
+       , ud_z_tail    :: !ZappedSet   -- Zap tail-call info for these
+       , ud_z_many    :: !ZappedSet   -- Apply 'markMany' to these
+       , ud_z_in_lam  :: !OccInfoEnv  -- Apply 'markInsideLam' to these
+                                      -- except ghost ones; see (W5) in
+                                      -- Note [Occurrence analysis for join points]
        }
-  -- INVARIANT: All three zapped sets are subsets of ud_env
+  -- INVARIANT: `ud_z_tail`, `ud_z_many`, and `ud_z_in_lam` are subsets of ud_env
 
 instance Outputable UsageDetails where
   ppr ud@(UD { ud_env = env, ud_z_tail = z_tail })
@@ -3994,8 +4032,21 @@ combineUsageDetailsWith plus_occ_info
   -- by about 10% by avoiding intermediate thunks.
   = UD { ud_env       = strictPlusVarEnv_C_Directly plus_occ_info env1 env2
        , ud_z_many    = strictPlusVarEnv z_many1   z_many2
-       , ud_z_in_lam  = plusVarEnv z_in_lam1 z_in_lam2
+       , ud_z_in_lam  = strictPlusVarEnv_C plus_in_lam z_in_lam1 z_in_lam2
        , ud_z_tail    = strictPlusVarEnv z_tail1   z_tail2 }
+  where
+    -- Keep a genuine (non-ghost) occurrence in preference to a
+    -- ghost one; see (W5) in Note [Occurrence analysis for join points]
+    --
+    -- In contrast, ud_z_many and ud_z_tail are really just sets
+    plus_in_lam occ1 occ2 | isGhostOcc occ1 = occ2
+                          | otherwise       = occ1
+
+isGhostOcc :: LocalOcc -> Bool
+-- True of the OneOccL{lo_n_br=0} occurrences that come from occ_join_points
+-- See (W5) in Note [Occurrence analysis for join points]
+isGhostOcc (OneOccL { lo_n_br = 0 }) = True
+isGhostOcc _                         = False
 
 lookupLetOccInfo :: UsageDetails -> Id -> OccInfo
 -- Don't use locally-generated occ_info for exported (visible-elsewhere)
@@ -4027,8 +4078,13 @@ lookupOccInfoByUnique (UD { ud_env       = env
                     , occ_int_cxt = int_cxt
                     , occ_tail    = mk_tail_info tail_info }
          where
-           in_lam | uniq `elemVarEnvByKey` z_in_lam = IsInsideLam
-                  | otherwise                       = NotInsideLam
+           -- Ghost occurrences are never inside-lam
+           -- See (W5) in Note [Occurrence analysis for join points]
+           in_lam | Just occ <- lookupVarEnv_Directly z_in_lam uniq
+                  , not (isGhostOcc occ)
+                  = IsInsideLam
+                  | otherwise
+                  = NotInsideLam
 
       Just (ManyOccL tail_info) -> ManyOccs { occ_tail = mk_tail_info tail_info }
   where

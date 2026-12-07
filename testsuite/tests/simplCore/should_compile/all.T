@@ -657,3 +657,15 @@ test('T28229a', grep_errmsg(r'\(S '), compile,
 #   tsignum, teq#   tsignum not inlined, or teq# not reduced to ==#
 test('T28229b', [extra_files(['T28229bA.hs']), grep_errmsg(r'\(S |tsignum|teq#')],
      multimod_compile, ['T28229b', '-O -v0'])
+# T28275a/b: see (W5) in Note [Occurrence analysis for join points]
+# T28275a: the thunk `t` should be inlined into the exit join point, so
+#   the final Core has no `let`.  (Without -fno-float-in, Float-in hides the
+#   problem by floating `t` into the exit join point.)
+test('T28275a', grep_errmsg(r'\blet\b'), compile,
+     ['-O2 -fno-float-in -ddump-simpl -dsuppress-all -dsuppress-uniques -dno-typeable-binds'])
+# T28275b: the join point `j` should be inlined, so that SpecConstr gets rid
+#   of the BA boxes, which appear as `jump j (BA ...)` in the bad Core.
+#   (Without -fno-full-laziness, SpecConstr happens to rescue the situation.)
+test('T28275b', [extra_files(['T28275bA.hs']), grep_errmsg(r'\(BA ')],
+     multimod_compile,
+     ['T28275b', '-O2 -fno-full-laziness -v0 -ddump-simpl -dsuppress-all -dsuppress-uniques -dno-typeable-binds'])
