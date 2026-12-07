@@ -1,0 +1,15 @@
+section: compiler
+synopsis: Fix loss of unboxing for constructors with unlifted fields
+description:
+  The Simplifier treated a data constructor with unlifted fields, such as
+  ``I#``, as lazy in all its arguments.  So in
+  ``I# (case x of (a,b) -> a#)`` the ``case`` was not floated out of the
+  constructor argument, and later passes could lose the opportunity to unbox
+  the result.  Such arguments are now treated as strict.  Relatedly, join
+  points whose right-hand side is just a constructor application are no
+  longer inlined before worker/wrapper, which avoids duplicating the
+  constructor into every branch and then re-boxing in callers; and the
+  occurrence analyser no longer treats the free variables of an exit join
+  point as occurring inside a lambda, so more of them can be inlined.
+mrs: !17051
+issues: #28169 #28229 #28275

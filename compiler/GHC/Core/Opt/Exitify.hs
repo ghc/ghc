@@ -11,11 +11,11 @@ call-sites that are not in recursive functions.
 Example:
 
   let t = foo bar
-  joinrec go 0     x y = t (x*x)
+  joinrec go 0     x y = t * x
           go (n-1) x y = jump go (n-1) (x+y)
   in …
 
-We’d like to inline `t`, but that does not happen: Because t is a thunk and is
+We’d like to inline `t`, but that does not happen: Because `t` is a thunk and is
 used in a recursive function, doing so might lose sharing in general. In
 this case, however, `t` is on the _exit path_ of `go`, so called at most once.
 How do we make this clearly visible to the simplifier?
@@ -27,12 +27,19 @@ this expression outside the recursive function, as a join-point.
 Example result:
 
   let t = foo bar
-  join exit x = t (x*x)
+  join exit x = t * x
   joinrec go 0     x y = jump exit x
           go (n-1) x y = jump go (n-1) (x+y)
   in …
 
-Now `t` is no longer in a recursive function, and good things happen!
+Now `t` is no longer in a recursive function, and good things happen, including:
+
+* If `t` (a lazy thunk) is used only once in the exit join point, we can inline it.
+* If `t` is itself a join point, used in the RHS of `exit`, we want to be free
+  to inline it.  But if it is marked as inside-lam it'll look like an exit
+  join point itself, and won't get inlined (see `isExitJoinId`)
+
+See #28275 for more info.
 -}
 
 import GHC.Prelude
