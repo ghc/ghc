@@ -106,8 +106,6 @@ stage0Packages = do
              , runGhc
              , semaphoreCompat -- depends on
              , time -- depends on win32
-             , thLift -- new library not yet present for boot compilers
-             , thQuasiquoter -- new library not yet present for boot compilers
              , unlit
              , xhtml -- new version is not backwards compat with latest
              , if windowsHost then win32 else unix
@@ -183,6 +181,8 @@ stagedPackages stage = do
         , stm
         , templateHaskell
         , text
+        , thLift
+        , thQuasiquoter
         , transformers
         , unlit
         , xhtml
