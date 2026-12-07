@@ -172,6 +172,8 @@ void initCapabilityIOManagerPoll(CapIOManager *iomgr)
 #if defined(RTS_USER_SIGNALS)
     /* The signal pipe is shared across all caps. Only init once. */
     if (iomgr->cap->no == 0) {
+        /* forkProcess calls this in the child, which inherits the count */
+        iomgr->shared->signals_pending = 0;
         /* See Note [Non-racy signal handling using the self-pipe trick] */
         newNonBlockingPipe(&iomgr->shared->signal_fd_r,
                            &iomgr->shared->signal_fd_w);
@@ -479,7 +481,7 @@ void pollCompletedTimeoutsOrIOPoll(CapIOManager *iomgr)
         processTimeoutCompletions(iomgr, now);
     }
 
-    if (!isEmptyClosureTable(&iomgr->aiop_table)) {
+    if (shouldPoll(iomgr)) {
 
         nfds_t nfds = sizeClosureTable(&iomgr->aiop_table);
 

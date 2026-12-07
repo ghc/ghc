@@ -267,11 +267,12 @@ void startSignalHandler(Capability *cap, int sig, siginfo_t *info)
 
 /* Write the signal number and siginfo into the given fd (which is
  * typically a pipe in non-blocking mode).
+ * Returns false if the write failed.
  *
  * This must be safe to call from posix signal handlers, which means only using
  * other signal safe functions.
  */
-void writeSignalInfoToPipe(int sig, siginfo_t *info, int fd)
+bool writeSignalInfoToPipe(int sig, siginfo_t *info, int fd)
 {
     StgWord8 buf[sizeof(siginfo_t) + 1];
 
@@ -283,7 +284,7 @@ void writeSignalInfoToPipe(int sig, siginfo_t *info, int fd)
         memset(buf+1, 0, sizeof(siginfo_t));
     }
 
-    int r STG_UNUSED = write(fd, buf, sizeof(siginfo_t)+1);
+    int r = write(fd, buf, sizeof(siginfo_t)+1);
     /* We rely on the POSIX.1 guarantee that writes less than PIPE_BUF are
      * atomic (even for non-blocking pipes): it will write all or none, but
      * never partial (e.g. whatever fits into the pipe buffer). A write failure
@@ -291,10 +292,12 @@ void writeSignalInfoToPipe(int sig, siginfo_t *info, int fd)
      * nothing we can do about dropping the signal, and in a signal handler
      * context we can't call any of our logging functions like errorBelch.
      */
+    return r == sizeof(siginfo_t)+1;
 }
 
 #if defined(IOMGR_ENABLED_POLL) || defined(IOMGR_ENABLED_SELECTBIS)
-static void readSignalInfoFromPipe(int *sig, siginfo_t *info, int fd)
+/* Returns false if the pipe is empty. */
+static bool readSignalInfoFromPipe(int *sig, siginfo_t *info, int fd)
 {
     /* We rely on the POSIX guarantee that writes less than PIPE_BUF are
      * atomic. Our message sizes really should be a lot less than PIPE_BUF. */
@@ -303,9 +306,11 @@ static void readSignalInfoFromPipe(int *sig, siginfo_t *info, int fd)
     StgWord8 buf[sizeof(siginfo_t) + 1];
 
     int r = read(fd, buf, sizeof(siginfo_t)+1);
+    if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) return false;
     CHECK(r == sizeof(siginfo_t)+1);
     *sig = (int) buf[0];
     memcpy(info, buf+1, sizeof(siginfo_t));
+    return true;
 }
 
 /* The low level signal handler of the poll and selectbis I/O managers.
@@ -317,7 +322,9 @@ void selfPipeSignalHandler(int sig, siginfo_t *info, void *p STG_UNUSED)
     /* See struct _CapIOManagerShared for why we use iomgr_shared directly */
     int signal_fd_w = RELAXED_LOAD_ALWAYS(&iomgr_shared.signal_fd_w);
     if (signal_fd_w >= 0) {
-        writeSignalInfoToPipe(sig, info, signal_fd_w);
+        if (writeSignalInfoToPipe(sig, info, signal_fd_w)) {
+            SEQ_CST_ADD_ALWAYS(&iomgr_shared.signals_pending, 1);
+        }
         /* The scheduler reads the pipe, so make the running Haskell thread
          * return to it. The scheduler clears this request before it runs a
          * thread. A signal can arrive after the scheduler checks for signals
@@ -331,14 +338,16 @@ void selfPipeSignalHandler(int sig, siginfo_t *info, void *p STG_UNUSED)
 }
 
 /* Called by the poll and selectbis I/O managers when the read end of the
- * signal pipe is ready.
+ * signal pipe is ready. It empties the pipe.
  */
 void processSignalPipe(Capability *cap, int fd)
 {
     int sig; siginfo_t info;
-    readSignalInfoFromPipe(&sig, &info, fd);
-    startSignalHandler(cap, sig, &info);
-    debugTrace(DEBUG_iomanager, "Dispatched signal %d in I/O manager", sig);
+    while (readSignalInfoFromPipe(&sig, &info, fd)) {
+        SEQ_CST_SUB_ALWAYS(&cap->iomgr->shared->signals_pending, 1);
+        startSignalHandler(cap, sig, &info);
+        debugTrace(DEBUG_iomanager, "Dispatched signal %d in I/O manager", sig);
+    }
 }
 #endif
 

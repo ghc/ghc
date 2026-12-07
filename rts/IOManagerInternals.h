@@ -126,6 +126,14 @@ struct _CapIOManagerShared {
      * low-level signal handler, and read by the I/O manager on capability 0.
      */
     int signal_fd_r, signal_fd_w;
+
+    /* The number of messages in the signal pipe. It only tells the I/O
+     * manager whether to poll, so relaxed loads are enough: a stale value
+     * costs one more poll, or the signal waits for a later scheduler loop.
+     * Between a write and the increment after it the count is too low, and
+     * it can be negative.
+     */
+    StgInt signals_pending;
 #endif
 #endif
 
@@ -159,3 +167,22 @@ INLINE_HEADER void setTsoIOOpOutcome (StgTSO *tso,
     tso->stackobj->sp[1] = (W_)outcome;
     tso->stackobj->sp[2] = (W_)result;
 }
+
+#if defined(IOMGR_ENABLED_SELECTBIS) \
+ || defined(IOMGR_ENABLED_POLL)
+/* Whether the poll and selectbis I/O managers must poll without waiting. The
+ * special fds alone do not need it: the interrupt fd only matters when we
+ * wait, and the signal pipe only when a signal is pending.
+ */
+INLINE_HEADER bool shouldPoll(CapIOManager *iomgr)
+{
+#if defined(RTS_USER_SIGNALS)
+    bool signal_pending = iomgr->cap->no == 0
+        && RELAXED_LOAD_ALWAYS(&iomgr->shared->signals_pending) > 0;
+#else
+    bool signal_pending = false;
+#endif
+    return sizeClosureTable(&iomgr->aiop_table) > iomgr->n_special_fds
+        || signal_pending;
+}
+#endif
