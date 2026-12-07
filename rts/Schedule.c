@@ -240,7 +240,7 @@ schedule (Capability *initialCapability, Task *task)
     // So the sequence goes like this:
     //
     //   * The shutdown sequence is initiated by calling hs_exit(),
-    //     interruptStgRts(), or running out of memory in the GC.
+    //     by a ctl-c handler, or by running out of memory in the GC.
     //
     //   * Set sched_state = SCHED_INTERRUPTING
     //
