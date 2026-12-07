@@ -44,6 +44,7 @@
 
 #if defined(IOMGR_ENABLED_MIO_POSIX)
 #include "posix/MIO.h"
+#include "posix/UserSignals.h"
 #include "Prelude.h"
 #endif
 
@@ -634,6 +635,11 @@ void
 exitIOManager(bool wait_threads)
 {
     switch (iomgr_type) {
+#if defined(IOMGR_ENABLED_MIO_POSIX)
+        case IO_MANAGER_MIO_POSIX:
+            finiUserSignals();
+            break;
+#endif
 #if defined(IOMGR_ENABLED_MIO_WIN32)
         case IO_MANAGER_MIO_WIN32:
             finiConsoleEvents(); //TODO: fully integrate

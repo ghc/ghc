@@ -89,8 +89,6 @@ int installUserSignalHandlerMIO(int sig, int spi, sigset_t *mask,
 void
 ioManagerDie (void)
 {
-    finiUserSignals();
-
     int *timer_manager_control_wr_fd =
             &getCapability(0)->iomgr->shared->timer_manager_control_wr_fd;
 
