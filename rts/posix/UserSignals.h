@@ -30,8 +30,8 @@ typedef void (*SignalHandler)(int sig, siginfo_t *info, void *p);
 int installSignalHandler(int sig, int spi, sigset_t *mask, bool nocldstop,
                          SignalHandler handler);
 
-/* Utilities to help with the self-pipe trick for signal handling. */
-void newNonBlockingPipe(int *pipe_fd_r, int *pipe_fd_w);
+/* Utilities to help with the self-pipe trick for signal handling.
+ * See also newNonBlockingPipe in FdWakeup.h. */
 void writeSignalInfoToPipe (int  sig, siginfo_t *info, int fd);
 void readSignalInfoFromPipe(int *sig, siginfo_t *info, int fd);
 
