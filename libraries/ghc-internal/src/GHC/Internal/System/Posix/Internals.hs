@@ -881,7 +881,9 @@ foreign import capi unsafe "signal.h sigaddset"
 -- Actually uses @pthread_sigmask@, which is the more modern version
 -- specified by Posix. pthread_sigmask() is specified to be per-thread.
 --
--- Use of this is still very dubious however!
+-- Masking signals this way is generally not effective in a multi-threaded
+-- process. 'tcSetAttr' is an exception: tcsetattr() checks the mask of the
+-- calling thread for SIGTTOU.
 -- See Note [pthread_sigmask and the ineffectiveness of masking signals]
 foreign import ccall unsafe "HsBase.h __hscore_pthread_sigmask"
    c_sigprocmask :: CInt -> Ptr CSigset -> Ptr CSigset -> IO CInt
