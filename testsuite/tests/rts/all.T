@@ -486,6 +486,13 @@ test('T12903', [ fragile(21184)
                , req_process]
                , compile_and_run, [''])
 
+test('UserSignalForkProcess',
+     [when(opsys('mingw32'), skip), when(arch('wasm32'), skip), js_skip,
+      omit_ghci, all_available_io_managers,
+      # The threaded nonmoving-gc doesn't support forkProcess. See #27547
+      omit_ways(['nonmoving_thr', 'nonmoving_thr_ghc', 'nonmoving_thr_sanity'])],
+     compile_and_run, [''])
+
 test('T13832', [exit_code(1), req_ghc_with_threaded_rts], compile_and_run, ['-threaded'])
 # js_skip T13894 because the JS backend only allocates pinned arrays so this
 # test will always fail

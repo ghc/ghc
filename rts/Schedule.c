@@ -52,6 +52,10 @@
 #include "sm/NonMoving.h"
 #include "sm/NonMovingMark.h"
 
+#if defined(RTS_USER_SIGNALS)
+#include <signal.h>
+#endif
+
 #if defined(HAVE_SYS_TYPES_H)
 #include <sys/types.h>
 #endif
@@ -1944,9 +1948,25 @@ forkProcess(HsStablePtr *entry
     flushAllCapsEventsBufs_();
 #endif
 
+#if defined(RTS_USER_SIGNALS)
+    // Until the child has made its own signal pipe, its low-level signal
+    // handlers would write to the pipe that it shares with the parent. So
+    // mask all signals across the fork, and unmask them in the child once
+    // the I/O manager has been re-initialised. This masking is effective in
+    // the child, since this is its only thread. See Note [pthread_sigmask
+    // and the ineffectiveness of masking signals].
+    sigset_t all_signals, saved_signals;
+    sigfillset(&all_signals);
+    pthread_sigmask(SIG_SETMASK, &all_signals, &saved_signals);
+#endif
+
     pid = fork();
 
     if (pid) { // parent
+
+#if defined(RTS_USER_SIGNALS)
+        pthread_sigmask(SIG_SETMASK, &saved_signals, NULL);
+#endif
 
         RELEASE_LOCK(&sched_mutex);
         RELEASE_LOCK(&sm_mutex);
@@ -2065,6 +2085,10 @@ forkProcess(HsStablePtr *entry
         }
         cap = getCapability(0);
         task->cap = cap;
+
+#if defined(RTS_USER_SIGNALS)
+        pthread_sigmask(SIG_SETMASK, &saved_signals, NULL);
+#endif
 
         // Empty the threads lists.  Otherwise, the garbage
         // collector may attempt to resurrect some of these threads.

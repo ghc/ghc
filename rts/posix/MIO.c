@@ -130,8 +130,6 @@ ioManagerStartCap (Capability **cap)
 void
 ioManagerStart (void)
 {
-    initUserSignals();
-
     int *timer_manager_control_wr_fd =
             &getCapability(0)->iomgr->shared->timer_manager_control_wr_fd;
 
