@@ -67,8 +67,14 @@ a signal should degrade to exiting with the signal number as the exit
 code.
 */
 
+/* If we should be supporting posix signals or win32 console handlers */
 #if defined(HAVE_SIGNAL_H)
 #define RTS_USER_SIGNALS 1
+#endif
+
+/* If we have access to the Posix API for signals. */
+#if defined(RTS_USER_SIGNALS) && !defined(mingw32_HOST_OS)
+#define RTS_POSIX_SIGNALS 1
 #endif
 
 /* Profile spin locks */

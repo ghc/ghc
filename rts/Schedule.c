@@ -52,6 +52,10 @@
 #include "sm/NonMoving.h"
 #include "sm/NonMovingMark.h"
 
+#if defined(RTS_POSIX_SIGNALS)
+#include <signal.h>
+#endif
+
 #if defined(HAVE_SYS_TYPES_H)
 #include <sys/types.h>
 #endif
@@ -1944,9 +1948,25 @@ forkProcess(HsStablePtr *entry
     flushAllCapsEventsBufs_();
 #endif
 
+#if defined(RTS_POSIX_SIGNALS)
+    // Mask all signals across the fork, and unmask them in the child once
+    // the I/O manager has been re-initialised). This allows the I/O manager
+    // to re-initialise signal handling without signals arriving concurrently.
+    // This masking is effective in the child, since the child starts with
+    // only task (OS thread).
+    // See Note [pthread_sigmask and the ineffectiveness of masking signals].
+    sigset_t all_signals, saved_signals;
+    sigfillset(&all_signals);
+    pthread_sigmask(SIG_SETMASK, &all_signals, &saved_signals);
+#endif
+
     pid = fork();
 
     if (pid) { // parent
+
+#if defined(RTS_POSIX_SIGNALS)
+        pthread_sigmask(SIG_SETMASK, &saved_signals, NULL);
+#endif
 
         RELEASE_LOCK(&sched_mutex);
         RELEASE_LOCK(&sm_mutex);
@@ -2033,7 +2053,8 @@ forkProcess(HsStablePtr *entry
             truncateRunQueue(cap);
 
             // Reset and re-initialise the capability's I/O manager,
-            // to get the I/O manager ready again.
+            // to get the I/O manager ready again. All posix signals
+            // are masked at this point.
             //
             // Any threads waiting on I/O or timers should have been
             // removed from I/O manager queues by deleteThread_ above.
@@ -2064,6 +2085,10 @@ forkProcess(HsStablePtr *entry
         }
         cap = getCapability(0);
         task->cap = cap;
+
+#if defined(RTS_POSIX_SIGNALS)
+        pthread_sigmask(SIG_SETMASK, &saved_signals, NULL);
+#endif
 
         // Empty the threads lists.  Otherwise, the garbage
         // collector may attempt to resurrect some of these threads.
