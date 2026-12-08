@@ -51,7 +51,7 @@ import GHC.Core.SimpleOpt ( exprIsLambda_maybe )
 import GHC.Core.FVs       ( exprFreeVars, bindFreeVars
                           , rulesFreeVarsDSet, orphNamesOfExprs )
 import GHC.Core.Utils     ( exprType, stripTicksTopT, stripTicksTopE
-                          , isJoinBind, mkCastMCo )
+                          , isJoinBind, mkCastMCo, mkInScopeSetBndrs )
 import GHC.Core.Ppr       ( pprRules )
 import GHC.Core.Unify as Unify ( ruleMatchTyKiX )
 import GHC.Core.Type as Type
@@ -1916,7 +1916,7 @@ ruleCheckProgram ropts curr_phase rule_pat rules binds
                        , rc_pattern   = rule_pat
                        , rc_rules     = rules
                        , rc_ropts     = ropts
-                       , rc_in_scope  = emptyInScopeSet }
+                       , rc_in_scope  = mkInScopeSetBndrs binds }
 
     results = go env binds
 

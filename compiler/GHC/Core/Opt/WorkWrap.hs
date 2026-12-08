@@ -645,9 +645,11 @@ Why here?
  * We don’t want a second pass just for that.
  * WorkWrap looks at all bindings anyway.
 
-We also need to do it in TidyCore.tidyLetBndr to clean up after the
-final, worker/wrapper-less run of the demand analyser (see
-Note [Final Demand Analyser run] in GHC.Core.Opt.DmdAnal).
+We also need to do it in CoreTidy, to clean up after the final,
+worker/wrapper-less run of the demand analyser (see
+Note [Final Demand Analyser run] in GHC.Core.Opt.DmdAnal): in
+GHC.Core.Tidy.tidyLetBndr for nested binders, and in
+GHC.Iface.Tidy.tidyTopIdInfo for top-level binders.
 
 Note [Zapping Used Once info in WorkWrap]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

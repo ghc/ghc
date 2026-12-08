@@ -46,11 +46,16 @@ test('T13077a', normal, compile, [''])
 test('T13143', [ grep_errmsg(r'^T13143\.\$wf') ], compile, ['-ddump-simpl -dsuppress-uniques'])
 
 # Uniques in the free variable part of a demand signature should be
-# suppressed by -dsuppress-uniques.
-test('T27106', normal, multimod_compile_filter,
+# suppressed by -dsuppress-uniques.  We use -ddump-dmdanal because
+# CoreTidy zaps the free-variable part (DmdEnv) of demand signatures,
+# so it does not appear in -ddump-simpl.
+# only_ways(['normal']) overrides the directory-wide only_ways(['optasm']);
+# multimod_compile_filter runs only in the 'normal' way, so without it the
+# test is silently skipped.  (It passes -O explicitly.)
+test('T27106', only_ways(['normal']), multimod_compile_filter,
      ['T27106',
-      '-v0 -O -ddump-simpl -dsuppress-uniques',
-      r"sed -n '/^weird /,/.* Str=/p'"])
+      '-v0 -O -ddump-dmdanal -dsuppress-uniques',
+      r"sed -n '/^weird \[/,/.* Str=/p'"])
 
 # T15627
 #   Absent bindings of unlifted types should be WW'ed away.

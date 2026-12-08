@@ -37,6 +37,7 @@ import GHC.Builtin.PrimOps
 import GHC.Builtin.WiredIn.Prim ( realWorldStatePrimTy )
 
 import GHC.Types.Unique.Set
+import GHC.Types.Unique.FM
 import GHC.Types.Unique.MemoFun
 import GHC.Types.RepType
 import GHC.Types.ForeignCall ( isSafeForeignCall )
@@ -47,6 +48,7 @@ import GHC.Types.Var.Set
 import GHC.Types.Basic
 
 import GHC.Utils.Misc
+import GHC.Data.Maybe   ( orElse )
 import GHC.Utils.Panic
 import GHC.Utils.Outputable
 
@@ -92,7 +94,7 @@ data DmdResult a b = R !a !b
 -- [Stamp out space leaks in demand analysis])
 dmdAnalProgram :: DmdAnalOpts -> FamInstEnvs -> [CoreRule] -> CoreProgram -> CoreProgram
 dmdAnalProgram opts fam_envs rules binds
-  = getAnnotated $ go (emptyAnalEnv opts fam_envs) binds
+  = getAnnotated $ go (emptyAnalEnv opts fam_envs binds) binds
   where
     -- See Note [Analysing top-level bindings]
     -- and Note [Why care for top-level demand annotations?]
@@ -348,9 +350,10 @@ dmdAnalBindLetUp :: TopLevelFlag
                  -> WithDmdType (DmdResult CoreBind a)
 dmdAnalBindLetUp top_lvl env id rhs anal_body = WithDmdType final_ty (R (NonRec id' rhs') (body'))
   where
-    WithDmdType body_ty body'   = anal_body (addInScopeAnalEnv env id)
-    -- See Note [Bringing a new variable into scope]
-    WithDmdType body_ty' id_dmd = findBndrDmd env body_ty id
+    body_env                    = addInScopeAnalEnv env id
+    WithDmdType body_ty body'   = anal_body body_env
+    -- See Note [Shadowing in the demand analyser]
+    WithDmdType body_ty' id_dmd = findBndrDmd body_env body_ty id
     -- See Note [Finalising boxity for demand signatures]
 
     id_dmd'            = finaliseLetBoxity env (idType id) id_dmd
@@ -443,14 +446,14 @@ dmdAnal env d e = -- pprTrace "dmdAnal" (ppr d <+> ppr e) $
 
 dmdAnal' _ _ (Lit lit)     = WithDmdType nopDmdType (Lit lit)
 dmdAnal' _ _ (Type ty)     = WithDmdType nopDmdType (Type ty) -- Doesn't happen, in fact
-dmdAnal' _ _ (Coercion co)
-  = WithDmdType (noArgsDmdType (coercionDmdEnv co)) (Coercion co)
+dmdAnal' env _ (Coercion co)
+  = WithDmdType (noArgsDmdType (coercionDmdEnv env co)) (Coercion co)
 
 dmdAnal' env dmd (Var var)
   = WithDmdType (dmdTransform env var dmd) (Var var)
 
 dmdAnal' env dmd (Cast e co)
-  = WithDmdType (dmd_ty `plusDmdType` coercionDmdEnv co) (Cast e' co)
+  = WithDmdType (dmd_ty `plusDmdType` coercionDmdEnv env co) (Cast e' co)
   where
     WithDmdType dmd_ty e' = dmdAnal env dmd e
 
@@ -489,8 +492,9 @@ dmdAnal' env dmd (App fun arg)
 dmdAnal' env dmd (Lam var body)
   | isTyVar var
   = let
-        WithDmdType body_ty body' = dmdAnal (addInScopeAnalEnv env var) dmd body
-        -- See Note [Bringing a new variable into scope]
+        WithDmdType body_ty body' = dmdAnal env dmd body
+        -- Type variables do not appear in DmdEnvs, so we need not
+        -- add them to the in-scope set
     in
     WithDmdType body_ty (Lam var body')
 
@@ -498,9 +502,10 @@ dmdAnal' env dmd (Lam var body)
   = let (n, body_dmd)    = peelCallDmd dmd
           -- body_dmd: a demand to analyze the body
 
-        WithDmdType body_ty body' = dmdAnal (addInScopeAnalEnv env var) body_dmd body
-        -- See Note [Bringing a new variable into scope]
-        WithDmdType lam_ty var'   = annotateLamIdBndr env body_ty var
+        body_env                  = addInScopeAnalEnv env var
+        WithDmdType body_ty body' = dmdAnal body_env body_dmd body
+        -- See Note [Shadowing in the demand analyser]
+        WithDmdType lam_ty var'   = annotateLamIdBndr body_env body_ty var
         new_dmd_type = multDmdType n lam_ty
     in
     WithDmdType new_dmd_type (Lam var' body')
@@ -512,10 +517,10 @@ dmdAnal' env dmd (Case scrut case_bndr ty [Alt alt_con bndrs rhs])
   | want_precise_field_dmds alt_con
   = let
         rhs_env = addInScopeAnalEnvs env (case_bndr:bndrs)
-        -- See Note [Bringing a new variable into scope]
+        -- See Note [Shadowing in the demand analyser]
         WithDmdType rhs_ty rhs'           = dmdAnal rhs_env dmd rhs
-        WithDmdType alt_ty1 fld_dmds      = findBndrsDmds env rhs_ty bndrs
-        WithDmdType alt_ty2 case_bndr_dmd = findBndrDmd env alt_ty1 case_bndr
+        WithDmdType alt_ty1 fld_dmds      = findBndrsDmds rhs_env rhs_ty bndrs
+        WithDmdType alt_ty2 case_bndr_dmd = findBndrDmd rhs_env alt_ty1 case_bndr
         !case_bndr'                       = setIdDemandInfo case_bndr case_bndr_dmd
 
         -- Evaluation cardinality on the case binder is irrelevant and a no-op.
@@ -576,9 +581,11 @@ dmdAnal' env dmd (Case scrut case_bndr ty alts)
   = let      -- Case expression with multiple alternatives
         WithDmdType scrut_ty scrut' = dmdAnal env topSubDmd scrut
 
-        WithDmdType alt_ty1 case_bndr_dmd = findBndrDmd env alt_ty case_bndr
+        alts_env                          = addInScopeAnalEnv env case_bndr
+        -- See Note [Shadowing in the demand analyser]
+        WithDmdType alt_ty1 case_bndr_dmd = findBndrDmd alts_env alt_ty case_bndr
         !case_bndr'                       = setIdDemandInfo case_bndr case_bndr_dmd
-        WithDmdType alt_ty alts'          = dmdAnalSumAlts env dmd case_bndr alts
+        WithDmdType alt_ty alts'          = dmdAnalSumAlts alts_env dmd case_bndr alts
 
         fam_envs             = ae_fam_envs env
         alt_ty2
@@ -643,6 +650,7 @@ forcesRealWorld fam_envs ty
   = False
 
 dmdAnalSumAlts :: AnalEnv -> SubDemand -> Id -> [CoreAlt] -> WithDmdType [CoreAlt]
+-- The AnalEnv already has the case binder in scope
 dmdAnalSumAlts _ _ _ [] = WithDmdType botDmdType []
   -- Base case is botDmdType, for empty case alternatives
   -- This is a unit for lubDmdType, and the right result
@@ -656,11 +664,12 @@ dmdAnalSumAlts env dmd case_bndr (alt:alts)
 
 dmdAnalSumAlt :: AnalEnv -> SubDemand -> Id -> CoreAlt -> WithDmdType CoreAlt
 dmdAnalSumAlt env dmd case_bndr (Alt con bndrs rhs)
-  | let rhs_env = addInScopeAnalEnvs env (case_bndr:bndrs)
-    -- See Note [Bringing a new variable into scope]
+  | let rhs_env = addInScopeAnalEnvs env bndrs
+    -- The case binder is already in scope in env
+    -- See Note [Shadowing in the demand analyser]
   , WithDmdType rhs_ty rhs' <- dmdAnal rhs_env dmd rhs
-  , WithDmdType alt_ty dmds <- findBndrsDmds env rhs_ty bndrs
-  , let (_ :* case_bndr_sd) = findIdDemand alt_ty case_bndr
+  , WithDmdType alt_ty dmds <- findBndrsDmds rhs_env rhs_ty bndrs
+  , let (_ :* case_bndr_sd) = findIdDemand alt_ty (bndrKey env case_bndr)
         -- See Note [Demand on case-alternative binders]
         -- we can't use the scrut_sd, because it says 'Prod' and we'll use
         -- topSubDmd anyway for scrutinees of sum types.
@@ -1043,18 +1052,18 @@ dmdTransform env var sd
     res
   -- Top-level or local let-bound thing for which we use LetDown ('useLetUp').
   -- In that case, we have a strictness signature to unleash in our AnalEnv.
-  | Just (sig, top_lvl) <- lookupSigEnv env var
+  | Just (sig, top_lvl) <- lookupSigEnv env key
   , let fn_ty = dmdTransformSig sig sd
   = -- pprTrace "dmdTransform:LetDown" (vcat [ppr var, ppr sig, ppr sd, ppr fn_ty]) $
     case top_lvl of
-      NotTopLevel -> addVarDmd fn_ty var (C_11 :* sd)
+      NotTopLevel -> addVarDmd fn_ty key (C_11 :* sd)
       TopLevel
         | isInterestingTopLevelFn var
         -- Top-level things will be used multiple times or not at
         -- all anyway, hence the `floatifyDmd`: it means we don't
         -- have to track whether @var@ is used strictly or at most
         -- once, because ultimately it never will
-        -> addVarDmd fn_ty var (floatifyDmd (C_11 :* sd))
+        -> addVarDmd fn_ty key (floatifyDmd (C_11 :* sd))
         | otherwise
         -> fn_ty -- don't bother tracking; just annotate with 'topDmd' later
   -- Everything else:
@@ -1063,7 +1072,9 @@ dmdTransform env var sd
   --   * Case and constructor field binders
   | otherwise
   = -- pprTrace "dmdTransform:other" (vcat [ppr var, ppr sd]) $
-    noArgsDmdType (addVarDmdEnv nopDmdEnv var (C_11 :* sd))
+    noArgsDmdType (addVarDmdEnv nopDmdEnv key (C_11 :* sd))
+  where
+    key = bndrKey env var  -- See Note [Shadowing in the demand analyser]
 
 {- *********************************************************************
 *                                                                      *
@@ -1073,7 +1084,7 @@ dmdTransform env var sd
 
 -- | An environment in which all demands are weak according to 'isWeakDmd'.
 -- See Note [Lazy and unleashable free variables].
-type WeakDmds = VarEnv Demand
+type WeakDmds = UniqFM DmdKey Demand
 
 -- | @dmdAnalRhsSig@ analyses the given RHS to compute a demand signature
 -- for the LetDown rule. It works as follows:
@@ -1136,7 +1147,12 @@ dmdAnalRhsSig top_lvl rec_flag env let_sd id rhs
 
     opts       = ae_opts env
     final_id   = setIdDmdAndBoxSig opts id sig
-    !final_env = extendAnalEnv top_lvl env final_id sig
+    !final_env = extendAnalEnv top_lvl body_env final_id sig
+    body_env = case rec_flag of
+                 NonRecursive | isNotTopLevel top_lvl -> addInScopeAnalEnv env id
+                 _ -> env  -- Top-level binders are in scope from the start (dmdAnalProgram)
+                           -- Recursive ones have been brought into scope by dmdFix
+                           -- See Note [Shadowing in the demand analyser]
 
     -- See Note [Aggregated demand for cardinality]
     -- FIXME: That Note doesn't explain the following lines at all. The reason
@@ -1177,7 +1193,7 @@ setLamDmds _ e = e
 
 splitWeakDmds :: DmdEnv -> (DmdEnv, WeakDmds)
 splitWeakDmds (DE fvs div) = (DE sig_fvs div, weak_fvs)
-  where (!weak_fvs, !sig_fvs) = partitionVarEnv isWeakDmd fvs
+  where (!weak_fvs, !sig_fvs) = partitionUFM isWeakDmd fvs
 
 -- | If there is a stable unfolding, combine argument demands and free variable
 -- demands from the unfolding with those from the RHS.
@@ -2258,9 +2274,14 @@ dmdFix :: TopLevelFlag
        -> SubDemand
        -> [(Id,CoreExpr)]
        -> (AnalEnv, WeakDmds, [(Id,CoreExpr)]) -- Binders annotated with strictness info
-dmdFix top_lvl env let_dmd orig_pairs
+dmdFix top_lvl env0 let_dmd orig_pairs
   = loop 1 initial_pairs
   where
+    -- Bring the binders into scope; top-level ones are in scope already
+    -- See Note [Shadowing in the demand analyser]
+    env | isTopLevel top_lvl = env0
+        | otherwise          = addInScopeAnalEnvs env0 (map fst orig_pairs)
+
     opts = ae_opts env
     -- See Note [Initialising strictness]
     initial_pairs | ae_virgin env = [(setIdDmdAndBoxSig opts id botSig, rhs) | (id, rhs) <- orig_pairs ]
@@ -2272,8 +2293,8 @@ dmdFix top_lvl env let_dmd orig_pairs
     abort = (env, weak_fv', zapped_pairs)
       where (weak_fv, pairs') = step True (zapIdDmdSig orig_pairs)
             -- Note [Lazy and unleashable free variables]
-            weak_fvs = plusVarEnvList $ map (de_fvs . dmdSigDmdEnv . idDmdSig . fst) pairs'
-            weak_fv'     = plusVarEnv_C plusDmd weak_fv $ mapVarEnv (const topDmd) weak_fvs
+            weak_fvs = plusUFMList $ map (de_fvs . dmdSigDmdEnv . idDmdSig . fst) pairs'
+            weak_fv'     = plusUFM_C plusDmd weak_fv $ mapUFM (const topDmd) weak_fvs
             zapped_pairs = zapIdDmdSig pairs'
 
     -- The fixed-point varies the idDmdSig field of the binders, and terminates if that
@@ -2300,7 +2321,7 @@ dmdFix top_lvl env let_dmd orig_pairs
         start_env | first_round = env
                   | otherwise   = nonVirgin env
 
-        start = (extendAnalEnvs top_lvl start_env (map fst pairs), emptyVarEnv)
+        start = (extendAnalEnvs top_lvl start_env (map fst pairs), emptyUFM)
 
         !((_,!weak_fv), !pairs') = mapAccumL my_downRhs start pairs
                 -- mapAccumL: Use the new signature to do the next pair
@@ -2312,7 +2333,7 @@ dmdFix top_lvl env let_dmd orig_pairs
             ((env', weak_fv'), (id', rhs'))
           where
             !(!env', !weak_fv1, !id', !rhs') = dmdAnalRhsSig top_lvl Recursive env let_dmd id rhs
-            !weak_fv'                    = plusVarEnv_C plusDmd weak_fv weak_fv1
+            !weak_fv'                    = plusUFM_C plusDmd weak_fv weak_fv1
 
     zapIdDmdSig :: [(Id, CoreExpr)] -> [(Id, CoreExpr)]
     zapIdDmdSig pairs = [(setIdDmdSig id nopSig, rhs) | (id, rhs) <- pairs ]
@@ -2389,17 +2410,23 @@ convenient to do it there.
 noArgsDmdType :: DmdEnv -> DmdType
 noArgsDmdType dmd_env = DmdType dmd_env []
 
-coercionDmdEnv :: Coercion -> DmdEnv
-coercionDmdEnv co = coercionsDmdEnv [co]
+coercionDmdEnv :: AnalEnv -> Coercion -> DmdEnv
+coercionDmdEnv env co = coercionsDmdEnv env [co]
 
-coercionsDmdEnv :: [Coercion] -> DmdEnv
-coercionsDmdEnv cos
-  = mkTermDmdEnv $ mapVarEnv (const topDmd) $ getUniqSet $ coVarsOfCos cos
-  -- The VarSet from coVarsOfCos is really a VarEnv Var
+coercionsDmdEnv :: AnalEnv -> [Coercion] -> DmdEnv
+coercionsDmdEnv env cos
+  | isEmptyVarEnv (ae_clones env)
+  = mkTermDmdEnv $ unsafeCastUFMKey $ mapUFM (const topDmd) $ getUniqSet cvs
+    -- The VarSet from coVarsOfCos is really a VarEnv Var, and the
+    -- DmdKey of each is its Unique, because ae_clones is empty
+  | otherwise   -- See Note [Shadowing in the demand analyser]
+  = mkTermDmdEnv $ listToUFM [ (bndrKey env cv, topDmd) | cv <- nonDetEltsUniqSet cvs ]
+  where
+    cvs = coVarsOfCos cos
 
-addVarDmd :: DmdType -> Var -> Demand -> DmdType
-addVarDmd (DmdType fv ds) var dmd
-  = DmdType (addVarDmdEnv fv var dmd) ds
+addVarDmd :: DmdType -> DmdKey -> Demand -> DmdType
+addVarDmd (DmdType fv ds) key dmd
+  = DmdType (addVarDmdEnv fv key dmd) ds
 
 addWeakFVs :: DmdType -> WeakDmds -> DmdType
 addWeakFVs dmd_ty weak_fvs
@@ -2535,6 +2562,13 @@ data AnalEnv = AE
   { ae_opts      :: !DmdAnalOpts
   -- ^ Analysis options
   , ae_sigs      :: !SigEnv
+  , ae_in_scope  :: !InScopeSet
+  -- ^ All the Ids in scope, and the clones that carry fresh 'DmdKey's;
+  --   may also contain some type variables (existentials from case patterns)
+  --   See Note [Shadowing in the demand analyser]
+  , ae_clones    :: !(IdEnv DmdKey)
+  -- ^ Maps a binder that shadows an in-scope Id to its (fresh) key
+  --   Usually empty. See Note [Shadowing in the demand analyser]
   , ae_virgin    :: !Bool
   -- ^ True on first iteration only. See Note [Initialising strictness]
   , ae_fam_envs  :: !FamInstEnvs
@@ -2549,7 +2583,8 @@ data AnalEnv = AE
         -- The DmdEnv gives the demand on the free vars of the function
         -- when it is given enough args to satisfy the strictness signature
 
-type SigEnv = VarEnv (DmdSig, TopLevelFlag)
+type SigEnv = UniqFM DmdKey (DmdSig, TopLevelFlag)
+  -- Keyed by the 'DmdKey' of the binder; see 'bndrKey'
 
 instance Outputable AnalEnv where
   ppr env = text "AE" <+> braces (vcat
@@ -2557,10 +2592,12 @@ instance Outputable AnalEnv where
          , text "ae_sigs =" <+> ppr (ae_sigs env)
          ])
 
-emptyAnalEnv :: DmdAnalOpts -> FamInstEnvs -> AnalEnv
-emptyAnalEnv opts fam_envs
+emptyAnalEnv :: DmdAnalOpts -> FamInstEnvs -> CoreProgram -> AnalEnv
+emptyAnalEnv opts fam_envs binds
     = AE { ae_opts         = opts
          , ae_sigs         = emptySigEnv
+         , ae_in_scope     = mkInScopeSetBndrs binds
+         , ae_clones       = emptyVarEnv
          , ae_virgin       = True
          , ae_fam_envs     = fam_envs
          , ae_rec_dc       = memoiseUniqueFun (isRecDataCon fam_envs 3)
@@ -2577,32 +2614,50 @@ enterDFun bind env
   = env
 
 emptySigEnv :: SigEnv
-emptySigEnv = emptyVarEnv
+emptySigEnv = emptyUFM
 
 -- | Extend an environment with the strictness sigs attached to the Ids
+-- The Ids must already be in scope; see 'addInScopeAnalEnv'
 extendAnalEnvs :: TopLevelFlag -> AnalEnv -> [Id] -> AnalEnv
 extendAnalEnvs top_lvl env vars
-  = env { ae_sigs = extendSigEnvs top_lvl (ae_sigs env) vars }
+  = env { ae_sigs = addListToUFM (ae_sigs env)
+                      [ (bndrKey env var, (idDmdSig var, top_lvl)) | var <- vars] }
 
-extendSigEnvs :: TopLevelFlag -> SigEnv -> [Id] -> SigEnv
-extendSigEnvs top_lvl sigs vars
-  = extendVarEnvList sigs [ (var, (idDmdSig var, top_lvl)) | var <- vars]
-
+-- | The Id must already be in scope; see 'addInScopeAnalEnv'
 extendAnalEnv :: TopLevelFlag -> AnalEnv -> Id -> DmdSig -> AnalEnv
 extendAnalEnv top_lvl env var sig
-  = env { ae_sigs = extendSigEnv top_lvl (ae_sigs env) var sig }
+  = env { ae_sigs = addToUFM (ae_sigs env) (bndrKey env var) (sig, top_lvl) }
 
-extendSigEnv :: TopLevelFlag -> SigEnv -> Id -> DmdSig -> SigEnv
-extendSigEnv top_lvl sigs var sig = extendVarEnv sigs var (sig, top_lvl)
+lookupSigEnv :: AnalEnv -> DmdKey -> Maybe (DmdSig, TopLevelFlag)
+lookupSigEnv env key = lookupUFM (ae_sigs env) key
 
-lookupSigEnv :: AnalEnv -> Id -> Maybe (DmdSig, TopLevelFlag)
-lookupSigEnv env id = lookupVarEnv (ae_sigs env) id
+-- | The key under which we record demands on, and the signature of, an
+-- in-scope local Id.  See Note [Shadowing in the demand analyser]
+bndrKey :: AnalEnv -> Id -> DmdKey
+{-# INLINE bndrKey #-}
+-- INLINE, so that in the common case (ae_clones empty) the Unique is not
+-- boxed only to be unboxed again by the UniqFM operation that consumes it
+bndrKey env v
+  | isEmptyVarEnv clones = getUnique v
+  | otherwise            = lookupVarEnv clones v `orElse` getUnique v
+  where
+    clones = ae_clones env
 
+-- | Bring a binder into scope.
+-- See Note [Shadowing in the demand analyser]
 addInScopeAnalEnv :: AnalEnv -> Var -> AnalEnv
-addInScopeAnalEnv env id = env { ae_sigs = delVarEnv (ae_sigs env) id }
+addInScopeAnalEnv env@(AE { ae_in_scope = in_scope, ae_clones = clones }) v
+  | not (v `elemInScopeSet` in_scope)
+  = env { ae_in_scope = in_scope `extendInScopeSet` v }
+    -- No need to delete v from ae_clones: its domain is in scope
+
+  | otherwise         -- v shadows an in-scope variable, so make a fresh key
+  , let clone = uniqAway in_scope v
+  = env { ae_in_scope = in_scope `extendInScopeSet` clone
+        , ae_clones   = extendVarEnv clones v (getUnique clone) }
 
 addInScopeAnalEnvs :: AnalEnv -> [Var] -> AnalEnv
-addInScopeAnalEnvs env ids = env { ae_sigs = delVarEnvList (ae_sigs env) ids }
+addInScopeAnalEnvs env vs = foldl' addInScopeAnalEnv env vs
 
 nonVirgin :: AnalEnv -> AnalEnv
 nonVirgin env = env { ae_virgin = False }
@@ -2620,6 +2675,7 @@ findBndrsDmds env dmd_ty bndrs
       | otherwise = go dmd_ty bs
 
 findBndrDmd :: AnalEnv -> DmdType -> Id -> WithDmdType Demand
+-- The AnalEnv is that for the scope of the binder
 -- See Note [Trimming a demand to a type]
 findBndrDmd env dmd_ty id
   = -- pprTrace "findBndrDmd" (ppr id $$ ppr dmd_ty $$ ppr starting_dmd $$ ppr dmd') $
@@ -2628,7 +2684,7 @@ findBndrDmd env dmd_ty id
     dmd' = strictify $
            trimToType starting_dmd (findTypeShape fam_envs id_ty)
 
-    (dmd_ty', starting_dmd) = peelFV dmd_ty id
+    (dmd_ty', starting_dmd) = peelFV dmd_ty (bndrKey env id)
 
     id_ty = idType id
 
@@ -2642,16 +2698,85 @@ findBndrDmd env dmd_ty id
 
     fam_envs = ae_fam_envs env
 
-{- Note [Bringing a new variable into scope]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Consider
-   f x = blah
-   g = ...(\f. ...f...)...
+{- Note [Shadowing in the demand analyser]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Core may have shadowing (Note [Shadowing in Core] in GHC.Core), but the
+demand analyser identifies variables by their Unique, in DmdEnvs and in
+`ae_sigs`.  That goes wrong in two ways:
 
-In the body of the '\f', any occurrence of `f` refers to the lambda-bound `f`,
-not the top-level `f` (which will be in `ae_sigs`).  So it's very important
-to delete `f` from `ae_sigs` when we pass a lambda/case/let-up binding of `f`.
-Otherwise chaos results (#22718).
+(SH1) A binder shadows a LetDown-bound function (#22718):
+         f x = blah
+         g = ...(\f. ...f...)...
+  In the body of the '\f', an occurrence of `f` refers to the lambda-bound
+  `f`, not the top-level `f`, whose signature is in `ae_sigs`.
+
+(SH2) A binder shadows a free variable of the signature of a LetDown-bound
+  function (#28276).  The free-variable demands (DmdEnv) of a signature are
+  relative to the scope at the function's /binding site/, but we unleash
+  them at the /call site/, where a different `r` may be in scope:
+     let r = x in
+     join j = ...r... in
+     case x of r { ... jump j ... }
+  The DmdEnv of j's signature mentions the outer `r`; but when we unleash
+  it at the jump, the demand is attributed to the case binder `r`, and the
+  outer `r` is found absent.  Worker/wrapper then replaces it with an
+  absent filler, which is entered at runtime.
+
+Solution: behave as if we had de-shadowed the program before analysing it,
+by giving every binder a `DmdKey` (i.e. a Unique) that is unique in
+its scope:
+
+* `ae_in_scope` holds all the variables in scope, including the clones that
+  carry fresh keys.
+
+* All the top-level binders are in ae_in_scope from the start (see
+  dmdAnalProgram), because an earlier top-level binding may mention a later
+  one (Note [Glomming] in GHC.Core.Opt.OccurAnal).
+
+* When a binder `v` comes into scope (addInScopeAnalEnv), and `v` is not in
+  `ae_in_scope`, its key is just its Unique.  Otherwise we make a clone of `v`
+  with `uniqAway`, and record the clone's Unique as the key of `v` in ae_clones.
+
+* `bndrKey` finds the key of an in-scope variable.  The domain of both
+  `ae_sigs` and `DmdEnv` is `DmdKey`; so we use `bndrKey` in `dmdTransform`,
+  `coercionDmdEnv`, and when we look up the demand on a binder in `findBndrDmd`.
+
+We use keys only during the analysis: the output Core has exactly the same
+binders as the input.  But the DmdSigs that we attach to binders in the output
+have DmdEnvs whose domain is DmdKey, and those keys are meaningless later.
+That is OK:
+
+* Within one run of the analyser, dmdFix re-analyses its own output, and may
+  start from the DmdSigs of the previous iteration (Note [Initialising
+  strictness]).  But the key of a binder depends only on the in-scope set at
+  the binder, which is the same in every iteration, and `uniqAway` is a pure
+  function of the in-scope set.  So a binder gets the same key in every
+  iteration.  Delicate!
+
+* Later runs of the analyser do not look at the DmdEnvs of existing DmdSigs:
+  they start with ae_virgin, and a non-recursive LetDown signature is
+  recomputed before it is used.
+
+* Nothing outside the analyser looks up a variable in a DmdEnv: other passes
+  use only the argument demands and divergence (splitDmdSig).  The DmdEnvs
+  are zapped by worker/wrapper, and by CoreTidy (tidyLetBndr for nested
+  binders, tidyTopIdInfo for top-level ones), to clean up after the final
+  run of the analyser (Note [Final Demand Analyser run]); see
+  Note [Zapping DmdEnv after Demand Analyzer] in GHC.Core.Opt.WorkWrap.
+  They are not serialised in interface files either. Top-level DmdEnvs never
+  mention clones anyway, because demands on a local binder are peeled off at
+  the binder, and top-level binders never shadow each other.
+
+Shadowing is rare, so `ae_clones` is almost always empty, and the cost is
+just the extension of `ae_in_scope` at every binder.
+
+We need not bring type variables into scope, because they never appear in
+DmdEnvs.  We skip them at type lambdas; but for case alternatives we don't
+bother to filter out the existential type variables, which is harmless.
+Testing for them in addInScopeAnalEnv costs more than it saves: it stops
+addInScopeAnalEnv from getting a CPR'd worker, so it allocates a new AnalEnv
+on every call.  We do bring coercion variables into scope, because they
+appear in DmdEnvs (see coercionDmdEnv).
 
 Note [Making dictionary parameters strict]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
