@@ -38,6 +38,7 @@ module GHC.Driver.Env
 
    , hugRulesBelow
    , hugInstancesBelow
+   , isOtherIndefiniteHomeModule
    , hugAnnsBelow
    , hugCompleteSigsBelow
 
@@ -383,9 +384,24 @@ lookupTypeInPTE hsc_env pte name = ty
     ty = if isOneShot (ghcMode (hsc_dflags hsc_env))
             -- in one-shot, we don't use the HPT
             then return $! lookupNameEnv pte name
+            else if isOtherIndefiniteHomeModule hsc_env mod
+            then return $! lookupNameEnv pte name
             else HUG.lookupHugByModule mod hpt >>= \case
              Just hm -> pure $! lookupNameEnv (md_types (hm_details hm)) name
              Nothing -> pure $! lookupNameEnv pte name
+
+-- | Whether the module is one of another indefinite home unit, as that unit has
+-- it. Such a module is in terms of that unit's holes, while we see it in terms
+-- of ours: so we must instantiate it (in the EPS), rather than take what the
+-- home unit has.
+isOtherIndefiniteHomeModule :: HscEnv -> Module -> Bool
+isOtherIndefiniteHomeModule hsc_env mod
+  | VirtUnit indef <- moduleUnit mod
+  , Just home_unit <- hsc_home_unit_maybe hsc_env
+  = HUG.memberHugUnitId (instUnitInstanceOf indef) (hsc_HUG hsc_env)
+    && not (isHomeModule home_unit mod)
+  | otherwise
+  = False
 
 -- | Find the 'ModIface' for a 'Module', searching in both the loaded home
 -- and external package module information
