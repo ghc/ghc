@@ -643,3 +643,18 @@ test('T27965a', normal, compile, ['-O'])
 test('T27965b', normal, compile, ['-O'])
 test('T28158', normal, compile, ['-O -dno-typeable-binds -dsuppress-all -dsuppress-uniques -ddump-simpl'])
 
+test('T22439', normal, compile, ['-O'])
+test('T22439a', normal, compile, ['-O'])
+test('T22439b', normal, compile, ['-O'])
+test('T22439c', normal, compile, ['-O'])
+test('T22439d', normal, compile, ['-O'])
+test('T22439e', normal, compile, ['-O'])
+test('T22439h', normal, compile, ['-O'])
+test('T22439j', normal, compile, ['-O -fstatic-argument-transformation'])
+test('T22439k', [extra_files(['T22439k.hs'])], makefile_test, ['T22439k'])
+test('T22439l', normal, compile, ['-O'])
+# -dno-debug-output: suppress the (expected) Lint warning; see (NAL4) in
+# Note [No alternatives lint check] in GHC.Core.Lint
+test('T22439n', [extra_files(['T22439n_A.hs'])], multimod_compile, ['T22439n', '-v0 -O -dno-debug-output'])
+test('T22439o', normal, compile, ['-O -fno-full-laziness'])
+test('T22439q', [extra_files(['T22439q.hs'])], makefile_test, ['T22439q'])

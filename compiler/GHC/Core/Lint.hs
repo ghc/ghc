@@ -62,7 +62,7 @@ import GHC.Core.TyCon as TyCon
 import GHC.Core.Coercion.Axiom
 import GHC.Core.FamInstEnv( compatibleBranches )
 import GHC.Core.Unify
-import GHC.Core.Opt.Arity    ( typeArity, exprIsDeadEnd )
+import GHC.Core.Opt.Arity    ( typeArity, exprIsDeadEndOrEmpty )
 
 
 import GHC.Types.Literal
@@ -91,7 +91,6 @@ import GHC.Data.List.SetOps
 import GHC.Utils.Monad
 import GHC.Utils.Outputable as Outputable
 import GHC.Utils.Panic
-import GHC.Utils.Constants (debugIsOn)
 import GHC.Utils.Misc
 import GHC.Utils.Error
 import qualified GHC.Utils.Error as Err
@@ -579,10 +578,6 @@ lintLetBind top_lvl rec_flag binder rhs rhs_ty
               (addWarnL (text "INLINE binder is (non-rule) loop breaker:" <+> ppr binder))
               -- Only non-rule loop breakers inhibit inlining
 
-       -- We used to check that the dmdTypeDepth of a demand signature never
-       -- exceeds idArity, but that is an unnecessary complication, see
-       -- Note [idArity varies independently of dmdTypeDepth] in GHC.Core.Opt.DmdAnal
-
        -- Check that the binder's arity is within the bounds imposed by the type
        -- and the strictness signature. See Note [Arity invariants for bindings]
        -- and Note [Trimming arity]
@@ -597,6 +592,7 @@ lintLetBind top_lvl rec_flag binder rhs rhs_ty
        --     in GHC.Core.Opt.DmdAnal
        ; case splitDmdSig (idDmdSig binder) of
            (demands, result_info) | isDeadEndDiv result_info ->
+              -- A bottoming demand signature
               if (demands `lengthAtLeast` idArity binder)
               then return ()
               else pprTrace "Hack alert: lintLetBind #24623"
@@ -1382,49 +1378,6 @@ the body of the join point binding! Indeed:
 So we skip the 'exprType(join_rhs) == exprType(join_body)' check when casts
 occur in between.
 
-Note [No alternatives lint check]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Case expressions with no alternatives are odd beasts, and it would seem
-like they would worth be looking at in the linter (cf #10180). We
-used to check two things:
-
-* exprIsHNF is false: it would *seem* to be terribly wrong if
-  the scrutinee was already in head normal form.
-
-* exprIsDeadEnd is true: we should be able to see why GHC believes the
-  scrutinee is diverging for sure.
-
-It was already known that the second test was not entirely reliable.
-Unfortunately (#13990), the first test turned out not to be reliable
-either. Getting the checks right turns out to be somewhat complicated.
-
-For example, suppose we have (comment 8)
-
-  data T a where
-    TInt :: T Int
-
-  absurdTBool :: T Bool -> a
-  absurdTBool v = case v of
-
-  data Foo = Foo !(T Bool)
-
-  absurdFoo :: Foo -> a
-  absurdFoo (Foo x) = absurdTBool x
-
-GHC initially accepts the empty case because of the GADT conditions. But then
-we inline absurdTBool, getting
-
-  absurdFoo (Foo x) = case x of
-
-x is in normal form (because the Foo constructor is strict) but the
-case is empty. To avoid this problem, GHC would have to recognize
-that matching on Foo x is already absurd, which is not so easy.
-
-More generally, we don't really know all the ways that GHC can
-lose track of why an expression is bottom, so we shouldn't make too
-much fuss when that happens.
-
-
 ************************************************************************
 *                                                                      *
 \subsection[lintCoreArgs]{lintCoreArgs}
@@ -1581,7 +1534,7 @@ lintCaseExpr scrut case_bndr alt_ty alts
        ; checkCaseAlts e scrut scrut_ty alts
 
        -- Lint the case-binder. Must do this after linting the scrutinee
-       -- because the case-binder isn't in scope in the scrutineex
+       -- because the case-binder isn't in scope in the scrutinee
        ; lintBinder CaseBind case_bndr $
       -- Don't use lintIdBndr on case_bndr, because unboxed tuple is legitimate
 
@@ -1597,17 +1550,15 @@ lintCaseExpr scrut case_bndr alt_ty alts
        ; return (alt_ty, case_ue) } }
 
 checkCaseAlts :: CoreExpr -> CoreExpr -> Type -> [CoreAlt] -> LintM ()
--- a) Check that the alts are non-empty
--- b1) Check that the DEFAULT comes first, if it exists
--- b2) Check that the others are in increasing order
--- c) Check that there's a default for infinite types
--- d) Check that the scrutinee is not a floating-point type
+-- a) Check that the DEFAULT comes first, if it exists
+-- b) Check that the others are in increasing order
+-- c) Check that the scrutinee is not a floating-point type
 --    if there are any literal alternatives
--- e) Check if the scrutinee type has no constructors
+-- d) Warn if there are no alternatives but we can't see that the
+--    scrutinee is definitely bottom; see Note [No alternatives lint check]
 --
--- We used to try to check whether a case expression with no
--- alternatives was legitimate, but this didn't work.
--- See Note [No alternatives lint check] for details.
+-- We do not check that there is a DEFAULT for types with infinitely
+-- many values; see Note [Case on primitive types].
 --
 -- NB: Algebraic cases are not necessarily exhaustive, because
 --     the simplifier correctly eliminates case that can't
@@ -1619,45 +1570,24 @@ checkCaseAlts e scrut scrut_ty alts
        ; checkL (increasing_tag con_alts) (mkNonIncreasingAltsMsg e)
            -- See GHC.Core Note [Case expression invariants] item (3)
 
-       -- Historical note: we used to check that primitive types with a large
-       -- number of possible values (e.g. Int#, Word#...) either had:
-       --   * no alternatives (see Note [Empty case alternatives] in GHC.Core)
-       --   * a DEFAULT alternative
-       -- The rationale was that we can't reasonably enumerate all possible
-       -- alternatives hence the need for a DEFAULT alternative. Moreover
-       -- HsToCore introduces a DEFAULT alternative to raise a pattern-match
-       -- error so there must be at least one.
-       --
-       -- However, since we implemented range analysis (see Note [Value range
-       -- analysis] in GHC.Core.Range), we're filtering unreachable
-       -- alternatives, even the DEFAULT one, so this check is no longer valid.
-       -- E.g. DEFAULT alternative is now removed in:
-       --   case x .&. 1 of { DEFAULT -> ..; 0 -> ..; 1 -> ..}
-       -- even if we're matching an Int#.
+       -- See Note [Case on primitive types]
 
        -- Check that the scrutinee is not a floating-point type
        -- if there are any literal alternatives
        -- See GHC.Core Note [Case expression invariants] item (5)
        -- See Note [Rules for floating-point comparisons] in GHC.Core.Opt.ConstantFold
        ; checkL (not $ isFloatingPrimTy scrut_ty && any is_lit_alt alts)
-           (text "Lint warning: Scrutinising floating-point expression with literal pattern in case analysis (see #9238)."
+           (text "Case on floating-point expression with literal pattern (see #9238)"
             $$ text "scrut" <+> ppr scrut)
 
-       -- Check if scrutinee type has no constructors
-       -- Just a trace message for now
-       ; case tyConAppTyCon_maybe scrut_ty of
-           Just tycon
-                | debugIsOn
-                , isAlgTyCon tycon
-                , not (isAbstractTyCon tycon)
-                , null (tyConDataCons tycon)
-                , not (exprIsDeadEnd scrut)
-                -> pprTrace "Lint warning: case scrutinee type has no constructors"
-                        (ppr scrut_ty)
-                          -- This can legitimately happen for type families
-                        $ return ()
-           _otherwise -> return ()
-        }
+       -- Check for empty alternatives: see  Note [No alternatives lint check]
+       -- A case expression with no alternatives is legitimate only
+       -- if the scrutinee is definitely diverging.
+       -- Only a warning: see (NAL4)
+       ; checkWarnL (not (null alts) || exprIsDeadEndOrEmpty scrut scrut_ty) $
+         hang (text "Empty case with a scrutinee that is not visibly bottom")
+            2 (ppr scrut_ty $$ ppr e)
+       }
   where
     (con_alts, _maybe_deflt) = findDefault alts
 
@@ -1739,7 +1669,181 @@ lintCoreAlt case_bndr scrut_ty _scrut_mult alt_ty alt@(Alt (DataAlt con) args rh
   | otherwise   -- Scrut-ty is wrong shape
   = zeroUE <$ addErrL (mkBadAltMsg scrut_ty alt)
 
-{-
+{- Note [No alternatives lint check]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Case expressions with no alternatives thus
+    case e of {}
+are odd beasts.  See Note [Empty case alternatives] in GHC.Core.
+
+For an empty-alternative `case` to make sense, one of two things must
+hold (see Note [Bottoming expressions] in GHC.Core.Opt.Arity):
+
+* DeadEnd: The expression is visibly bottoming; e.g. (error "urk").
+  The Simplifier transforms
+     case (error "urk") of { True -> BIG1; False -> BIG2 }
+     -->
+     case (error "urk") of {}
+  discarding the unused alternatives.
+  See `GHC.Core.Opt.Simplify.Utils.mkBottomCont`.
+
+* EmptyType: the type has an empty type.
+  See Note [Empty types] in GHC.Core.Utils.
+  This can happen because the Simplifer trims away impossible alternatives:
+     data T a where { T1 :: T Int; T2 :: T Bool }
+     case (e :: T Char) of { ALTS }
+     -->
+     case e of {}
+  The user can also write case (x :: Void) of {} in source code.
+
+We make Lint check (#10180, #22439) for both these things using
+`exprIsDeadEndOrEmpty`.  It's only a warning, not an error, because of
+(NAL4) below.
+
+For the Lint check to work well, we want the following property:
+
+  (StableBottom)
+      If `case e of {}` is OK, because exprIsDeadEndOrEmpty e = True
+      then every Core-to-Core transformation preserves this property
+
+Seems simple. If `exprIsDeadEndOrEmpty` can see that `e` throws an exception
+or diverges, then surely simplifying `e` (making it simpler!) should also
+allow `exprIsDeadEndOrEmpty` to see its divergence!  But it is harder than it
+seems.   Here are the stumbling blocks.  (NAL1,2,3) are dealt with
+but (NAL4) remains open.
+
+(NAL1) Suppose we have
+         ... (let { -- DmdSig = <dx>b; botfun = \x. blah }
+              in body[ case (botfun x) of {} ]) ...
+   where `botfun` diverges, with demand signature <dx>b, say.  If we
+   lift `botfun` to top level, we must also (immediately) give the
+   top-level fun a diverging demand signature, thus:
+        -- DmdSig = <da><db><dc><dx>b
+        top_botfun = \abc. \x. blah
+        ... (body[ case (top_botfun a b c x) of {} ]) ...
+   See Note [Bottoming floats] in GHC.Core.Opt.SetLevels,
+   esp (BF6) (BF7) and (BF8)
+
+   Similarly:
+     * Note [transferPolyIdInfo] in GHC.Types.Id
+     * Note [SAT and bottoming functions] in GHC.Core.Opt.StaticArgs.
+     * Note [Transfer strictness and CPR to specialisations] in
+            GHC.Core.Opt.Specialise.
+
+(NAL2) Suppose we have
+              botfun = \x. blah -- DmdSig = <dx>b
+              foo = \y. body[ case botfun 3 of {} ]
+  We must be careful not to lambda-lift `foo`, abstracting over `botfun`:
+     top_foo = \botfun. \y. body[ case botfun 3 of {} ]
+  Lambda binders don't have demand signatures, so that empty-alternative case
+  no longer looks ok.  See (BF5) in Note [Bottoming floats]
+  in GHC.Core.Opt.SetLevels.
+
+  Similarly the Simplifier must not turn a bottoming let-binder into the
+  lambda binder of a join point; see (SB6) in Note [StrictBind] in
+  GHC.Core.Opt.Simplify.Iteration.
+
+(NAL3) Consider   bot = case x of { True -> error "a"; False -> error "b" }
+       and a no-alt case
+                  case bot of {}
+  Here `bot` has a bottoming signature, so that (case bot of {}) is recognised
+  by `exprIsDeadEnd`. But if we inline `bot`,  it's less obvious:
+      case (case x of { True -> error "a"; False -> error "b" }) of {}
+  (maybe case-of-case is switched off).  To spot this, `exprIsDeadEnd`
+  would need to check both branches of the case. Test cases: T22439a,e,h,l.
+
+  Solution: the Simplifier (which does the inlining) pushes the case into the
+  branches, even when case-of-case is switched off, thus
+     case x of { True  -> case error "a" of {}
+                 False -> case error "b" of {} }
+  See (COC2) in Note [Case-of-case and full laziness]
+  in GHC.Core.Opt.Simplify.Iteration
+
+(NAL4) Sadly, `exprIsDeadEnd` is not quite as clever as demand analysis, so
+  we violate the (StableBottom) invariant. Example (test case T22439n):
+     module A where
+       h :: (Int -> Int) -> Int -> T
+       -- DmdSig = <1C(1,L)><L>
+       h k n = if k n > 0 then A else B
+       {-# NOINLINE h #-}
+
+       g :: Int -> T
+       -- DmdSig = <dy>b   -- Diverges!
+       g y = h (\_ -> error "bad") y
+       {-# INLINE[1] g #-}
+
+     module B where
+       f m = case g m of { A -> True; B -> False }
+
+  * `h` has demand signature <1C(1,L)><L>: it certainly calls its first argument.
+  * So demand analysis sees that `g` diverges, and gives it a bottoming
+    demand signature <dy>b, where `dy` is the demand on `y`.
+  * In `f`, the Simplifier sees that (g m) diverges, and discards the
+    alternatives (see Note [Trimming the continuation for bottoming functions]
+    in GHC.Core.Opt.Simplify.Iteration), giving
+       f m = case g m of {}
+    So far so good.
+  * Then in phase 1, after the Simplifier inlines `g` (it has an INLINE pragma):
+       f m = case h (\_ -> error "bad") m of {}
+    This is perfectly correct, but `exprIsDeadEnd` can't see that the scrutinee
+    diverges: that requires knowing that `h` calls its argument, and that the
+    argument diverges when called; i.e. demand analysis. So Lint complains.
+
+  So for now the Lint check just produces a warning, not an error. That's
+  annoying because it's really a very small loophole:
+  * It only happens in exotic higher order cases.  If g's RHS is (say) just
+    a call to another bottoming function, `exprIsDeadEnd` will grok it.
+  * We try not to inline bottoming functions anyway;
+    see Note [Do not inline top-level bottoming functions] in GHC.Core.Unfold.
+    But an INLINE pragma (albeit peculiar for a bottoming function) overrides
+    this choice.
+
+  Closing the loophole (so that the Lint check can be an error) seems to
+  require more code and head-scratching than it deserves, so we are leaving it
+  as a warning for now.
+
+--- Historical note ---
+We used to check that exprIsHNF is False for a no-alternative case;
+but that's not quite right (#13990).  Consider:
+
+   data T a = T1 !(F a) | T2 Int
+   data DataConCantHappen -- No constructors
+   type instance F Bool = DataConCantHappen
+
+   f (x::T Bool) = case x of
+                     T1 v -> case (v |> co) of {}
+                     T2 x -> blah
+
+   where co :: F Bool ~ Void
+
+Now T1 is in fact inaccessible: it is a strict constructor and there
+are no inhabitants of (F Bool) = DataConCantHappen.  GHC itself uses
+this a lot in HsSyn to make inactive constructors inaccessible.
+
+However in this example `v` is marked "evaluated" because it is a
+strict field; so the scrutinee responds True to exprIsHNF.  It's
+all fine; but don't complain about exprIsHNF.
+--- End of historical note ---
+
+Note [Case on primitive types]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Suppose we have
+   case x::Int# of { 0# -> e1; 1# -> e2 }
+Is that OK?
+
+We used to think not (because `x` could be 7), and checked that a `case` on a
+primitive type with a large number of possible values (e.g. Int#, Word#...) had
+  * no alternatives (see Note [Empty case alternatives] in GHC.Core), or
+  * a DEFAULT alternative
+The rationale was that we can't reasonably enumerate all possible alternatives
+hence the need for a DEFAULT alternative. Moreover HsToCore introduces a DEFAULT
+alternative to raise a pattern-match error so there must be at least one.
+
+However, since we implemented range analysis (see Note [Value range analysis] in
+GHC.Core.Opt.Range), we're filtering unreachable alternatives, even the DEFAULT one,
+so this check is no longer valid.  E.g. DEFAULT alternative is now removed in:
+  case x .&. 1 of { DEFAULT -> ..; 0 -> ..; 1 -> ..}
+even if we're matching an Int#.
+
 Note [Validating multiplicities in a case]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Suppose 'MkT :: a %m -> T m a'.
