@@ -1,6 +1,4 @@
-[1 of 1] Processing unit
-  Instantiating unit
-  [1 of 1] Compiling A                ( unit/A.hs, T20396.out/unit/A.o )
+[1 of 1] Compiling A                ( unit/A.hs, T20396.out/unit/A.o )[unit]
 
 ==================== Tidy Core ====================
 Result size of Tidy Core

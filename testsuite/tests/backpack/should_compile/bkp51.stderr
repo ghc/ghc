@@ -1,27 +1,20 @@
-[1 of 6] Processing p
-  Instantiating p
-  [1 of 3] Compiling A0               ( p/A0.hs, bkp51.out/p/A0.o )
-  [2 of 3] Compiling A                ( p/A.hs, bkp51.out/p/A.o )
-  [3 of 3] Compiling AA               ( p/AA.hs, bkp51.out/p/AA.o )
-[2 of 6] Processing q
-  [1 of 3] Compiling B[sig]           ( q/B.hsig, nothing )
-  [2 of 3] Compiling C                ( q/C.hs, nothing )
-  [3 of 3] Compiling H[sig]           ( q/H.hsig, nothing )
-[3 of 6] Processing r
-  [1 of 4] Compiling B[sig]           ( r/B.hsig, nothing )
-  [2 of 4] Compiling D                ( r/D.hs, nothing )
-  [3 of 4] Compiling H[sig]           ( r/H.hsig, nothing )
-  [4 of 4] Instantiating q
-[4 of 6] Processing s
-  [1 of 3] Compiling H[sig]           ( s/H.hsig, nothing )
-  [2 of 3] Instantiating r
-  [3 of 3] Compiling E                ( s/E.hs, nothing )
-[5 of 6] Processing t
-  [1 of 4] Compiling H[sig]           ( t/H.hsig, nothing )
-  [2 of 4] Instantiating r
-  [3 of 4] Compiling F                ( t/F.hs, nothing )
-  [4 of 4] Instantiating s
-[6 of 6] Processing u
-  [1 of 3] Compiling H[sig]           ( u/H.hsig, nothing )
-  [2 of 3] Instantiating q
-  [3 of 3] Compiling G                ( u/G.hs, nothing )
+[ 1 of 20] Compiling A0               ( p/A0.hs, bkp51.out/p/A0.o )[p]
+[ 2 of 20] Compiling A                ( p/A.hs, bkp51.out/p/A.o )[p]
+[ 3 of 20] Compiling AA               ( p/AA.hs, bkp51.out/p/AA.o )[p]
+[ 4 of 20] Compiling B[sig]           ( q/B.hsig, nothing )[q]
+[ 5 of 20] Compiling B[sig]           ( r/B.hsig, nothing )[r]
+[ 6 of 20] Compiling C                ( q/C.hs, nothing )[q]
+[ 7 of 20] Compiling D                ( r/D.hs, nothing )[r]
+[ 8 of 20] Compiling H[sig]           ( q/H.hsig, nothing )[q]
+[ 9 of 20] Compiling H[sig]           ( r/H.hsig, nothing )[r]
+[10 of 20] Compiling H[sig]           ( s/H.hsig, nothing )[s]
+[11 of 20] Compiling H[sig]           ( t/H.hsig, nothing )[t]
+[12 of 20] Compiling H[sig]           ( u/H.hsig, nothing )[u]
+[13 of 20] Instantiating q[r]
+[14 of 20] Instantiating q[u]
+[15 of 20] Compiling G                ( u/G.hs, nothing )[u]
+[16 of 20] Instantiating r[s]
+[17 of 20] Compiling E                ( s/E.hs, nothing )[s]
+[18 of 20] Instantiating r[t]
+[19 of 20] Compiling F                ( t/F.hs, nothing )[t]
+[20 of 20] Instantiating s[t]

@@ -1,12 +1,9 @@
-[1 of 3] Processing p
-  [1 of 2] Compiling P                ( p/P.hs, nothing )
-  [2 of 2] Compiling Q[sig]           ( p/Q.hsig, nothing )
-[2 of 3] Processing q
-  Instantiating q
-  [1 of 1] Compiling QMe              ( q/QMe.hs, bkpfail13.out/q/QMe.o )
-[3 of 3] Processing r
-  [1 of 3] Compiling H[sig]           ( r/H.hsig, nothing )
-  [2 of 3] Instantiating p
+[1 of 7] Compiling H[sig]           ( r/H.hsig, nothing )[r]
+[2 of 7] Compiling P                ( p/P.hs, nothing )[p]
+[3 of 7] Compiling P                ( p/P.hs, bkpfail13.out/p/p-JP18zrBng9D18InW3HLslH/P.o )[p[Q=q:QMe]]
+[4 of 7] Compiling Q[sig]           ( p/Q.hsig, nothing )[p]
+[5 of 7] Compiling QMe              ( q/QMe.hs, bkpfail13.out/q/QMe.o )[q]
+[6 of 7] Compiling Q[sig]           ( p/Q.hsig, bkpfail13.out/p/p-JP18zrBng9D18InW3HLslH/Q.o )[p[Q=q:QMe]]
 bkpfail13.bkp:8:9: error: [GHC-11890]
     • Identifier ‘f’ has conflicting definitions in the module
       and its hsig file.
@@ -15,3 +12,4 @@ bkpfail13.bkp:8:9: error: [GHC-11890]
       The two types are different.
     • While checking that ‘q:QMe’ implements signature ‘Q’ in ‘p[Q=q:QMe]’.
 
+[7 of 7] Compiling R                ( r/R.hs, nothing )[r]

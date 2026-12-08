@@ -1,8 +1,7 @@
-[1 of 4] Processing p
-  [1 of 1] Compiling A[sig]           ( p\A.hsig, nothing )
-[2 of 4] Processing q
-  [1 of 3] Compiling A[sig]           ( q\A.hsig, nothing )
-
+[1 of 7] Compiling A[sig]           ( p/A.hsig, nothing )[p]
+[2 of 7] Compiling A                ( pimpl/A.hs, bkpfail31.out/pimpl/A.o )[pimpl]
+[3 of 7] Compiling A[sig]           ( q/A.hsig, nothing )[q]
 <no location info>: error: [GHC-50058]
     The identifier T does not exist in the local signature.
     Suggested fix: Try adding it to the export list of the hsig file.
+

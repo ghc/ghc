@@ -1,31 +1,13 @@
-[1 of 7] Processing p
-  [1 of 1] Compiling A[sig]           ( p/A.hsig, nothing )
-[2 of 7] Processing q1
-  Instantiating q1
-  [1 of 1] Compiling A                ( q1/A.hs, T13140.out/q1/A.o )
-[3 of 7] Processing q2
-  Instantiating q2
-  [1 of 1] Compiling A                ( q2/A.hs, T13140.out/q2/A.o )
-[4 of 7] Processing q3
-  Instantiating q3
-  [1 of 1] Compiling A                ( q3/A.hs, T13140.out/q3/A.o )
-[5 of 7] Processing r
-  Instantiating r
-  [1 of 3] Including p[A=q1:A]
-    Instantiating p[A=q1:A]
-    [1 of 1] Compiling A[sig]           ( p/A.hsig, T13140.out/p/p-BwqqugG2ETwLIwrPGPdl6W/A.o )
-  [2 of 3] Including p[A=q2:A]
-    Instantiating p[A=q2:A]
-    [1 of 1] Compiling A[sig]           ( p/A.hsig, T13140.out/p/p-KZH5iDezOjj6YVcfuBlAG2/A.o )
-  [3 of 3] Including p[A=q3:A]
-    Instantiating p[A=q3:A]
-    [1 of 1] Compiling A[sig]           ( p/A.hsig, T13140.out/p/p-200ijkYDy133WhdgYYHZ24/A.o )
-  [1 of 1] Instantiating p
-[6 of 7] Processing p2
-  [1 of 2] Compiling A[sig]           ( p2/A.hsig, nothing )
-  [2 of 2] Compiling M                ( p2/M.hs, nothing )
-[7 of 7] Processing p3
-  [1 of 4] Compiling A[sig]           ( p3/A.hsig, nothing )
-  [2 of 4] Compiling M2               ( p3/M2.hs, nothing )
-  [3 of 4] Instantiating p
-  [4 of 4] Instantiating p2
+[ 1 of 13] Compiling A[sig]           ( p/A.hsig, nothing )[p]
+[ 2 of 13] Compiling A[sig]           ( p2/A.hsig, nothing )[p2]
+[ 3 of 13] Compiling A[sig]           ( p3/A.hsig, nothing )[p3]
+[ 4 of 13] Compiling A                ( q1/A.hs, T13140.out/q1/A.o )[q1]
+[ 5 of 13] Compiling A[sig]           ( p/A.hsig, T13140.out/p/p-BwqqugG2ETwLIwrPGPdl6W/A.o )[p[A=q1:A]]
+[ 6 of 13] Compiling A                ( q2/A.hs, T13140.out/q2/A.o )[q2]
+[ 7 of 13] Compiling A[sig]           ( p/A.hsig, T13140.out/p/p-KZH5iDezOjj6YVcfuBlAG2/A.o )[p[A=q2:A]]
+[ 8 of 13] Compiling A                ( q3/A.hs, T13140.out/q3/A.o )[q3]
+[ 9 of 13] Compiling A[sig]           ( p/A.hsig, T13140.out/p/p-200ijkYDy133WhdgYYHZ24/A.o )[p[A=q3:A]]
+[10 of 13] Compiling M                ( p2/M.hs, nothing )[p2]
+[11 of 13] Compiling M2               ( p3/M2.hs, nothing )[p3]
+[12 of 13] Instantiating p[p3]
+[13 of 13] Instantiating p2[p3]

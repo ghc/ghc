@@ -1,29 +1,19 @@
-[1 of 6] Processing p
-  [1 of 3] Compiling A[sig]           ( p/A.hsig, nothing )
-  [2 of 3] Compiling B[sig]           ( p/B.hsig, nothing )
-  [3 of 3] Compiling M                ( p/M.hs, nothing )
-[2 of 6] Processing q1
-  [1 of 4] Compiling A[sig]           ( q1/A.hsig, nothing )
-  [2 of 4] Compiling B[sig]           ( q1/B.hsig, nothing )
-  [3 of 4] Instantiating p
-  [4 of 4] Compiling Q                ( q1/Q.hs, nothing )
-[3 of 6] Processing q2
-  [1 of 4] Compiling A[sig]           ( q2/A.hsig, nothing )
-  [2 of 4] Compiling B[sig]           ( q2/B.hsig, nothing )
-  [3 of 4] Instantiating p
-  [4 of 4] Compiling Q                ( q2/Q.hs, nothing )
-[4 of 6] Processing q3
-  [1 of 4] Compiling A[sig]           ( q3/A.hsig, nothing )
-  [2 of 4] Compiling B[sig]           ( q3/B.hsig, nothing )
-  [3 of 4] Instantiating p
-  [4 of 4] Compiling Q                ( q3/Q.hs, nothing )
-[5 of 6] Processing q4
-  [1 of 4] Compiling A[sig]           ( q4/A.hsig, nothing )
-  [2 of 4] Compiling B[sig]           ( q4/B.hsig, nothing )
-  [3 of 4] Instantiating p
-  [4 of 4] Compiling Q                ( q4/Q.hs, nothing )
-[6 of 6] Processing q5
-  [1 of 4] Compiling A[sig]           ( q5/A.hsig, nothing )
-  [2 of 4] Compiling B[sig]           ( q5/B.hsig, nothing )
-  [3 of 4] Instantiating p
-  [4 of 4] Compiling Q                ( q5/Q.hs, nothing )
+[ 1 of 19] Compiling A[sig]           ( p/A.hsig, nothing )[p]
+[ 2 of 19] Compiling A[sig]           ( q1/A.hsig, nothing )[q1]
+[ 3 of 19] Compiling A[sig]           ( q2/A.hsig, nothing )[q2]
+[ 4 of 19] Compiling A[sig]           ( q3/A.hsig, nothing )[q3]
+[ 5 of 19] Compiling A[sig]           ( q4/A.hsig, nothing )[q4]
+[ 6 of 19] Compiling A[sig]           ( q5/A.hsig, nothing )[q5]
+[ 7 of 19] Compiling B[sig]           ( p/B.hsig, nothing )[p]
+[ 8 of 19] Compiling B[sig]           ( q1/B.hsig, nothing )[q1]
+[ 9 of 19] Compiling B[sig]           ( q2/B.hsig, nothing )[q2]
+[10 of 19] Compiling B[sig]           ( q3/B.hsig, nothing )[q3]
+[11 of 19] Compiling B[sig]           ( q4/B.hsig, nothing )[q4]
+[12 of 19] Compiling B[sig]           ( q5/B.hsig, nothing )[q5]
+[13 of 19] Compiling M                ( p/M.hs, nothing )[p]
+[14 of 19] Compiling Q                ( q1/Q.hs, nothing )[q1]
+[15 of 19] Compiling Q                ( q2/Q.hs, nothing )[q2]
+[16 of 19] Compiling Q                ( q3/Q.hs, nothing )[q3]
+[17 of 19] Compiling Q                ( q4/Q.hs, nothing )[q4]
+[18 of 19] Compiling Q                ( q5/Q.hs, nothing )[q5]
+[19 of 19] Instantiating p[q5]

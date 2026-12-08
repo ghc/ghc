@@ -1,17 +1,60 @@
-[1 of 4] Processing user
-  [1 of 2] Compiling Map[sig]         ( user\Map.hsig, nothing )
-  [2 of 2] Compiling User             ( user\User.hs, nothing )
-[2 of 4] Processing ordmap
-  Instantiating ordmap
-  [1 of 1] Compiling Map              ( ordmap\Map.hs, T19244a.out\ordmap\Map.o )
-[3 of 4] Processing eqmap
-  Instantiating eqmap
-  [1 of 1] Compiling Map              ( eqmap\Map.hs, T19244a.out\eqmap\Map.o )
-[4 of 4] Processing main
-  Instantiating main
-  [1 of 2] Including user[Map=ordmap:Map]
-    Instantiating user[Map=ordmap:Map]
-    [1 of 2] Compiling Map[sig]         ( user\Map.hsig, T19244a.out\user\user-GzloW2NeDdA2M0V8qzN4g2\Map.o )
+[1 of 8] Compiling Map              ( eqmap/Map.hs, T19244a.out/eqmap/Map.o )[eqmap]
+[2 of 8] Compiling Map              ( ordmap/Map.hs, T19244a.out/ordmap/Map.o )[ordmap]
+[3 of 8] Compiling Map[sig]         ( user/Map.hsig, nothing )[user]
+[4 of 8] Compiling Map[sig]         ( user/Map.hsig, T19244a.out/user/user-9YyTxEeqz3GG5thfDXwuAf/Map.o )[user[Map=eqmap:Map]]
+T19244a.bkp:28:9: error: [GHC-15843]
+    • Type constructor ‘Map’ has conflicting definitions in the module
+      and its hsig file.
+      Main module: type role Map nominal representational
+                   type Map :: * -> * -> *
+                   newtype Map k a = Assoc [(k, a)]
+        Hsig file: type role Map nominal representational
+                   type Map :: forall {k1} {k2}. k1 -> k2 -> *
+                   data Map k2 a
+      The types have different kinds.
+    • While checking that ‘eqmap:Map’ implements signature ‘Map’ in ‘user[Map=eqmap:Map]’.
+
+T19244a.bkp:29:9: error: [GHC-15843]
+    • Type constructor ‘Key’ has conflicting definitions in the module
+      and its hsig file.
+      Main module: type Key :: * -> Constraint
+                   type Key = GHC.Internal.Classes.Eq
+        Hsig file: type Key :: forall {k}. k -> Constraint
+                   class Key k1
+      The types have different kinds.
+    • While checking that ‘eqmap:Map’ implements signature ‘Map’ in ‘user[Map=eqmap:Map]’.
+
+T19244a.bkp:33:9: error: [GHC-11890]
+    • Identifier ‘empty’ has conflicting definitions in the module
+      and its hsig file.
+      Main module: empty :: Map k a
+        Hsig file: empty ::
+                     forall {k1} {k2} (k3 :: k1) (a :: k2). Map k1 k2 k3 a
+      The two types are different.
+    • While checking that ‘eqmap:Map’ implements signature ‘Map’ in ‘user[Map=eqmap:Map]’.
+
+T19244a.bkp:35:9: error: [GHC-11890]
+    • Identifier ‘lookup’ has conflicting definitions in the module
+      and its hsig file.
+      Main module: lookup ::
+                     GHC.Internal.Classes.Eq k =>
+                     k -> Map k a -> GHC.Internal.Maybe.Maybe a
+        Hsig file: lookup ::
+                     Key (*) k => k -> Map (*) (*) k a -> GHC.Internal.Maybe.Maybe a
+      The two types are different.
+    • While checking that ‘eqmap:Map’ implements signature ‘Map’ in ‘user[Map=eqmap:Map]’.
+
+T19244a.bkp:38:9: error: [GHC-11890]
+    • Identifier ‘insert’ has conflicting definitions in the module
+      and its hsig file.
+      Main module: insert ::
+                     GHC.Internal.Classes.Eq k => k -> a -> Map k a -> Map k a
+        Hsig file: insert ::
+                     Key (*) k => k -> a -> Map (*) (*) k a -> Map (*) (*) k a
+      The two types are different.
+    • While checking that ‘eqmap:Map’ implements signature ‘Map’ in ‘user[Map=eqmap:Map]’.
+
+[5 of 8] Compiling Map[sig]         ( user/Map.hsig, T19244a.out/user/user-GzloW2NeDdA2M0V8qzN4g2/Map.o )[user[Map=ordmap:Map]]
 T19244a.bkp:22:9: error: [GHC-15843]
     • Type constructor ‘Key’ has conflicting definitions in the module
       and its hsig file.
@@ -70,3 +113,4 @@ T19244a.bkp:22:9: error: [GHC-15843]
       The two types are different.
     • While checking that ‘ordmap:Map’ implements signature ‘Map’ in ‘user[Map=ordmap:Map]’.
 
+[6 of 8] Compiling User             ( user/User.hs, nothing )[user]

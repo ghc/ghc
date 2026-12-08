@@ -1,7 +1,15 @@
-[1 of 3] Processing indef
-  [1 of 2] Compiling Abstract[sig]    ( indef/Abstract.hsig, nothing )
-  [2 of 2] Compiling Util             ( indef/Util.hs, nothing )
+[1 of 7] Compiling Abstract[sig]    ( indef/Abstract.hsig, nothing )[indef]
+[2 of 7] Compiling Concrete         ( concrete/Concrete.hs, T15379-DataToTag.out/concrete/Concrete.o )[concrete]
+[3 of 7] Compiling Abstract[sig]    ( indef/Abstract.hsig, T15379-DataToTag.out/indef/indef-K2nm8R1bI7g7EwSw2CpXtN/Abstract.o )[indef[Abstract=concrete:Concrete]]
+T15379-DataToTag.out/indef/indef-K2nm8R1bI7g7EwSw2CpXtN/../Abstract.hi:1:1: error: [GHC-39999]
+    • No instance for ‘GHC.Internal.Magic.DataToTag DataType’
+        arising from attempting to show that
+        instance [safe] GHC.Internal.Magic.DataToTag DataType
+          -- Defined at T15379-DataToTag.bkp:15:15
+        is provided by ‘concrete:Concrete’
+    • While checking that ‘concrete:Concrete’ implements signature ‘Abstract’ in ‘indef[Abstract=concrete:Concrete]’.
 
+[4 of 7] Compiling Util             ( indef/Util.hs, nothing )[indef]
 T15379-DataToTag.bkp:23:34: error: [GHC-43085]
     • Overlapping instances for DataToTag DataType
         arising from a use of ‘dataToTag#’
@@ -15,3 +23,4 @@ T15379-DataToTag.bkp:23:34: error: [GHC-43085]
       In the expression: I# (dataToTag# v)
       In the first argument of ‘print’, namely
         ‘[I# (dataToTag# v) | v <- sampleVals]’
+

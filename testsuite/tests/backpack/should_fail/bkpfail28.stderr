@@ -1,18 +1,14 @@
-[1 of 3] Processing p
-  [1 of 1] Compiling A[sig]           ( p\A.hsig, nothing )
-[2 of 3] Processing q
-  [1 of 1] Compiling A[sig]           ( q\A.hsig, nothing )
-[3 of 3] Processing r
-  [1 of 4] Compiling A[sig]           ( r\A.hsig, nothing )
-  [2 of 4] Compiling R                ( r\R.hs, nothing )
-
+[1 of 6] Compiling A[sig]           ( p/A.hsig, nothing )[p]
+[2 of 6] Compiling A[sig]           ( q/A.hsig, nothing )[q]
+[3 of 6] Compiling A[sig]           ( r/A.hsig, nothing )[r]
+[4 of 6] Compiling R                ( r/R.hs, nothing )[r]
 bkpfail28.bkp:19:13: error: [GHC-43085]
     • Overlapping instances for Show (K a) arising from a use of ‘show’
       Matching instances:
         instance [safe] Read a => Show (K a)
           -- Defined at bkpfail28.bkp:12:18
         instance [safe] Show a => Show (K a)
-          -- Defined at bkpfail28.bkp:12:18
+          -- Defined at bkpfail28.bkp:8:18
     • In the expression: show
       In an equation for ‘f’: f = show
 
@@ -22,8 +18,9 @@ bkpfail28.bkp:21:13: error: [GHC-43085]
         instance [safe] Read a => Show (K a)
           -- Defined at bkpfail28.bkp:12:18
         instance [safe] Show a => Show (K a)
-          -- Defined at bkpfail28.bkp:12:18
+          -- Defined at bkpfail28.bkp:8:18
     • In the expression: show
       In an equation for ‘g’: g = show
-  [3 of 4] Instantiating p
-  [4 of 4] Instantiating q
+
+[5 of 6] Instantiating p[r]
+[6 of 6] Instantiating q[r]

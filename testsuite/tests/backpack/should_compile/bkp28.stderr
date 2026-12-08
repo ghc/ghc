@@ -1,9 +1,5 @@
-[1 of 3] Processing i
-  Instantiating i
-  [1 of 1] Compiling I                ( i/I.hs, bkp28.out/i/I.o )
-[2 of 3] Processing p
-  [1 of 1] Compiling A[sig]           ( p/A.hsig, nothing )
-[3 of 3] Processing q
-  [1 of 3] Compiling A[sig]           ( q/A.hsig, nothing )
-  [2 of 3] Compiling B                ( q/B.hs, nothing )
-  [3 of 3] Instantiating p
+[1 of 5] Compiling I                ( i/I.hs, bkp28.out/i/I.o )[i]
+[2 of 5] Compiling A[sig]           ( p/A.hsig, nothing )[p]
+[3 of 5] Compiling A[sig]           ( q/A.hsig, nothing )[q]
+[4 of 5] Compiling B                ( q/B.hs, nothing )[q]
+[5 of 5] Instantiating p[q]
