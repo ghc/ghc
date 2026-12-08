@@ -802,7 +802,7 @@ downsweepRule env demand query =
     Instantiate home_uid iud -> do
       let inst_of = instUnitInstanceOf iud
       if inst_of `Set.member` hsc_all_home_unit_ids (ds_hsc_env env)
-        -- Instantiating a home unit (Backpack): its signatures are checked
+        -- For Backpack, instantiating a home unit: its signatures are checked
         -- against, so they have to be visited.
         then for_ (instUnitInsts iud) $ \ (req, _) ->
                demand (Resolve inst_of (generatedImport LookupUser req))
@@ -865,9 +865,9 @@ resolveDownsweepImport env home_uid lkp
     classify :: FindResult -> FinderM ImportResolution
     classify = \case
       Found location mod
-        -- A module of a home unit, as that home unit itself sees it. Another
-        -- (Backpack) instantiation of a home unit is an instantiation like any
-        -- other.
+        -- A module of a home unit, as that home unit itself sees it. (For
+        -- Backpack, another instantiation of a home unit is an instantiation
+        -- like any other.)
         | moduleUnitId mod `Set.member` hsc_all_home_unit_ids hsc_env
         , isHomeModule (ue_unitHomeUnit (moduleUnitId mod) (hsc_unit_env hsc_env)) mod
         -> home_module location mod
@@ -880,7 +880,7 @@ resolveDownsweepImport env home_uid lkp
            -- Not found. If it is TRULY not found at all, we'll error when we
            -- actually try to compile.
 
-    -- The home module that an instantiated (Backpack) module is an
+    -- For Backpack, the home module that an instantiated module is an
     -- instantiation of.
     home_source :: ModLocation -> Module -> Maybe (ModNodeKeyWithUid, OsPath)
     home_source location mod
@@ -1299,7 +1299,7 @@ instantiationNodes uid unit_state = map (uid,) iuids_to_check
     iuids_to_check =
       nubSort $ concatMap goUnitId $
         map fst (explicitUnits unit_state)
-        -- Home units we depend on may be (Backpack) instantiated too.
+        -- For Backpack, home units we depend on may be instantiated too.
         ++ concatMap (map fst) (nonDetEltsUniqMap (homeUnitDepViews unit_state))
      where
       goUnitId uid =

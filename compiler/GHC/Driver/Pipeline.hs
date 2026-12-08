@@ -412,7 +412,7 @@ link' hsc_env batch_attempt_linking mHscMessager hpt
         -- know which packages are actually needed at the runtime stage.
         -- The other home units we depend on are linked in too: their modules
         -- (but not Backpack signatures, which have no code), and the packages
-        -- they depend on. Indefinite (Backpack) units have no code at all.
+        -- they depend on. For Backpack, indefinite units have no code at all.
         let hug = hsc_HUG hsc_env
             home_uid = homeUnitId_ dflags
             dep_hpts =

@@ -391,7 +391,7 @@ lookupTypeInPTE hsc_env pte name = ty
              Just hm -> pure $! lookupNameEnv (md_types (hm_details hm)) name
              Nothing -> pure $! lookupNameEnv pte name
 
--- | Whether the module is one of another indefinite (Backpack) home unit, as
+-- | For Backpack: whether the module is one of another indefinite home unit, as
 -- that unit has it. Such a module is in terms of that unit's holes, while we
 -- see it in terms of ours: so we must instantiate it (in the EPS), rather than
 -- take what the home unit has.
