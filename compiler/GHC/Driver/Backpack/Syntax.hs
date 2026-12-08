@@ -9,7 +9,6 @@ module GHC.Driver.Backpack.Syntax (
     LHsModuleSubst,
     HsModuleId(..),
     LHsModuleId,
-    HsComponentId(..),
     LHsUnit, HsUnit(..),
     LHsUnitDecl, HsUnitDecl(..),
     IncludeDecl(..),
@@ -24,9 +23,7 @@ import GHC.Types.SrcLoc
 import GHC.Types.SourceFile
 
 import GHC.Unit.Types
-import GHC.Unit.Info
 
-import GHC.Utils.Outputable
 
 {-
 ************************************************************************
@@ -35,14 +32,6 @@ import GHC.Utils.Outputable
 *                                                                      *
 ************************************************************************
 -}
-
-data HsComponentId = HsComponentId {
-    hsPackageName :: PackageName,
-    hsComponentId :: UnitId
-    }
-
-instance Outputable HsComponentId where
-    ppr (HsComponentId _pn cid) = ppr cid -- todo debug with pn
 
 data HsUnitId n = HsUnitId (Located n) [LHsModuleSubst n]
 type LHsUnitId n = Located (HsUnitId n)

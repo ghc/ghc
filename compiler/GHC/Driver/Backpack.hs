@@ -106,33 +106,19 @@ doBackpack [src_filename] = do
     case unP parseBackpack (initParserState (initParserOpts dflags) buf loc) of
         PFailed pst -> throwErrors sec (GhcPsMessage <$> getPsErrorMessages pst)
         POk _ pkgname_bkp -> do
-            -- OK, so we have an LHsUnit PackageName, but we want an
-            -- LHsUnit HsComponentId.  So let's rename it.
             hsc_env <- getSession
-            let bkp = renameHsUnits (hsc_units hsc_env) (bkpPackageNameMap pkgname_bkp) pkgname_bkp
-                units = bkpHomeUnits (hsc_units hsc_env) bkp
+            let units = bkpHomeUnits (hsc_units hsc_env) pkgname_bkp
             unit_index <- liftIO $ hscUnitIndex hsc_env
             case NE.nonEmpty units of
               Nothing -> return ()
               Just ne_units -> do
-                setHomeUnits $ fmap (\u -> (src_filename, bkpUnitDynFlags unit_index (hsc_units hsc_env) dflags u)) ne_units
+                setHomeUnits $ fmap (\u -> (src_filename, bkpUnitDynFlags unit_index dflags u)) ne_units
                 hsc_env' <- getSession
                 mod_graph <- liftIO $ bkpModuleGraph hsc_env' src_filename units
                 ok <- load' noIfaceCache LoadAllTargets mkUnknownDiagnostic (Just batchMultiMsg) mod_graph
                 when (failed ok) (liftIO $ exitWith (ExitFailure 1))
 doBackpack _ =
     throwGhcException (CmdLineError "--backpack can only process a single file")
-
-computeUnitId :: LHsUnit HsComponentId -> (UnitId, [(ModuleName, Module)])
-computeUnitId (L _ unit) = (cid, [ (r, mkHoleModule r) | r <- reqs ])
-  where
-    cid = hsComponentId (unLoc (hsunitName unit))
-    reqs = uniqDSetToList (unionManyUniqDSets (map (get_reqs . unLoc) (hsunitBody unit)))
-    get_reqs (DeclD HsSrcFile _ _) = emptyUniqDSet
-    get_reqs (DeclD HsBootFile _ _) = emptyUniqDSet
-    get_reqs (DeclD HsigFile (L _ modname) _) = unitUniqDSet modname
-    get_reqs (IncludeD (IncludeDecl (L _ hsuid) _ _)) =
-        unitFreeModuleHoles (convertHsComponentId hsuid)
 
 -- | The kinds of home units made from a Backpack file.
 data BkpUnitKind
@@ -151,7 +137,9 @@ data BkpHomeUnit = BkpHomeUnit
     { bhu_kind   :: BkpUnitKind
     , bhu_cid    :: UnitId
     , bhu_insts  :: [(ModuleName, Module)]
-    , bhu_source :: LHsUnit HsComponentId
+    , bhu_deps   :: [(Unit, ModRenaming)]
+      -- ^ The units it depends on, with its instantiation filled in
+    , bhu_source :: LHsUnit PackageName
     }
 
 -- | The unit id of the home unit.
@@ -159,23 +147,56 @@ bhuUnitId :: BkpHomeUnit -> UnitId
 bhuUnitId u
   | BkpDefinite <- bhu_kind u
   , not (null (bhu_insts u))
-  = newUnitId (bhu_cid u) (Just (mkInstantiatedUnitHash (bhu_cid u) (bhu_insts u)))
+  = instantiatedUnitId (bhu_cid u) (bhu_insts u)
   | otherwise
   = bhu_cid u
 
+-- | The unit id we compile a definite instantiation as.
+instantiatedUnitId :: UnitId -> [(ModuleName, Module)] -> UnitId
+instantiatedUnitId cid insts =
+    UnitId (concatFS [unitIdFS cid, fsLit "+", mkInstantiatedUnitHash cid insts])
+
 -- | The home units to build from a Backpack file: one for each of its units,
 -- plus one for each instantiation that a definite unit needs compiled.
-bkpHomeUnits :: UnitState -> [LHsUnit HsComponentId] -> [BkpHomeUnit]
+bkpHomeUnits :: UnitState -> [LHsUnit PackageName] -> [BkpHomeUnit]
 bkpHomeUnits unit_state bkp = go Set.empty (map top bkp)
   where
-    table = Map.fromList [ (hsComponentId (unLoc (hsunitName (unLoc u))), u) | u <- bkp ]
+    -- A package name names a unit of the file, or else a package.
+    resolve :: PackageName -> UnitId
+    resolve pn@(PackageName fs)
+      | Map.member (UnitId fs) local = UnitId fs
+      | Just cid <- lookupPackageName unit_state pn = cid
+      | otherwise = pprPanic "no package name" (ppr pn)
+
+    -- The units of the file, by unit id (the same as their package name).
+    local = Map.fromList [ (UnitId fs, u) | u@(L _ HsUnit { hsunitName = L _ (PackageName fs) }) <- bkp ]
 
     top lunit =
-      let (cid, insts) = computeUnitId lunit
+      let cid = resolve (unLoc (hsunitName (unLoc lunit)))
+          insts = [ (r, mkHoleModule r) | r <- uniqDSetToList (requirements (unLoc lunit)) ]
           kind | not (null insts)            = BkpIndefinite
                | cid == UnitId (fsLit "main") = BkpExe
                | otherwise                    = BkpDefinite
-      in BkpHomeUnit kind cid insts lunit
+      in homeUnit kind cid insts lunit
+
+    homeUnit kind cid insts lunit = BkpHomeUnit
+      { bhu_kind   = kind
+      , bhu_cid    = cid
+      , bhu_insts  = insts
+        -- NB: include signature dependencies ONLY when typechecking.
+        -- If we're compiling, it's not necessary to recursively
+        -- compile a signature since it isn't going to produce
+        -- any object files.
+      , bhu_deps   = [ (renameHoleUnit unit_state (listToUFM insts) dep, rn)
+                     | (dep, rn) <- hsunitDeps resolve (kind == BkpIndefinite) (unLoc lunit) ]
+      , bhu_source = lunit
+      }
+
+    requirements unit = unionManyUniqDSets (map (get_reqs . unLoc) (hsunitBody unit))
+    get_reqs (DeclD HsigFile (L _ modname) _) = unitUniqDSet modname
+    get_reqs (DeclD _ _ _) = emptyUniqDSet
+    get_reqs (IncludeD (IncludeDecl (L _ hsuid) _ _)) =
+        unitFreeModuleHoles (convertHsUnitId resolve hsuid)
 
     go _ [] = []
     go seen (u : us)
@@ -186,22 +207,13 @@ bkpHomeUnits unit_state bkp = go Set.empty (map top bkp)
     instantiated u
       | BkpIndefinite <- bhu_kind u = []
       | otherwise =
-          [ BkpHomeUnit BkpDefinite (instUnitInstanceOf i) (instUnitInsts i) (source (instUnitInstanceOf i))
-          | (VirtUnit i, _) <- bhuDeps unit_state u ]
+          [ homeUnit BkpDefinite cid (instUnitInsts i) (source cid)
+          | (VirtUnit i, _) <- bhu_deps u
+          , let cid = instUnitInstanceOf i ]
 
-    source cid = case Map.lookup cid table of
+    source cid = case Map.lookup cid local of
         Nothing -> pprPanic "missing needed dependency" (ppr cid)
         Just lunit -> lunit
-
--- | The units the home unit depends on, with their instantiations filled in.
-bhuDeps :: UnitState -> BkpHomeUnit -> [(Unit, ModRenaming)]
-bhuDeps unit_state u =
-    [ (renameHoleUnit unit_state (listToUFM (bhu_insts u)) dep, rn)
-      -- NB: include signature dependencies ONLY when typechecking.
-      -- If we're compiling, it's not necessary to recursively
-      -- compile a signature since it isn't going to produce
-      -- any object files.
-    | (dep, rn) <- hsunitDeps (bhu_kind u == BkpIndefinite) (unLoc (bhu_source u)) ]
 
 -- | Compute the dependencies with instantiations of a syntactic
 -- HsUnit; e.g., wherever you see @dependency p[A=<A>]@ in a
@@ -210,11 +222,11 @@ bhuDeps unit_state u =
 -- include @dependency signature@ declarations in this calculation.
 --
 -- Invariant: this NEVER returns UnitId.
-hsunitDeps :: Bool {- include sigs -} -> HsUnit HsComponentId -> [(Unit, ModRenaming)]
-hsunitDeps include_sigs unit = concatMap get_dep (hsunitBody unit)
+hsunitDeps :: (PackageName -> UnitId) -> Bool {- include sigs -} -> HsUnit PackageName -> [(Unit, ModRenaming)]
+hsunitDeps resolve include_sigs unit = concatMap get_dep (hsunitBody unit)
   where
     get_dep (L _ (IncludeD (IncludeDecl (L _ hsuid) mb_lrn is_sig)))
-        | include_sigs || not is_sig = [(convertHsComponentId hsuid, go mb_lrn)]
+        | include_sigs || not is_sig = [(convertHsUnitId resolve hsuid, go mb_lrn)]
         | otherwise = []
       where
         go Nothing = ModRenaming True []
@@ -225,8 +237,8 @@ hsunitDeps include_sigs unit = concatMap get_dep (hsunitBody unit)
     get_dep _ = []
 
 -- | The flags of a home unit, as a package manager would have passed them.
-bkpUnitDynFlags :: UnitIndex -> UnitState -> DynFlags -> BkpHomeUnit -> DynFlags
-bkpUnitDynFlags unit_index unit_state dflags u = dflags
+bkpUnitDynFlags :: UnitIndex -> DynFlags -> BkpHomeUnit -> DynFlags
+bkpUnitDynFlags unit_index dflags u = dflags
     { backend = case kind of
                     BkpIndefinite -> noBackend
                     _             -> backend dflags
@@ -267,7 +279,7 @@ bkpUnitDynFlags unit_index unit_state dflags u = dflags
     -- Clear the import path so we don't accidentally grab anything
     , importPaths = []
     -- Synthesize the flags
-    , packageFlags = packageFlags dflags ++ map dep_flag (bhuDeps unit_state u)
+    , packageFlags = packageFlags dflags ++ map dep_flag (bhu_deps u)
     }
   where
     kind  = bhu_kind u
@@ -291,77 +303,23 @@ bkpUnitDynFlags unit_index unit_state dflags u = dflags
     dep_flag (dep, rn) =
       let dep' = case dep of
             VirtUnit i | kind /= BkpIndefinite
-              -> RealUnit (Definite (bhuUnitId (BkpHomeUnit BkpDefinite (instUnitInstanceOf i) (instUnitInsts i) (bhu_source u))))
+              -> RealUnit (Definite (instantiatedUnitId (instUnitInstanceOf i) (instUnitInsts i)))
             _ -> unwireUnit unit_index dep
       in ExposePackage
            (showSDoc dflags (text "-unit-id" <+> ppr dep' <+> ppr rn))
            (UnitIdArg dep') rn
 
 -- ----------------------------------------------------------------------------
--- Conversion from PackageName to HsComponentId
+-- Conversion of the syntax of units
 
-type PackageNameMap a = UniqFM PackageName a
+convertHsUnitId :: (PackageName -> UnitId) -> HsUnitId PackageName -> Unit
+convertHsUnitId resolve (HsUnitId (L _ pn) subst)
+    = mkVirtUnit (resolve pn)
+        [ (modname, convertHsModuleId resolve m) | L _ (L _ modname, L _ m) <- subst ]
 
--- For now, something really simple, since we're not actually going
--- to use this for anything
-unitDefines :: LHsUnit PackageName -> (PackageName, HsComponentId)
-unitDefines (L _ HsUnit{ hsunitName = L _ pn@(PackageName fs) })
-    = (pn, HsComponentId pn (UnitId fs))
-
-bkpPackageNameMap :: [LHsUnit PackageName] -> PackageNameMap HsComponentId
-bkpPackageNameMap units = listToUFM (map unitDefines units)
-
-renameHsUnits :: UnitState -> PackageNameMap HsComponentId -> [LHsUnit PackageName] -> [LHsUnit HsComponentId]
-renameHsUnits pkgstate m units = map (fmap renameHsUnit) units
-  where
-
-    renamePackageName :: PackageName -> HsComponentId
-    renamePackageName pn =
-        case lookupUFM m pn of
-            Nothing ->
-                case lookupPackageName pkgstate pn of
-                    Nothing -> error "no package name"
-                    Just cid -> HsComponentId pn cid
-            Just hscid -> hscid
-
-    renameHsUnit :: HsUnit PackageName -> HsUnit HsComponentId
-    renameHsUnit u =
-        HsUnit {
-            hsunitName = fmap renamePackageName (hsunitName u),
-            hsunitBody = map (fmap renameHsUnitDecl) (hsunitBody u)
-        }
-
-    renameHsUnitDecl :: HsUnitDecl PackageName -> HsUnitDecl HsComponentId
-    renameHsUnitDecl (DeclD a b c) = DeclD a b c
-    renameHsUnitDecl (IncludeD idecl) =
-        IncludeD IncludeDecl {
-            idUnitId = fmap renameHsUnitId (idUnitId idecl),
-            idModRenaming = idModRenaming idecl,
-            idSignatureInclude = idSignatureInclude idecl
-        }
-
-    renameHsUnitId :: HsUnitId PackageName -> HsUnitId HsComponentId
-    renameHsUnitId (HsUnitId ln subst)
-        = HsUnitId (fmap renamePackageName ln) (map (fmap renameHsModuleSubst) subst)
-
-    renameHsModuleSubst :: HsModuleSubst PackageName -> HsModuleSubst HsComponentId
-    renameHsModuleSubst (lk, lm)
-        = (lk, fmap renameHsModuleId lm)
-
-    renameHsModuleId :: HsModuleId PackageName -> HsModuleId HsComponentId
-    renameHsModuleId (HsModuleVar lm) = HsModuleVar lm
-    renameHsModuleId (HsModuleId luid lm) = HsModuleId (fmap renameHsUnitId luid) lm
-
-convertHsComponentId :: HsUnitId HsComponentId -> Unit
-convertHsComponentId (HsUnitId (L _ hscid) subst)
-    = mkVirtUnit (hsComponentId hscid) (map (convertHsModuleSubst . unLoc) subst)
-
-convertHsModuleSubst :: HsModuleSubst HsComponentId -> (ModuleName, Module)
-convertHsModuleSubst (L _ modname, L _ m) = (modname, convertHsModuleId m)
-
-convertHsModuleId :: HsModuleId HsComponentId -> Module
-convertHsModuleId (HsModuleVar (L _ modname)) = mkHoleModule modname
-convertHsModuleId (HsModuleId (L _ hsuid) (L _ modname)) = mkModule (convertHsComponentId hsuid) modname
+convertHsModuleId :: (PackageName -> UnitId) -> HsModuleId PackageName -> Module
+convertHsModuleId _ (HsModuleVar (L _ modname)) = mkHoleModule modname
+convertHsModuleId resolve (HsModuleId (L _ hsuid) (L _ modname)) = mkModule (convertHsUnitId resolve hsuid) modname
 
 {-
 ************************************************************************
@@ -421,7 +379,7 @@ bkpModuleGraph hsc_env bkp_filename units = do
     unitSummaries u = do
       let unit_hsc_env = hscSetActiveUnitId (bhuUnitId u) hsc_env
           unit = unLoc (bhu_source u)
-          pn = hsPackageName (unLoc (hsunitName unit))
+          pn = unLoc (hsunitName unit)
 
       --  1. Create a HsSrcFile/HsigFile summary for every
       --  explicitly mentioned module/signature.
@@ -573,9 +531,3 @@ hsModuleToModSummary hsc_env pn hsc_src modname
 
     return ms
 
--- | Create a new, externally provided hashed unit id from
--- a hash.
-newUnitId :: UnitId -> Maybe FastString -> UnitId
-newUnitId uid mhash = case mhash of
-   Nothing   -> uid
-   Just hash -> UnitId (concatFS [unitIdFS uid, fsLit "+", hash])
