@@ -29,6 +29,7 @@ import GHC.Driver.Session
 import GHC.Driver.Ppr
 import GHC.Driver.Messager ( Messager, showModuleIndex )
 import GHC.Driver.Make
+import GHC.Driver.Downsweep
 import GHC.Driver.Env
 import GHC.Driver.Errors
 import GHC.Driver.Errors.Types
@@ -61,6 +62,7 @@ import GHC.Unit
 import GHC.Unit.Env
 import GHC.Unit.External
 import GHC.Unit.Finder
+import GHC.Unit.Finder.Types ( knownHomeModulesOfSummaries )
 import GHC.Unit.Module.Graph
 import GHC.Unit.Module.ModSummary
 import GHC.Types.UnresolvedImport
@@ -85,7 +87,7 @@ import Data.IORef
 import Data.Map (Map)
 import qualified Data.Map as Map
 import qualified Data.Set as Set
-import GHC.Types.Error (mkUnknownDiagnostic)
+import GHC.Types.Error (mkUnknownDiagnostic, unionManyMessages)
 import qualified GHC.Unit.Home.Graph as HUG
 import GHC.Unit.Home.ModInfo
 import GHC.Unit.Home.PackageTable
@@ -735,15 +737,16 @@ convertHsModuleId (HsModuleId (L _ hsuid) (L _ modname)) = mkModule (convertHsCo
 ************************************************************************
 -}
 
--- | This is our version of GHC.Driver.Make.downsweep, but with a few modifications:
+-- | Build the module graph of a unit.
 --
---  1. Every module is required to be mentioned, so we don't do any funny
---     business with targets or recursively grabbing dependencies.  (We
---     could support this in principle).
---  2. We support inline modules, whose summary we have to synthesize ourself.
+-- Inline modules have no file of their own, so we summarise them (and
+-- synthesise a summary for each requirement without a signature) ourselves.
+-- The general downsweep is then seeded with these summaries, and works out the
+-- rest of the graph: the edges between modules, and the instantiation and
+-- unit nodes.
 --
--- We don't bother trying to support GHC.Driver.Make for now, it's more trouble
--- than it's worth for inline modules.
+-- Every module is required to be mentioned in the unit, so the summaries
+-- double as the known home modules, and nothing is looked for on disk.
 hsunitModuleGraph :: Bool -> HsUnit HsComponentId -> BkpM ModuleGraph
 hsunitModuleGraph do_link unit = do
     hsc_env <- getSession
@@ -751,48 +754,61 @@ hsunitModuleGraph do_link unit = do
     let decls = hsunitBody unit
         pn = hsPackageName (unLoc (hsunitName unit))
         home_unit = hsc_home_unit hsc_env
-
-        sig_keys = flip map (homeUnitInstantiations home_unit) $ \(mod_name, _) -> NodeKey_Module (ModNodeKeyWithUid (GWIB mod_name NotBoot) (homeUnitId home_unit))
-        keys = [NodeKey_Module (ModNodeKeyWithUid gwib (homeUnitId home_unit)) | (DeclD hsc_src lmodname _) <- map unLoc decls, let gwib = GWIB (unLoc lmodname) (hscSourceToIsBoot hsc_src) ]
+        home_uid = homeUnitId home_unit
 
     --  1. Create a HsSrcFile/HsigFile summary for every
     --  explicitly mentioned module/signature.
     let get_decl (L _ (DeclD hsc_src lmodname hsmod)) =
-          Just <$> summariseDecl pn hsc_src lmodname hsmod (keys ++ sig_keys)
+          Just <$> hsModuleToModSummary pn hsc_src (unLoc lmodname) hsmod
         get_decl _ = return Nothing
-    nodes <- mapMaybeM get_decl decls
+    decl_summaries <- mapMaybeM get_decl decls
 
     --  2. For each hole which does not already have an hsig file,
     --  create an "empty" hsig file to induce compilation for the
     --  requirement.
     let hsig_set = Set.fromList
-          [ moduleNodeInfoModuleName ms
-          | ModuleNode _ ms <- nodes
-          , moduleNodeInfoHscSource ms == Just HsigFile
+          [ ms_mod_name ms
+          | ms <- decl_summaries
+          , ms_hsc_src ms == HsigFile
           ]
-    req_nodes <- fmap catMaybes . forM (homeUnitInstantiations home_unit) $ \(mod_name, _) ->
+    req_summaries <- fmap catMaybes . forM (homeUnitInstantiations home_unit) $ \(mod_name, _) ->
         if Set.member mod_name hsig_set
             then return Nothing
             else fmap Just $ summariseRequirement pn mod_name
-    let inodes = instantiationNodes (homeUnitId $ hsc_home_unit hsc_env) (hsc_units hsc_env)
-    -- TODO: Backpack mode does not properly support ExternalPackage nodes yet
-    -- Module nodes do not get given package dependencies (see hsModuleToModSummary).
-    let home_uid = homeUnitId $ hsc_home_unit hsc_env
-    let pkg_nodes =  nubOrd $ map (\(_, iud) -> UnitNode { un_home_uid = home_uid, un_deps = [], un_uid = instUnitInstanceOf iud }) inodes
-    let graph_nodes = nodes ++ req_nodes ++ (map (uncurry InstantiationNode) $ inodes) ++ pkg_nodes
-        key_nodes = map mkNodeKey graph_nodes
-        all_nodes = graph_nodes ++ [LinkNode key_nodes (homeUnitId $ hsc_home_unit hsc_env) | do_link]
+    let summaries = decl_summaries ++ req_summaries
+
     -- This error message is not very good but .bkp mode is just for testing so
     -- better to be direct rather than pretty.
+    let keys = map msKey summaries
     when
-      (length key_nodes /= length (nubOrd key_nodes))
-      (pprPanic "Duplicate nodes keys in backpack file" (ppr key_nodes))
+      (length keys /= length (nubOrd keys))
+      (pprPanic "Duplicate nodes keys in backpack file" (ppr keys))
 
-    -- 3. Return the kaboodle
-    return $ mkModuleGraph $ all_nodes
+    --  3. Downsweep from the summaries.
+    let prior = Map.fromList
+          [ ((home_uid, path), (ms, SummFresh))
+          | ms <- summaries
+          , Just path <- [ml_hs_file_ospath (ms_location ms)] ]
+        env = DownsweepEnv
+          { ds_hsc_env   = hsc_env
+          , ds_mode      = DownsweepUseCompile (knownHomeModulesOfSummaries summaries)
+          , ds_prior     = prior
+          , ds_excl_mods = []
+          }
+    (errs, nodes, _) <- liftIO $
+      downsweepFromRootNodes env emptyDownsweepCache
+        (mempty { dr_summarise = Map.keys prior })
+    let sec = initSourceErrorContext (hsc_dflags hsc_env)
+    unless (null errs) $
+      liftIO $ throwErrors sec (GhcDriverMessage <$> unionManyMessages errs)
+
+    let link_nodes = [ LinkNode (map mkNodeKey nodes) home_uid | do_link ]
+
+    -- 4. Return the kaboodle
+    return $ mkModuleGraph $ nodes ++ link_nodes
 
 
-summariseRequirement :: PackageName -> ModuleName -> BkpM ModuleGraphNode
+summariseRequirement :: PackageName -> ModuleName -> BkpM ModSummary
 summariseRequirement pn mod_name = do
     hsc_env <- getSession
     let dflags = hsc_dflags hsc_env
@@ -844,29 +860,19 @@ summariseRequirement pn mod_name = do
         ms_hspp_opts = dflags,
         ms_hspp_buf = Nothing
         }
-    let nodes = [mkModuleEdge NormalLevel (NodeKey_Module (ModNodeKeyWithUid (GWIB mn NotBoot) (homeUnitId home_unit))) | mn <- extra_sig_imports ]
-    return (ModuleNode nodes (ModuleNodeCompile ms))
-
-summariseDecl :: PackageName
-              -> HscSource
-              -> Located ModuleName
-              -> Located (HsModule GhcPs)
-              -> [NodeKey]
-              -> BkpM ModuleGraphNode
-summariseDecl pn hsc_src (L _ modname) hsmod home_keys = hsModuleToModSummary home_keys pn hsc_src modname hsmod
+    return ms
 
 -- | Up until now, GHC has assumed a single compilation target per source file.
 -- Backpack files with inline modules break this model, since a single file
 -- may generate multiple output files.  How do we decide to name these files?
 -- Should there only be one output file? This function our current heuristic,
 -- which is we make a "fake" module and use that.
-hsModuleToModSummary :: [NodeKey]
-                     -> PackageName
+hsModuleToModSummary :: PackageName
                      -> HscSource
                      -> ModuleName
                      -> Located (HsModule GhcPs)
-                     -> BkpM ModuleGraphNode
-hsModuleToModSummary home_keys pn hsc_src modname
+                     -> BkpM ModSummary
+hsModuleToModSummary pn hsc_src modname
                      hsmod = do
     let imps = hsmodImports (unLoc hsmod)
     hsc_env <- getSession
@@ -898,8 +904,6 @@ hsModuleToModSummary home_keys pn hsc_src modname
               (mkUnresolvedImports dflags modname imps)
 
     extra_sig_imports <- liftIO $ findExtraSigImports hsc_env hsc_src modname
-
-    inst_deps <- liftIO $ implicitRequirementsShallow hsc_env (map unLoc textual_imports)
 
     let this_mod = mkHomeModule (hsc_home_unit hsc_env) modname
     let ms = ModSummary {
@@ -933,18 +937,7 @@ hsModuleToModSummary home_keys pn hsc_src modname
             ms_hie_date = hie_timestamp
           }
 
-    -- Now, what are the dependencies.
-    let inst_nodes = map NodeKey_Unit inst_deps
-        mod_nodes  =
-          -- hs-boot edge
-          [k | k <- [NodeKey_Module (ModNodeKeyWithUid (GWIB (ms_mod_name ms) IsBoot) (moduleUnitId this_mod))], NotBoot == isBootSummary ms,  k `elem` home_keys ] ++
-          -- Normal edges
-          [ k | L _ e <- ms_imps ms
-              , let k = NodeKey_Module (ModNodeKeyWithUid (GWIB (ui_mod_name e) (ui_boot e)) (moduleUnitId this_mod))
-              , k `elem` home_keys ]
-
-
-    return (ModuleNode (map mkNormalEdge (mod_nodes ++ inst_nodes)) (ModuleNodeCompile ms))
+    return ms
 
 -- | Create a new, externally provided hashed unit id from
 -- a hash.
