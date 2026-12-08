@@ -1348,11 +1348,13 @@ case-of-known-constructor:
 Kind coercions are usually reflexive, so this MRefl path is the hot one.
 The benefit comes entirely from the downstream consumers of the result.
 
-Why not just make interestingArg regard an evaluated (OtherCon []) argument as
-interesting?  Because in exactly the same situation it causes useless
-inlining: see `maMB` in test T18140, where the arguments come from strict
-fields and the result goes into a constructor field.  See (IA2) in
-Note [Interesting arguments] in GHC.Core.Opt.Simplify.Utils.
+An evaluated (OtherCon []) argument such as `kco` is now somewhat interesting
+(it is an EvaldArg), but only weakly so, and not at all in some contexts, so
+it is not a reliable way to get these functions inlined.  See (IA2) in
+Note [Interesting arguments] in GHC.Core.Opt.Simplify.Utils, and `maMB` in
+test T18140 for why it can't be made more interesting.  (Now that EvaldArg
+exists, the INLINE pragmas may no longer be necessary; that has not been
+checked.)
 
 Being tiny, these functions cost little to inline even when nothing is known
 about the argument.  Without these pragmas, tests T9872{a,b,c,d} and
