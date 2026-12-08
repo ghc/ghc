@@ -379,7 +379,7 @@ downsweepInteractiveImports hsc_env ic = unsafeInterleaveIO $ do
         direct_edges ++
         [ mkModuleEdge lvl target
         | (lvl, lkp) <- lookups
-        , Just target <- [ downsweepEdgeTarget answers home_uid lkp ] ]
+        , target <- downsweepEdgeTargets answers home_uid lkp ]
       interactive_key = moduleToMnk (icInteractiveModule ic) NotBoot
       -- No sensible value for ModLocation.. if you hit this panic then you
       -- probably need to add proper support for modules without any source
@@ -489,7 +489,10 @@ data ImportResolution
   -- | A module of an external unit.
   | ResolvedExternal !UnitId
   -- | A module of a Backpack instantiation.
-  | ResolvedInstantiation !InstantiatedUnit
+  --
+  -- When the instantiated unit is a home unit, this also gives the home module
+  -- being instantiated (and its source file), which must be compiled first.
+  | ResolvedInstantiation !InstantiatedUnit !(Maybe (ModNodeKeyWithUid, OsPath))
   -- | The import leads nowhere, and so contributes no edge.
   --
   -- If it is truly not found at all, we will error when we actually try to
@@ -794,7 +797,13 @@ downsweepRule env demand query =
       return $ AnswerInline deps
 
     Instantiate home_uid iud -> do
-      demand (UnitDeps home_uid (instUnitInstanceOf iud))
+      let inst_of = instUnitInstanceOf iud
+      if inst_of `Set.member` hsc_all_home_unit_ids (ds_hsc_env env)
+        -- Instantiating a home unit: its signatures are checked against, so
+        -- they have to be visited.
+        then for_ (instUnitInsts iud) $ \ (req, _) ->
+               demand (Resolve inst_of (generatedImport LookupUser req))
+        else demand (UnitDeps home_uid inst_of)
       -- An instantiation node depends on the home unit's implementation of each
       -- hole it fills, so those modules have to be visited too.
       for_ (uniqDSetToList (instUnitHoles iud)) $ \ hole ->
@@ -811,7 +820,9 @@ demandResolution demand home_uid = \case
   ResolvedHome key path     -> demand $ Summarise (mnkUnitId key) path
   ResolvedFixed key         -> demand $ Fixed key
   ResolvedExternal uid      -> demand $ UnitDeps home_uid uid
-  ResolvedInstantiation iud -> demand $ Instantiate home_uid iud
+  ResolvedInstantiation iud mb_src -> do
+    demand $ Instantiate home_uid iud
+    for_ mb_src $ \ (key, path) -> demand $ Summarise (mnkUnitId key) path
   ResolvedNotFound          -> return ()
 
 -- | The imports a module node has an edge for: the module's own imports, plus
@@ -851,16 +862,29 @@ resolveDownsweepImport env home_uid lkp
     classify :: FindResult -> FinderM ImportResolution
     classify = \case
       Found location mod
+        -- A module of a home unit, as that home unit itself sees it. Another
+        -- instantiation of a home unit is an instantiation like any other.
         | moduleUnitId mod `Set.member` hsc_all_home_unit_ids hsc_env
+        , isHomeModule (ue_unitHomeUnit (moduleUnitId mod) (hsc_unit_env hsc_env)) mod
         -> home_module location mod
         | VirtUnit iud <- moduleUnit mod
         , not (isHomeModule home_unit mod)
-        -> pure $ ResolvedInstantiation iud
+        -> pure $ ResolvedInstantiation iud (home_source location mod)
         | otherwise
         -> pure $ ResolvedExternal (moduleUnitId mod)
       _ -> pure ResolvedNotFound
            -- Not found. If it is TRULY not found at all, we'll error when we
            -- actually try to compile.
+
+    -- The home module that an instantiated module is an instantiation of.
+    home_source :: ModLocation -> Module -> Maybe (ModNodeKeyWithUid, OsPath)
+    home_source location mod
+      | DownsweepUseCompile {} <- ds_mode env
+      , moduleUnitId mod `Set.member` hsc_all_home_unit_ids hsc_env
+      , Just path <- ml_hs_file_ospath location
+      = Just (ModNodeKeyWithUid (GWIB (moduleName mod) (ui_boot lkp)) (moduleUnitId mod), path)
+      | otherwise
+      = Nothing
 
     home_module :: ModLocation -> Module -> FinderM ImportResolution
     home_module location mod = case ds_mode env of
@@ -934,28 +958,31 @@ externalUnitDepends (DownsweepEnv { ds_hsc_env = hsc_env }) home_uid uid =
 -- * Projecting the module graph
 --------------------------------------------------------------------------------
 
--- | The graph node an import resolved to (if any).
-downsweepEdgeTarget :: DownsweepAnswers -> UnitId -> UnresolvedImport PkgQual -> Maybe NodeKey
-downsweepEdgeTarget answers home_uid lkp =
+-- | The graph nodes an import resolved to.
+downsweepEdgeTargets :: DownsweepAnswers -> UnitId -> UnresolvedImport PkgQual -> [NodeKey]
+downsweepEdgeTargets answers home_uid lkp =
   case lookupDMap (Resolve home_uid lkp) answers of
-    Nothing -> Nothing
+    Nothing -> []
     Just (Identity resolution) -> case resolution of
-      ResolvedNotFound          -> Nothing
-      ResolvedExternal uid      -> Just (NodeKey_ExternalUnit uid)
-      ResolvedInstantiation iud -> Just (NodeKey_Unit iud)
+      ResolvedNotFound          -> []
+      ResolvedExternal uid      -> [NodeKey_ExternalUnit uid]
+      ResolvedInstantiation iud mb_src ->
+        NodeKey_Unit iud : maybe [] (uncurry home_target) mb_src
       ResolvedFixed key         ->
         -- Only emit an edge if the target node actually materialised
         -- (the interface file of a 'Fixed' node might turn out not to exist,
         -- e.g. due to the self-boot check).
         case lookupDMap (Fixed key) answers of
           Just (Identity (Just {}))
-            -> Just (NodeKey_Module key)
-          _ -> Nothing
-      ResolvedHome key path     ->
+            -> [NodeKey_Module key]
+          _ -> []
+      ResolvedHome key path     -> home_target key path
+  where
+    home_target key path =
         case lookupDMap (Summarise (mnkUnitId key) path) answers of
           Just (Identity (SummariseFound ms)) | msKey ms == key
-            -> Just (NodeKey_Module (msKey ms))
-          _ -> Nothing
+            -> [NodeKey_Module (msKey ms)]
+          _ -> []
 
 -- | Build the module graph out of the final 'DownsweepAnswers'.
 moduleGraphFromDownsweepAnswers
@@ -995,8 +1022,7 @@ moduleGraphFromDownsweepAnswers base answers =
       | ((uid, _), SummariseFound ms) <- Map.toList summaries
       , let edges = [ mkModuleEdge (ui_level imp) target
                     | imp <- moduleEdgeImports ms
-                    , Just target <-
-                        [ downsweepEdgeTarget answers uid imp ] ]
+                    , target <- downsweepEdgeTargets answers uid imp ]
       ]
 
     -- There may be duplicate nodes for a single key (e.g. duplicate root

@@ -60,6 +60,7 @@ import GHC.Data.FastString.Env (emptyFsEnv, lookupFsEnv, extendFsEnv)
 
 import GHC.Driver.Env
 import GHC.Driver.Config.Finder
+import GHC.Driver.DynFlags (ModRenaming(..))
 
 import GHC.Linker.Types
 
@@ -354,7 +355,7 @@ findImportedModuleNoHsc fc fopts ue home_module_name_providers_map mb_home_unit 
                           NoPackage (panic "findImportedModule: no home-unit")
 
     home_pkg_import :: (UnitId, FinderOpts) -> FinderM FindResult
-    home_pkg_import = findHomeUnitDepModule fc ue home_module_name_providers_map scope mod_name
+    home_pkg_import = findHomeUnitDepModule fc ue home_module_name_providers_map unit_state scope mod_name
 
     pkg_import :: FinderM FindResult
     pkg_import = findExposedPackageModule fopts unit_state scope mod_name mb_pkg
@@ -460,8 +461,39 @@ homeUnitDepsFinderOpts ue home_module_name_providers_map unit_state mod_name =
                                 (homeUnitDepends unit_state)
     ]
 
--- | Search for @mod_name@ in the given home unit.
+-- | Search for @mod_name@ in the given home unit, as the requesting home unit
+-- (whose unit state is given) sees it: see 'homeUnitDepViews'.
 findHomeUnitDepModule
+  :: FinderCache
+  -> UnitEnv
+  -> HomeModuleNameProvidersMap
+  -> UnitState
+  -> ModuleLookupScope
+  -> ModuleName
+  -> (UnitId, FinderOpts)
+  -> FinderM FindResult
+findHomeUnitDepModule fc ue home_module_name_providers_map unit_state scope mod_name (uid, opts) =
+  case lookupUniqMap (homeUnitDepViews unit_state) uid of
+    Nothing    -> findHomeUnitDepModuleAsIs fc ue home_module_name_providers_map scope mod_name (uid, opts)
+    Just views ->
+      case [ (unit, from) | (unit, rn) <- views, from <- renamedFrom rn ] of
+        []      -> pure (mkHomeHidden uid)
+        c : cs  -> foldr1 orIfNotFound (fmap view_from (c :| cs))
+  where
+    -- The names in the home unit that are visible as @mod_name@.
+    renamedFrom (ModRenaming expose_all rns) =
+      [ from | (from, to) <- rns, to == mod_name ] ++ [ mod_name | expose_all ]
+
+    -- Find the module under its own name, then give it the unit (and name)
+    -- we see it as.
+    view_from (unit, from) = do
+      res <- findHomeUnitDepModuleAsIs fc ue home_module_name_providers_map scope from (uid, opts)
+      pure $ case res of
+        Found loc m -> Found loc (mkModule unit (moduleName m))
+        other       -> other
+
+-- | Search for @mod_name@ in the given home unit, as that unit is.
+findHomeUnitDepModuleAsIs
   :: FinderCache
   -> UnitEnv
   -> HomeModuleNameProvidersMap
@@ -469,7 +501,7 @@ findHomeUnitDepModule
   -> ModuleName
   -> (UnitId, FinderOpts)
   -> FinderM FindResult
-findHomeUnitDepModule fc ue home_module_name_providers_map scope mod_name (uid, opts)
+findHomeUnitDepModuleAsIs fc ue home_module_name_providers_map scope mod_name (uid, opts)
     -- If the module is reexported, then look for it as if it was from the
     -- perspective of the package which reexports it.
     | Just real_mod_name
@@ -507,7 +539,7 @@ findHomeModuleAmongDeps fc fopts ue home_module_name_providers_map mb_home_unit 
         Just home_unit -> findHomeModule fc fopts home_unit mod_name
         Nothing        -> pure $
                           NoPackage (panic "findHomeModuleAmongDeps: no home-unit")
-    home_pkg_import = findHomeUnitDepModule fc ue home_module_name_providers_map scope mod_name
+    home_pkg_import = findHomeUnitDepModule fc ue home_module_name_providers_map unit_state scope mod_name
 
     unit_state = case homeUnitId <$> mb_home_unit of
         Nothing           -> ue_homeUnitState ue

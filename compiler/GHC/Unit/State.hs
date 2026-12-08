@@ -397,6 +397,12 @@ data UnitState = UnitState {
 
   homeUnitDepends    :: Set UnitId,
 
+  -- | How each home unit we depend on was named by our flags: possibly
+  -- instantiated (@-unit-id p[A=<A>]@), and possibly with its modules
+  -- thinned or renamed. A home unit may be named more than once. A home unit
+  -- missing from this map is seen as it is, with all its modules.
+  homeUnitDepViews   :: UniqMap UnitId [(Unit, ModRenaming)],
+
   -- | This is a full map from 'ModuleName' to all modules which may possibly
   -- be providing it.  These providers may be hidden (but we'll still want
   -- to report them in error messages), or it may be an ambiguous import.
@@ -437,6 +443,7 @@ emptyUnitState = UnitState {
     preloadUnits   = [],
     explicitUnits  = [],
     homeUnitDepends = Set.empty,
+    homeUnitDepViews = emptyUniqMap,
     moduleNameProvidersMap       = emptyUniqMap,
     pluginModuleNameProvidersMap = emptyUniqMap,
     requirementContext           = emptyUniqMap,
@@ -660,19 +667,6 @@ applyPackageFlag prec_map pkg_map unusable no_hide_others pkgs vm flag =
            reqs | UnitIdArg orig_uid <- arg = collectHoles orig_uid
                 | otherwise                 = emptyUniqMap
 
-           collectHoles uid = case uid of
-             HoleUnit       -> emptyUniqMap
-             RealUnit {}    -> emptyUniqMap -- definite units don't have holes
-             VirtUnit indef ->
-                  let local = [ unitUniqMap
-                                  (moduleName mod)
-                                  (Set.singleton $ Module indef mod_name)
-                              | (mod_name, mod) <- instUnitInsts indef
-                              , isHoleModule mod ]
-                      recurse = [ collectHoles (moduleUnit mod)
-                                | (_, mod) <- instUnitInsts indef ]
-                  in plusUniqMapListWith Set.union $ local ++ recurse
-
            uv = UnitVisibility
                 { uv_expose_all = b
                 , uv_renamings = rns
@@ -815,6 +809,9 @@ mkUnitState logger unit_index cfg = do
       text "package flags" <+> ppr other_flags
 
   let home_unit_deps = selectHomeUnits (unitConfigHomeUnits cfg) hpt_flags
+      home_unit_dep_views = listToUniqMap_C (flip (++))
+        [ (toUnitId uid, [(uid, rn)])
+        | ExposePackage _ (UnitIdArg uid) rn <- hpt_flags ]
 
   -- Merge databases together, without checking validity
   (pkg_map1, prec_map) <- mergeDatabases logger dbs
@@ -942,8 +939,11 @@ mkUnitState logger unit_index cfg = do
   -- look for nested unit IDs that are directly fed holes: the requirements
   -- of those units are precisely the ones we need to track
   let explicit_pkgs = [(k, uv_explicit v) | (k, v) <- nonDetUniqMapToList vis_map]
+      -- Requirements are inherited from home units we depend on too.
+      home_reqs = [ collectHoles uid | ExposePackage _ (UnitIdArg uid) _ <- hpt_flags ]
       req_ctx = mapUniqMap (Set.toList)
-              $ plusUniqMapListWith Set.union (map uv_requirements (nonDetEltsUniqMap vis_map))
+              $ plusUniqMapListWith Set.union
+              $ map uv_requirements (nonDetEltsUniqMap vis_map) ++ home_reqs
 
 
   --
@@ -982,6 +982,7 @@ mkUnitState logger unit_index cfg = do
          { preloadUnits                 = dep_preload
          , explicitUnits                = explicit_pkgs
          , homeUnitDepends              = home_unit_deps
+         , homeUnitDepViews             = home_unit_dep_views
          , unitInfoMap                  = pkg_db
          , trustedUnits                 = trustUnitsOverlay `extendForWireMap` wired_map
          , moduleNameProvidersMap       = mod_map
@@ -1294,3 +1295,22 @@ instUnitToUnit iuid =
     -- VirtUnit, they won't compare equal; only
     -- after improvement will the equality hold.
     VirtUnit iuid
+
+-- | The requirements that depending on a unit imposes on us.
+--
+-- If a user says @-unit-id p[A=<A>]@, whatever our signature A is, it must
+-- fulfill all of @p[A=<A>]:A@'s requirements. This computes, for each of our
+-- holes, what we inherit.
+collectHoles :: Unit -> UniqMap ModuleName (Set InstantiatedModule)
+collectHoles uid = case uid of
+  HoleUnit       -> emptyUniqMap
+  RealUnit {}    -> emptyUniqMap -- definite units don't have holes
+  VirtUnit indef ->
+       let local = [ unitUniqMap
+                       (moduleName mod)
+                       (Set.singleton $ Module indef mod_name)
+                   | (mod_name, mod) <- instUnitInsts indef
+                   , isHoleModule mod ]
+           recurse = [ collectHoles (moduleUnit mod)
+                     | (_, mod) <- instUnitInsts indef ]
+       in plusUniqMapListWith Set.union $ local ++ recurse
