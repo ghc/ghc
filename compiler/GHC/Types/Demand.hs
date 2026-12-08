@@ -50,7 +50,7 @@ module GHC.Types.Demand (
     Divergence(..), topDiv, botDiv, exnDiv, lubDivergence, isDeadEndDiv,
 
     -- * Demand environments
-    DmdEnv(..), addVarDmdEnv, mkTermDmdEnv, nopDmdEnv, plusDmdEnv, plusDmdEnvs,
+    DmdKey, DmdEnv(..), addVarDmdEnv, mkTermDmdEnv, nopDmdEnv, plusDmdEnv, plusDmdEnvs,
     lubDmdEnv, multDmdEnv, reuseEnv,
 
     -- * Demand types
@@ -85,9 +85,8 @@ module GHC.Types.Demand (
 
 import GHC.Prelude
 
-import GHC.Types.Var
-import GHC.Types.Var.Env
 import GHC.Types.Unique.FM
+import GHC.Types.Unique ( Unique )
 import GHC.Types.Basic
 import GHC.Data.Maybe   ( orElse )
 
@@ -1828,7 +1827,12 @@ a consequence of fixed-point iteration, it's not important that they agree.
 --   * Saying whether or not evaluation would surely diverge ('de_div')
 --
 -- See Note [Demand env Equality].
-data DmdEnv = DE { de_fvs :: !(VarEnv Demand), de_div :: !Divergence }
+data DmdEnv = DE { de_fvs :: !(UniqFM DmdKey Demand), de_div :: !Divergence }
+
+-- | The domain of a 'DmdEnv': the key of a variable.
+-- It is usually the 'Unique' of the variable, but not always;
+-- see Note [Shadowing in the demand analyser] in "GHC.Core.Opt.DmdAnal".
+type DmdKey = Unique
 
 instance Eq DmdEnv where
   DE fv1 div1 == DE fv2 div2
@@ -1837,11 +1841,11 @@ instance Eq DmdEnv where
       canonicalise div fv = filterUFM (/= defaultFvDmd div) fv
 
 mkEmptyDmdEnv :: Divergence -> DmdEnv
-mkEmptyDmdEnv div = DE emptyVarEnv div
+mkEmptyDmdEnv div = DE emptyUFM div
 
 -- | Build a potentially terminating 'DmdEnv' from a finite map that says what
 -- has been evaluated so far
-mkTermDmdEnv :: VarEnv Demand -> DmdEnv
+mkTermDmdEnv :: UniqFM DmdKey Demand -> DmdEnv
 mkTermDmdEnv fvs = DE fvs topDiv
 
 nopDmdEnv :: DmdEnv
@@ -1856,25 +1860,25 @@ exnDmdEnv = mkEmptyDmdEnv exnDiv
 combineDmdEnv :: (Demand -> Demand -> Demand) -> DmdEnv -> DmdEnv -> DmdEnv
 combineDmdEnv f (DE fv1 d1) (DE fv2 d2)
   -- See Note [Demand env Equality]
-  = DE (plusVarEnv_CD f fv1 (defaultFvDmd d1) fv2 (defaultFvDmd d2))
+  = DE (plusUFM_CD f fv1 (defaultFvDmd d1) fv2 (defaultFvDmd d2))
        (lubDivergence d1 d2)
 
 lubDmdEnv :: DmdEnv -> DmdEnv -> DmdEnv
 lubDmdEnv = combineDmdEnv lubDmd
 
-addVarDmdEnv :: DmdEnv -> Id -> Demand -> DmdEnv
-addVarDmdEnv env@(DE fvs div) id dmd
-  = DE (extendVarEnv fvs id (dmd `plusDmd` lookupDmdEnv env id)) div
+addVarDmdEnv :: DmdEnv -> DmdKey -> Demand -> DmdEnv
+addVarDmdEnv env@(DE fvs div) key dmd
+  = DE (addToUFM fvs key (dmd `plusDmd` lookupDmdEnv env key)) div
 
 plusDmdEnv :: DmdEnv -> DmdEnv -> DmdEnv
 plusDmdEnv (DE fv1 d1) (DE fv2 d2)
   -- In contrast to Note [Asymmetry of plusDmdType], this function is symmetric.
-  | isEmptyVarEnv fv2, defaultFvDmd d2 == absDmd
+  | isNullUFM fv2, defaultFvDmd d2 == absDmd
   = DE fv1 (d1 `plusDivergence` d2) -- a very common case that is much more efficient
-  | isEmptyVarEnv fv1, defaultFvDmd d1 == absDmd
+  | isNullUFM fv1, defaultFvDmd d1 == absDmd
   = DE fv2 (d1 `plusDivergence` d2) -- another very common case that is much more efficient
   | otherwise
-  = DE (plusVarEnv_CD plusDmd fv1 (defaultFvDmd d1) fv2 (defaultFvDmd d2))
+  = DE (plusUFM_CD plusDmd fv1 (defaultFvDmd d1) fv2 (defaultFvDmd d2))
        (d1 `plusDivergence` d2)
 
 -- | 'DmdEnv' is a monoid via 'plusDmdEnv' and 'nopDmdEnv'; this is its 'msum'
@@ -1884,17 +1888,17 @@ plusDmdEnvs = foldl1WithDefault' nopDmdEnv plusDmdEnv
 multDmdEnv :: Card -> DmdEnv -> DmdEnv
 multDmdEnv C_11 env          = env
 multDmdEnv C_00 _            = nopDmdEnv
-multDmdEnv n    (DE fvs div) = DE (mapVarEnv (multDmd n) fvs) (multDivergence n div)
+multDmdEnv n    (DE fvs div) = DE (mapUFM (multDmd n) fvs) (multDivergence n div)
 
 reuseEnv :: DmdEnv -> DmdEnv
 reuseEnv = multDmdEnv C_1N
 
-lookupDmdEnv :: DmdEnv -> Id -> Demand
+lookupDmdEnv :: DmdEnv -> DmdKey -> Demand
 -- See Note [Default demand on free variables and arguments]
-lookupDmdEnv (DE fv div) id = lookupVarEnv fv id `orElse` defaultFvDmd div
+lookupDmdEnv (DE fv div) key = lookupUFM fv key `orElse` defaultFvDmd div
 
-delDmdEnv :: DmdEnv -> Id -> DmdEnv
-delDmdEnv (DE fv div) id = DE (fv `delVarEnv` id) div
+delDmdEnv :: DmdEnv -> DmdKey -> DmdEnv
+delDmdEnv (DE fv div) key = DE (fv `delFromUFM` key) div
 
 -- | Characterises how an expression
 --
@@ -2003,19 +2007,19 @@ multDmdType n    (DmdType fv args)
     DmdType (multDmdEnv n fv)
             (strictMap (multDmd n) args)
 
-peelFV :: DmdType -> Var -> (DmdType, Demand)
-peelFV (DmdType fv ds) id = -- pprTrace "rfv" (ppr id <+> ppr dmd $$ ppr fv)
-                            (DmdType fv' ds, dmd)
+peelFV :: DmdType -> DmdKey -> (DmdType, Demand)
+peelFV (DmdType fv ds) key = -- pprTrace "rfv" (ppr key <+> ppr dmd $$ ppr fv)
+                             (DmdType fv' ds, dmd)
   where
   -- Force these arguments so that old `Env` is not retained.
-  !fv' = fv `delDmdEnv` id
-  !dmd = lookupDmdEnv fv id
+  !fv' = fv `delDmdEnv` key
+  !dmd = lookupDmdEnv fv key
 
 addDemand :: Demand -> DmdType -> DmdType
 addDemand dmd (DmdType fv ds) = DmdType fv (dmd:ds)
 
-findIdDemand :: DmdType -> Var -> Demand
-findIdDemand (DmdType fv _) id = lookupDmdEnv fv id
+findIdDemand :: DmdType -> DmdKey -> Demand
+findIdDemand (DmdType fv _) key = lookupDmdEnv fv key
 
 -- | When e is evaluated after executing an IO action that may throw a precise
 -- exception, we act as if there is an additional control flow path that is
@@ -2047,7 +2051,7 @@ gets reached.  For example, we don't want to be strict in the strict free
 variables of 'rhs'.
 
 So we have the simple definition
-  deferAfterPreciseException = lubDmdType (DmdType (DE emptyVarEnv exnDiv) [])
+  deferAfterPreciseException = lubDmdType (DmdType (DE emptyUFM exnDiv) [])
 
 Historically, when we had `lubBoxity = _unboxedWins` (see Note [unboxedWins]),
 we had a more complicated definition for deferAfterPreciseException to make sure
@@ -2100,7 +2104,7 @@ The Eq instance of DmdEnv must reflect that, otherwise we can get into monotonic
 issues during fixed-point iteration ({x->A} /= {} /= {x->A} /= ...).
 It does so by filtering out any default FV demands prior to comparing 'de_fvs'.
 
-Note that 'lubDmdEnv' maintains this kind of equality by using 'plusVarEnv_CD',
+Note that 'lubDmdEnv' maintains this kind of equality by using 'plusUFM_CD',
 involving 'defaultFvDmd' for any entries present in one 'de_fvs' but not the
 other.
 
@@ -2342,7 +2346,7 @@ dmdSigDmdEnv :: DmdSig -> DmdEnv
 dmdSigDmdEnv (DmdSig (DmdType env _)) = env
 
 hasDemandEnvSig :: DmdSig -> Bool
-hasDemandEnvSig = not . isEmptyVarEnv . de_fvs . dmdSigDmdEnv
+hasDemandEnvSig = not . isNullUFM . de_fvs . dmdSigDmdEnv
 
 botSig :: DmdSig
 botSig = DmdSig botDmdType
@@ -2391,7 +2395,7 @@ isDeadEndAppSig (DmdSig (DmdType env ds)) n
   = isDeadEndDiv (de_div env) && not (lengthExceeds ds n)
 
 trimBoxityDmdEnv :: DmdEnv -> DmdEnv
-trimBoxityDmdEnv (DE fvs div) = DE (mapVarEnv trimBoxity fvs) div
+trimBoxityDmdEnv (DE fvs div) = DE (mapUFM trimBoxity fvs) div
 
 trimBoxityDmdType :: DmdType -> DmdType
 trimBoxityDmdType (DmdType env ds) =
@@ -2904,9 +2908,9 @@ instance Binary Divergence where
       _ -> pprPanic "Binary:Divergence" (ppr (fromIntegral h :: Int))
 
 instance Binary DmdEnv where
-  -- Ignore VarEnv when spitting out the DmdType
+  -- Ignore the DmdEnv fvs when spitting out the DmdType
   put_ bh (DE _ d) = put_ bh d
-  get bh = DE emptyVarEnv <$> get bh
+  get bh = DE emptyUFM <$> get bh
 
 instance Binary DmdType where
   put_ bh (DmdType fv ds) = put_ bh fv *> put_ bh ds
