@@ -36,6 +36,8 @@ import GHC.Types.Var
 import GHC.Types.Id( idType )
 import GHC.Types.Unique.DSet
 import qualified Data.Set as Set
+import GHC.Unit.Module.ModSummary ( ms_unitid, ms_hsc_src )
+import GHC.Unit.Module.Graph ( mgModSummaries )
 import GHC.Types.UnresolvedImport ( UnresolvedImport )
 import GHC.Types.Name.Shape
 import GHC.Types.PkgQual
@@ -566,10 +568,14 @@ mergeSignatures
         --
         gen_subst (nsubst,oks,ifaces) (imod@(Module iuid _), ireq_iface) = do
             let insts = instUnitInsts iuid
-                isFromSignaturePackage =
-                    let inst_uid = instUnitInstanceOf iuid
-                        pkg = unsafeLookupUnitId unit_state inst_uid
-                    in null (unitExposedModules pkg)
+                isFromSignaturePackage
+                    -- A home unit exposes its modules (but not its signatures).
+                    | inst_uid `Set.member` hsc_all_home_unit_ids hsc_env
+                    = not $ any (\ms -> ms_unitid ms == inst_uid && ms_hsc_src ms == HsSrcFile)
+                                (mgModSummaries (hsc_mod_graph hsc_env))
+                    | otherwise
+                    = null (unitExposedModules (unsafeLookupUnitId unit_state inst_uid))
+                  where inst_uid = instUnitInstanceOf iuid
             -- 3(a). Rename the exports according to how the dependency
             -- was instantiated.  The resulting export list will be accurate
             -- except for exports *from the signature itself* (which may

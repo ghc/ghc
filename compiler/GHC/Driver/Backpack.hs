@@ -49,6 +49,7 @@ import GHC.Types.SourceError
 import GHC.Types.SourceFile
 import GHC.Types.Unique.FM
 import GHC.Types.Unique.DSet
+import GHC.Types.Unique.Set ( mkUniqSet )
 
 import GHC.Utils.Outputable
 import GHC.Utils.Fingerprint
@@ -252,6 +253,9 @@ bkpUnitDynFlags unit_index dflags u = dflags
     -- Unset output-file for units we only type-check
     , outputFile_    = if indefinite then Nothing else outputFile_ dflags
     , dynOutputFile_ = if indefinite then Nothing else dynOutputFile_ dflags
+    -- Like a package manager, we do not expose our signatures to the units
+    -- that depend on us.
+    , hiddenModules = mkUniqSet (map fst insts)
     -- Clear the import path so we don't accidentally grab anything
     , importPaths = []
     -- Synthesize the flags

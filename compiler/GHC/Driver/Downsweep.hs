@@ -1020,6 +1020,9 @@ moduleGraphFromDownsweepAnswers hsc_env base answers =
     insts     =              [  (home, iu )     | Instantiate home iu :=> _          <- entries ]
 
     module_nodes :: [(NodeKey, ModuleGraphNode)]
+    summaries_by_key :: Map.Map ModNodeKeyWithUid ModSummary
+    summaries_by_key = Map.fromList [ (msKey ms, ms) | SummariseFound ms <- Map.elems summaries ]
+
     module_nodes =
       [ ( NodeKey_Module (msKey ms), ModuleNode edges (ModuleNodeCompile ms) )
       | ((uid, _), SummariseFound ms) <- Map.toList summaries
@@ -1046,11 +1049,21 @@ moduleGraphFromDownsweepAnswers hsc_env base answers =
         | Just impl <- [lookup (ms_mod_name ms) (homeUnitInstantiations_ (ms_hspp_opts ms))]
         , not (isHoleModule impl) ]
         ++
-        [ sig_key req_name (instUnitInstanceOf iuid)
+        concat
+        [ sig_key req_name (instUnitInstanceOf iuid) : merged_holes iuid req_name
         | Module iuid req_name <- requirementMerges unit_state (ms_mod_name ms) ]
       | otherwise
       = []
       where
+        -- Merging in a home unit's signature also needs our signatures for the
+        -- holes it imports, according to how they are instantiated. (Their
+        -- own merges take care of what those need in turn.)
+        merged_holes iuid req_name =
+          [ sig_key (moduleName hole) (ms_unitid ms)
+          | Just req_ms <- [Map.lookup (ModNodeKeyWithUid (GWIB req_name NotBoot) (instUnitInstanceOf iuid)) summaries_by_key]
+          , L _ imp <- ms_imps req_ms
+          , Just hole <- [lookup (ui_mod_name imp) (instUnitInsts iuid)]
+          , isHoleModule hole ]
         unit_state = HUG.homeUnitEnv_units (ue_findHomeUnitEnv (ms_unitid ms) (hsc_unit_env hsc_env))
         sig_key mod_name uid = NodeKey_Module (ModNodeKeyWithUid (GWIB mod_name NotBoot) uid)
 
