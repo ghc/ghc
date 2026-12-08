@@ -865,9 +865,9 @@ resolveDownsweepImport env home_uid lkp
     classify :: FindResult -> FinderM ImportResolution
     classify = \case
       Found location mod
-        -- A module of a home unit, as that home unit itself sees it. (For
+        -- A module of a home unit, as that home unit itself sees it. For
         -- Backpack, another instantiation of a home unit is an instantiation
-        -- like any other.)
+        -- like any other.
         | moduleUnitId mod `Set.member` hsc_all_home_unit_ids hsc_env
         , isHomeModule (ue_unitHomeUnit (moduleUnitId mod) (hsc_unit_env hsc_env)) mod
         -> home_module location mod
