@@ -1,4 +1,4 @@
-{-# Language ScopedTypeVariables #-}
+{-# Language ScopedTypeVariables, RankNTypes, TypeApplications #-}
 module Main where
 
 import Prelude
@@ -31,8 +31,11 @@ test dir' = do
   deleter <- forkIO (getChanContents maybeDelete >>= mapM_ (recycle availableNames))
   closer <- forkIO (getChanContents toClose >>= mapM_ (keepClosing availableNames))
   resultMVar <- newEmptyMVar
-  openingThread <- keepOpening availableNames toClose maybeDelete `forkFinally`
-                      putMVar resultMVar
+  -- The opening thread must stay masked outside of 'restore'. Otherwise an
+  -- Interrupt that arrives after the last openFile escapes the catch.
+  openingThread <- uninterruptibleMask_ $ forkIOWithUnmask $ \unmask ->
+    try @SomeException (keepOpening unmask availableNames toClose maybeDelete)
+      >>= putMVar resultMVar
   interrupter <- forkIO $ forever $ do
     threadDelay (10^3)
     throwTo openingThread Interrupt
@@ -45,9 +48,9 @@ test dir' = do
   either throwIO (const $ putStrLn "No failures observed - success") result
 
 
-keepOpening :: Chan FilePath -> Chan (Handle, FilePath) -> Chan FilePath -> IO ()
-keepOpening availableNames toClose maybeDelete =
-  uninterruptibleMask $ \ restore -> do
+keepOpening :: (forall a. IO a -> IO a)
+            -> Chan FilePath -> Chan (Handle, FilePath) -> Chan FilePath -> IO ()
+keepOpening restore availableNames toClose maybeDelete = do
     filepaths <- take n <$> getChanContents availableNames
     forM_ filepaths $ \filepath -> do
       --now <- getCurrentTime
