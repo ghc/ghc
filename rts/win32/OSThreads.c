@@ -516,7 +516,7 @@ waitConditionTimedRelative ( Condition* pCond, Mutex* pMut, Time timeout )
 {
   // If we pass a timeout of 0 SleepConditionVariableSRW will return immediately
   // https://docs.microsoft.com/en-us/windows/win32/api/synchapi/nf-synchapi-sleepconditionvariablesrw
-  DWORD ms = (DWORD)stg_min(1, TimeToMS(timeout));
+  DWORD ms = (DWORD)stg_max(1, TimeToMS(timeout));
   BOOL res = SleepConditionVariableSRW(pCond, pMut, ms, 0);
   if (res) {
     return true; // success
