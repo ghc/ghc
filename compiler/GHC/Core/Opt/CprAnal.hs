@@ -35,11 +35,8 @@ import GHC.Core.Seq
 import GHC.Core.TyCon
 import GHC.Core.Opt.WorkWrap.Utils
 
-import GHC.Data.Graph.UnVar -- for UnVarSet
-
 import GHC.Utils.Outputable
 import GHC.Utils.Misc
-import GHC.Utils.Panic
 import GHC.Utils.Logger  ( Logger, putDumpFileMaybe, DumpFormat (..) )
 
 import Data.List ( mapAccumL )
@@ -196,7 +193,8 @@ cprAnalTopBind :: AnalEnv
 cprAnalTopBind env (NonRec id rhs)
   = (env', NonRec id' rhs')
   where
-    (id', rhs', env') = cprAnalBind env id rhs
+    (id', rhs', sig) = cprAnalBind env id rhs
+    env'             = extendSigEnv env id sig
 
 cprAnalTopBind env (Rec pairs)
   = (env', Rec pairs')
@@ -263,8 +261,9 @@ cprAnal' env (Case scrut case_bndr ty alts)
 cprAnal' env (Let (NonRec id rhs) body)
   = (body_ty, Let (NonRec id' rhs') body')
   where
-    (id', rhs', env') = cprAnalBind env id rhs
-    (body_ty, body')  = cprAnal env' body
+    (id', rhs', sig) = cprAnalBind env id rhs
+    env'             = extendSigEnv env id sig
+    (body_ty, body') = cprAnal env' body
 
 cprAnal' env (Let (Rec pairs) body)
   = body_ty `seq` (body_ty, Let (Rec pairs') body')
@@ -341,29 +340,38 @@ cprTransform :: AnalEnv               -- ^ The analysis environment
              -> [(CprType, CoreArg)]  -- ^ info about incoming /value/ arguments
              -> CprType               -- ^ The demand type of the application
 cprTransform env id args
-  -- Any local binding, except for data structure bindings
-  -- See Note [Efficient Top sigs in SigEnv]
-  | Just sig <- lookupSigEnv env id
-  = applyCprTy (cprSigType sig) (length args)
-  -- See Note [CPR for data structures]
-  | Just rhs <- cprDataStructureUnfolding_maybe id
-  = fst $ cprAnal env rhs
-  -- Some (mostly global, known-key) Ids have bespoke CPR transformers
-  | Just cpr_ty <- cprTransformBespoke id args
-  = cpr_ty
-  -- Other local Ids that respond True to 'isDataStructure' but don't have an
-  -- expandable unfolding, such as NOINLINE bindings. They all get a top sig
-  | isLocalId id
-  = assertPpr (isDataStructure id) (ppr id) topCprType
   -- See Note [CPR for DataCon wrappers]
   | Just rhs <- dataConWrapUnfolding_maybe id
   = fst $ cprAnalApp env rhs args
+
   -- DataCon worker
   | Just con <- isDataConWorkId_maybe id
   = cprTransformDataConWork env con args
-  -- Imported function
+
+  -- Some (mostly global, known-key) Ids have bespoke CPR transformers
+  | Just cpr_ty <- cprTransformBespoke id args
+  = cpr_ty
+
+  -- Local bindings are in SigEnv, except for
+  -- a) ones that have topCprSig, which are omitted
+  -- b) a rare forward reference to a later top-level binding;
+  --    see Note [Glomming] in GHC.Core.Opt.OccurAnal
+  -- i.e. topCprType
+  | isLocalId id
+  = case lookupSigEnv env id of
+      Just sig -> applyCprTy (cprSigType sig) (length args)
+      Nothing  -> topCprType
+
+  -- Imported Id
   | otherwise
-  = applyCprTy (cprSigType (idCprSig id)) (length args)
+  = case cprDataStructureUnfolding_maybe id of
+       Nothing  -> applyCprTy (cprSigType (idCprSig id)) (length args)
+       Just rhs -> -- An imported Id that is a data structure lacks
+                   -- an informative CPR signature: see Note [CPR for data structures]
+                   -- Instead, just analyse its unfolding
+                   -- (We don't use this path for local Ids lest the
+                   -- unfolding mentions variables that are now shadowed.)
+                   fst $ cprAnal env rhs
 
 -- | Precise, hand-written CPR transformers for select Ids
 cprTransformBespoke :: Id -> [(CprType, CoreArg)] -> Maybe CprType
@@ -425,47 +433,52 @@ cprFix :: AnalEnv                    -- Does not include bindings for this bindi
        -> [(Id,CoreExpr)]
        -> (AnalEnv, [(Id,CoreExpr)]) -- Binders annotated with CPR info
 cprFix orig_env orig_pairs
-  = loop 1 init_env init_pairs
+  = loop 1 init_env init_sigs orig_pairs
   where
+    ids = map fst orig_pairs
+
+    -- The fixed point iterates on the CprSigs returned by cprAnalBind,
+    -- not on the idCprSig of the binders: a data structure binder does
+    -- not carry its CprSig.  See Note [CPR for data structures]
     init_sig id
-      -- See Note [CPR for data structures]
-      -- Don't set the sig to bottom in this case, because cprAnalBind won't
-      -- update it to something reasonable. Result: Assertion error in WW
-      | isDataStructure id || isDFunId id = topCprSig
-      | otherwise                         = mkCprSig 0 botCpr
+      | isDFunId id = topCprSig
+      | otherwise   = mkCprSig 0 botCpr
     -- See Note [Initialising strictness] in GHC.Core.Opt.DmdAnal
     orig_virgin = ae_virgin orig_env
-    init_pairs | orig_virgin  = [(setIdCprSig id (init_sig id), rhs) | (id, rhs) <- orig_pairs ]
-               | otherwise    = orig_pairs
-    init_env = extendSigEnvFromIds orig_env (map fst init_pairs)
+    init_sigs | orig_virgin = map init_sig ids
+              | otherwise   = map idCprSig ids  -- topCprSig for a data structure; sound
+    init_env = extendSigEnvList orig_env (zipEqual ids init_sigs)
 
     -- If fixed-point iteration does not yield a result we use this instead
     -- See Note [Safe abortion in the fixed-point iteration]
     abort :: (AnalEnv, [(Id,CoreExpr)])
-    abort = step (nonVirgin orig_env) [(setIdCprSig id topCprSig, rhs) | (id, rhs) <- orig_pairs ]
+    abort = (env', map fst results)
+      where
+        (env', results) = step abort_env orig_pairs
+        abort_env = nonVirgin (extendSigEnvAllSame orig_env ids topCprSig)
 
-    -- The fixed-point varies the idCprSig field of the binders and and their
-    -- entries in the AnalEnv, and terminates if that annotation does not change
-    -- any more.
-    loop :: Int -> AnalEnv -> [(Id,CoreExpr)] -> (AnalEnv, [(Id,CoreExpr)])
-    loop n env pairs
+    -- The fixed-point varies the CprSigs of the binders, and their entries
+    -- in the AnalEnv, and terminates if they do not change any more.
+    loop :: Int -> AnalEnv -> [CprSig] -> [(Id,CoreExpr)] -> (AnalEnv, [(Id,CoreExpr)])
+    loop n env sigs pairs
       | found_fixpoint = (reset_env', pairs')
-      | n == 10        = pprTraceUserWarning (text "cprFix aborts. This is not terrible, but worth reporting a GHC issue." <+> ppr (map fst pairs)) $ abort
-      | otherwise      = loop (n+1) env' pairs'
+      | n == 10        = pprTraceUserWarning (text "cprFix aborts. This is not terrible, but worth reporting a GHC issue." <+> ppr ids) $ abort
+      | otherwise      = loop (n+1) env' sigs' pairs'
       where
         -- In all but the first iteration, delete the virgin flag
         -- See Note [Initialising strictness] in GHC.Core.Opt.DmdAnal
-        (env', pairs') = step (applyWhen (n/=1) nonVirgin env) pairs
+        (env', results) = step (applyWhen (n/=1) nonVirgin env) pairs
+        (pairs', sigs') = unzip results
         -- Make sure we reset the virgin flag to what it was when we are stable
         reset_env'     = env'{ ae_virgin = orig_virgin }
-        found_fixpoint = map (idCprSig . fst) pairs' == map (idCprSig . fst) pairs
+        found_fixpoint = sigs' == sigs
 
-    step :: AnalEnv -> [(Id, CoreExpr)] -> (AnalEnv, [(Id, CoreExpr)])
+    step :: AnalEnv -> [(Id, CoreExpr)] -> (AnalEnv, [((Id, CoreExpr), CprSig)])
     step env pairs = mapAccumL go env pairs
       where
-        go env (id, rhs) = (env', (id', rhs'))
+        go env (id, rhs) = (extendSigEnv env id sig, ((id', rhs'), sig))
           where
-            (id', rhs', env') = cprAnalBind env id rhs
+            (id', rhs', sig) = cprAnalBind env id rhs
 
 {-
 Note [Dead code may contain type confusions]
@@ -529,57 +542,81 @@ That's because the non-stripped CPR signature of 'f' is saying to W/W-transform
 Note [OPAQUE pragma]), so we should strip 'f's CPR signature.
 -}
 
--- | Process the RHS of the binding for a sensible arity, add the CPR signature
--- to the Id, and augment the environment with the signature as well.
+-- | Process the RHS of the binding for a sensible arity, and add the CPR
+-- signature to the Id (unless it is a data structure).  Return the signature;
+-- the caller should extend the SigEnv with it.
 cprAnalBind
   :: AnalEnv
   -> Id
   -> CoreExpr
-  -> (Id, CoreExpr, AnalEnv)
+  -> (Id, CoreExpr, CprSig)
 cprAnalBind env id rhs
   | isDFunId id -- Never give DFuns the CPR property; we'll never save allocs.
-  = (id,  rhs,  extendSigEnv env id topCprSig)
-  -- See Note [CPR for data structures]
-  | isDataStructure id -- Data structure => no code => no need to analyse rhs
-  = (id,  rhs,  env)
+  = (id, rhs, topCprSig)
   | otherwise
-  = -- pprTrace "cprAnalBind" (ppr id <+> ppr sig <+> ppr sig')
-    (id `setIdCprSig` sig, rhs', env')
+  = -- pprTrace "cprAnalBind" (ppr id <+> ppr sig)
+    (id', rhs', sig)
   where
+    -- See Note [CPR for data structures]
+    is_data_structure = isDataStructure id
+    id' | is_data_structure = id    -- Don't pin the sig on a data structure (P1)
+        | otherwise         = id `setIdCprSig` sig
+
     (rhs_ty, rhs')  = cprAnal env rhs
 
     -- Possibly strip CPR info
-    -- stripCprTy: see Note [CPR for thunks]
-    --   and Note [The OPAQUE pragma and avoiding the reboxing of results]
-    rhs_ty' | rhs_ty == topCprType     = topCprType -- cheap case first
-            | stays_thunk || is_opaque = stripCprTy rhs_ty
-            | otherwise                = rhs_ty
+    rhs_ty' | rhs_ty == topCprType = topCprType -- cheap case first
+            | strip_cpr_info       = stripCprTy rhs_ty
+            | otherwise            = rhs_ty
 
     -- mkCprSigForArity: see Note [Arity trimming for CPR signatures]
-    sig  = mkCprSigForArity (idArity id) rhs_ty'
-    env' = extendSigEnv env id sig
+    sig = mkCprSigForArity (idArity id) rhs_ty'
+
+    strip_cpr_info = non_ww_thunk || is_opaque || non_expandable_ds
+
+    -- A data structure with no expandable unfolding (e.g. NOINLINE): a case on
+    -- it will never cancel, so advertising CPR would only lead to reboxing.
+    -- See the exception to (R1) in Note [CPR for data structures]
+    non_expandable_ds
+      | is_data_structure
+      , Nothing <- dataStructureUnfolding_maybe id
+      = True
+      | otherwise
+      = False
 
     -- See Note [OPAQUE pragma]
     -- See Note [The OPAQUE pragma and avoiding the reboxing of results]
     is_opaque = isOpaquePragma (idInlinePragma id)
 
-    stays_thunk = is_thunk && not_strict  -- See Note [CPR for thunks]
+    -- Thunks won't do worker/wrapper (and hence should not advertise themselves
+    -- as having the CPR property) unless they are strict and have no rules/inline.
+    -- In effect we are predicting whether worker/wrapper will take place
+    -- See Note [Thunk splitting] in GHC.Core.Opt.WorkWrap.
+    non_ww_thunk = is_thunk   -- See Note [CPR for thunks]
+                   && (not_strict || hasRulesOrInline (idInfo id))
+
     is_thunk    = not (exprIsHNF rhs) && not (isJoinId id)
     not_strict  = not (isStrUsedDmd (idDemandInfo id))
 
 isDataStructure :: Id -> Bool
 -- See Note [CPR for data structures]
-isDataStructure id =
-  not (isJoinId id) && idArity id == 0 && isEvaldUnfolding (idUnfolding id)
+isDataStructure id
+  = idArity id == 0 && isEvaldUnfolding (idUnfolding id) && not (isJoinId id)
 
 -- | Returns an expandable unfolding
 -- (See Note [exprIsExpandable] in "GHC.Core.Utils") that has
 -- So effectively is a constructor application.
 cprDataStructureUnfolding_maybe :: Id -> Maybe CoreExpr
 cprDataStructureUnfolding_maybe id
+  | isDataStructure id = dataStructureUnfolding_maybe id
+  | otherwise          = Nothing
+
+-- | The expandable unfolding of a data structure, if it is active in the
+-- final phase.  Does not check 'isDataStructure'.
+dataStructureUnfolding_maybe :: Id -> Maybe CoreExpr
+dataStructureUnfolding_maybe id
   -- There are only FinalPhase Simplifier runs after CPR analysis
   | activeInFinalPhase (idInlineActivation id)
-  , isDataStructure id
   = expandUnfolding_maybe (idUnfolding id)
   | otherwise
   = Nothing
@@ -660,20 +697,39 @@ That effect is exacerbated for the unregisterised backend, where we
 don't have any hardware registers to return the fields in. Returning
 everything on the stack results in much churn and increases compiler
 allocation by 15% for T15164 in a validate build.
+
+Note [CPR signatures for local Ids]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Generally, `ae_sigs` has the `CprSig` for all in-scope local Ids.  But
+
+* A LocalId whose CprSig is `topCprSig` is omitted, just to reduce the size of the
+  mapping.  This is common.  For example, wide records with 100 fields like in T9675
+  even will generate code where the majority of binders has Top signature.  The
+  "omit-top-sig" test is made in `extend_sig_env` and `extendSigEnvAllSame`
+
+* A forward reference to a later top-level binding will not be in the
+  `ae_sigs` either.  See Note [Glomming] in GHC.Core.Opt.OccurAnal).
+  These are uncommon, and we treat them as having `topCprSig`.
 -}
 
 data AnalEnv
   = AE
   { ae_sigs   :: SigEnv
-  -- ^ Current approximation of signatures for local ids
+    -- ^ Current approximation of signatures for local ids
+    -- See Note [CPR signatures for local Ids]
+
   , ae_virgin :: Bool
   -- ^ True only on every first iteration in a fixed-point
   -- iteration. See Note [Initialising strictness] in "GHC.Core.Opt.DmdAnal"
+
   , ae_fam_envs :: FamInstEnvs
   -- ^ Needed when expanding type families and synonyms of product types.
+
   , ae_rec_dc :: DataCon -> IsRecDataConResult
   -- ^ Memoised result of 'GHC.Core.Opt.WorkWrap.Utils.isRecDataType
   }
+
+type SigEnv = VarEnv CprSig
 
 instance Outputable AnalEnv where
   ppr (AE { ae_sigs = env, ae_virgin = virgin })
@@ -681,30 +737,13 @@ instance Outputable AnalEnv where
          [ text "ae_virgin =" <+> ppr virgin
          , text "ae_sigs =" <+> ppr env ])
 
--- | An environment storing 'CprSig's for local Ids.
--- Puts binders with 'topCprSig' in a space-saving 'IntSet'.
--- See Note [Efficient Top sigs in SigEnv].
-data SigEnv
-  = SE
-  { se_tops :: !UnVarSet
-  -- ^ All these Ids have 'topCprSig'. Like a 'VarSet', but more efficient.
-  , se_sigs :: !(VarEnv CprSig)
-  -- ^ Ids that have something other than 'topCprSig'.
-  }
-
-instance Outputable SigEnv where
-  ppr (SE { se_tops = tops, se_sigs = sigs })
-    = text "SE" <+> braces (vcat
-         [ text "se_tops =" <+> ppr tops
-         , text "se_sigs =" <+> ppr sigs ])
-
 emptyAnalEnv :: FamInstEnvs -> AnalEnv
 emptyAnalEnv fam_envs
   = AE
-  { ae_sigs = SE emptyUnVarSet emptyVarEnv
-  , ae_virgin = True
+  { ae_sigs     = emptyVarEnv
+  , ae_virgin   = True
   , ae_fam_envs = fam_envs
-  , ae_rec_dc = memoiseUniqueFun (isRecDataCon fam_envs fuel)
+  , ae_rec_dc   = memoiseUniqueFun (isRecDataCon fam_envs fuel)
   } where
     fuel = 3 -- If we can unbox more than 3 constructors to find a
              -- recursive occurrence, then we can just as well unbox it
@@ -714,33 +753,33 @@ modifySigEnv :: (SigEnv -> SigEnv) -> AnalEnv -> AnalEnv
 modifySigEnv f env = env { ae_sigs = f (ae_sigs env) }
 
 lookupSigEnv :: AnalEnv -> Id -> Maybe CprSig
--- See Note [Efficient Top sigs in SigEnv]
-lookupSigEnv AE{ae_sigs = SE tops sigs} id
-  | id `elemUnVarSet` tops = Just topCprSig
-  | otherwise              = lookupVarEnv sigs id
+lookupSigEnv AE{ae_sigs = sigs} id = lookupVarEnv sigs id
 
 extendSigEnv :: AnalEnv -> Id -> CprSig -> AnalEnv
--- See Note [Efficient Top sigs in SigEnv]
-extendSigEnv env id sig
-  | isTopCprSig sig
-  = modifySigEnv (\se -> se{se_tops = extendUnVarSet id (se_tops se)}) env
-  | otherwise
-  = modifySigEnv (\se -> se{se_sigs = extendVarEnv (se_sigs se) id sig}) env
+extendSigEnv env id sig = modifySigEnv (\se -> extend_sig_env se id sig) env
+
+extend_sig_env :: SigEnv -> Id -> CprSig -> SigEnv
+extend_sig_env se id sig
+  | isTopCprSig sig = delVarEnv se id
+  | otherwise       = extendVarEnv se id sig
+  -- isTopCprSig: Note [CPR signatures for local Ids]
 
 -- | Extend an environment with the (Id, CPR sig) pairs
 extendSigEnvList :: AnalEnv -> [(Id, CprSig)] -> AnalEnv
 extendSigEnvList env ids_cprs
-  = foldl' (\env (id, sig) -> extendSigEnv env id sig) env ids_cprs
-
--- | Extend an environment with the CPR sigs attached to the ids
-extendSigEnvFromIds :: AnalEnv -> [Id] -> AnalEnv
-extendSigEnvFromIds env ids
-  = foldl' (\env id -> extendSigEnv env id (idCprSig id)) env ids
+  = modifySigEnv (\se -> foldl' do_one se ids_cprs) env
+  where
+    do_one se (id,sig) = extend_sig_env se id sig
 
 -- | Extend an environment with the same CPR sig for all ids
 extendSigEnvAllSame :: AnalEnv -> [Id] -> CprSig -> AnalEnv
 extendSigEnvAllSame env ids sig
-  = foldl' (\env id -> extendSigEnv env id sig) env ids
+  | isTopCprSig sig = modifySigEnv (`delVarEnvList` ids) env
+  | otherwise       = modifySigEnv upd_sig_env env
+  -- isTopCprSig: Note [CPR signatures for local Ids]
+  where
+    upd_sig_env :: SigEnv -> SigEnv
+    upd_sig_env se = foldl' (\env id -> extendVarEnv env id sig) se ids
 
 nonVirgin :: AnalEnv -> AnalEnv
 nonVirgin env = env { ae_virgin = False }
@@ -776,24 +815,6 @@ Fixed-point iteration may fail to terminate. But we cannot simply give up and
 return the environment and code unchanged! We still need to do one additional
 round, to ensure that all expressions have been traversed at least once, and any
 unsound CPR annotations have been updated.
-
-Note [Efficient Top sigs in SigEnv]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-It's pretty common for binders in the SigEnv to have a 'topCprSig'.
-Wide records with 100 fields like in T9675 even will generate code where the
-majority of binders has Top signature. To save some allocations, we store
-those binders with a Top signature in a separate UnVarSet (which is an IntSet
-with a convenient Var-tailored API).
-
-Why store top signatures at all in the SigEnv? After all, when 'cprTransform'
-encounters a locally-bound Id without an entry in the SigEnv, it should behave
-as if that binder has a Top signature!
-Well, the problem is when case binders should have a Top signatures. They always
-have an unfolding and thus look to 'cprTransform' as if they bind a data
-structure, Note [CPR for data structures], and thus would always have the CPR
-property. So we need some mechanism to separate data structures from case
-binders with a Top signature, and the UnVarSet provides that in the least
-convoluted way I can think of.
 
 Note [CPR for binders that will be unboxed]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -845,6 +866,8 @@ Note that
 
 Note [CPR for thunks]
 ~~~~~~~~~~~~~~~~~~~~~
+See Note [Thunk splitting] in GHC.Core.Opt.WorkWrap.
+
 If the rhs is a thunk, we usually forget the CPR info, via `stripCprTy`,
 because it is presumably shared (else it would have been inlined, and
 so we'd lose sharing if w/w'd it into a function).  E.g.
@@ -873,6 +896,8 @@ However, if the strictness analyser has figured out (in a previous
 iteration) that it's strict, then we DON'T need to forget the CPR info.
 Instead we can retain the CPR info and do the thunk-splitting transform
 (see Note [Thunk splitting] esp (B) CPR-led thunk splitting).
+Side note: this amounts to predicting when worker/wrapper will fire, which
+is more that just being strict: see `non_ww_thunk` in `cprAnalBind`.
 
 This made a big difference to PrelBase.modInt, which had something like
         modInt = \ x -> let r = ... -> I# v in
@@ -932,38 +957,58 @@ should not get (nested) CPR signatures (#18154), because they
 
   * Never get WW'd, so their CPR signature should be irrelevant after analysis
     (in fact the signature might even be harmful for that reason)
+
   * Would need to be inlined/expanded to see their constructed product
-  * BUT MOST IMPORTANTLY, Problem P1:
-    Recording CPR on them blows up interface file sizes and is redundant with
-    their unfolding. In case of Nested CPR, this blow-up can be quadratic!
-    Reason: the CPR info for xs1 contains the CPR info for xs; the CPR info
-    for xs2 contains that for xs1. And so on.
-    By contrast, the size of unfoldings and types stays linear. That's why
+
+  * BUT MOST IMPORTANTLY, Problem P1: Recording CPR on them blows up interface
+    file sizes and is redundant with their unfolding. In case of Nested CPR,
+    this blow-up can be quadratic!  Reason: the CPR info for xs1 contains the
+    CPR info for xs; the CPR info for xs2 contains that for xs1. And so on.  By
+    contrast, the size of unfoldings and types stays linear. That's why
     quadratic blowup is problematic; it makes an asymptotic difference.
 
-Hence (Solution S1) we don't give data structure bindings a CPR *signature* and
-hence don't to analyse them in 'cprAnalBind'.
-What do we mean by "data structure binding"? Answer:
+Hence (Solution S1) 'cprAnalBind'
+  * Analyses a "data structure binding" like any other binding,
+  * Returns its CPR signature, with which the caller extends the `SigEnv`
+  * But does /not/ pin the resulting signature on the Id.
+The signature goes only in the SigEnv, for use in the scope of the binding.
+This is implemented by the `is_data_structure` guard before doing `setIdCprSig`
+in `cprAnalBind`.
 
-  (1) idArity id == 0    (otherwise it's a function)
-  (2) is eval'd          (otherwise it's a thunk, Note [CPR for thunks] applies)
-  (3) not (isJoinId id)  (otherwise it's a function and its more efficient to
-                          analyse it just once rather than at each call site)
-
-But (S1) leads to a new Problem P2: We can't just stop giving DataCon application
-bindings the CPR *property*, for example the factorial function after FloatOut
-
+Note that it is vital to extend the SigEnv. Consider
   lvl = I# 1#
   fac 0 = lvl
   fac n = n * fac (n-1)
+`lvl` is a data structure, but for `fac` to have the CPR property, it must
+see `lvl` in the SigEnv with the CPR property.
 
-lvl is a data structure, and hence (see above) will not have a CPR *signature*.
-But if lvl doesn't have the CPR *property*, fac won't either and we allocate a
-box for the result on every iteration of the loop.
+What do we mean by "data structure binding"? Answer:
 
-So (Solution S2) when 'cprAnal' meets a variable lacking a CPR signature to
-extrapolate into a CPR transformer, 'cprTransform' tries to get its unfolding
-(via 'cprDataStructureUnfolding_maybe'), and analyses that instead.
+  (D1) idArity id == 0    (otherwise it's a function)
+  (D2) is eval'd          (otherwise it's a thunk, Note [CPR for thunks] applies)
+  (D3) not (isJoinId id)  (see below)
+
+Why (D3)?  A nullary join point `join $j = K a b in ...` is not a value that is
+shared; its RHS is the result of the enclosing function.  It behaves like a
+function, not like a thunk, and we definitely want its CPR to flow to the
+enclosing function.  Moreover Problem P1 does not arise: an interface file only
+has CPR signatures for top-level bindings, and join points are never top level.
+
+(D3) matters in particular for the NOINLINE exception to (R1), below: a join point
+whose RHS has non-trivial arguments has a non-expandable unfolding, and would
+wrongly get `topCprSig`, killing CPR for the enclosing function.  Test T28276a
+is an example, shaped like `GHC.Core.Opt.Simplify.Env.extendFloats`.
+
+An /imported/ data structure has no binding site in this module, and no CPR
+signature.  So when 'cprTransform' meets such a variable, it tries to get its
+unfolding (via 'cprDataStructureUnfolding_maybe'), and analyses that instead.
+
+Why not do that for local data structures too, analysing the unfolding at
+each occurrence rather than once at the binding site?  Because (a) it repeats
+the work at every occurrence; and (b) the free variables of the unfolding
+would be interpreted in the environment of the occurrence, where they may be
+shadowed by different variables with the same Unique.  Core allows such
+shadowing (Note [Shadowing in Core] in GHC.Core).
 
 The Result R1: Everything behaves as if there was a CPR signature, but without
 the blowup in interface files.
@@ -973,13 +1018,23 @@ There is one exception to (R1):
   x   = (y, z); {-# NOINLINE x #-}
   f p = (y, z); {-# NOINLINE f #-}
 
-While we still give the NOINLINE *function* 'f' the CPR property (and WW
-accordingly, see Note [Worker/wrapper for NOINLINE functions]), we won't
-give the NOINLINE *data structure* 'x' the CPR property, because it lacks an
-unfolding. In particular, KindRep bindings are NOINLINE data structures (see
-the noinline wrinkle in Note [Grand plan for Typeable]). We'll behave as if the
-bindings had 'topCprSig', and that is fine, as a case on the binding would never
-cancel away after WW!
+We give the NOINLINE /function/ `f` the CPR property (and WW accordingly, see
+Note [Worker/wrapper for NOINLINE functions]), and likewise join points (which
+behave like functions not like shared thunks).
+
+But we should not give the NOINLINE /data structure/ `x` the CPR property,
+because it lacks an unfolding.  If we did, a function using `x` might get the
+CPR property, be WW'd, and then do reboxing.
+
+TL;DR: give NOINLINE data structures `topCprSig`.  More precisely, we strip
+the CPR info of any data structure that has no expandable unfolding active in
+the final phase (see `dataStructureUnfolding_maybe`): a case on it will never
+cancel.  This is implemented by `non_expandable_ds` in `cprAnalBind`.  Like the
+other cases of `strip_cpr_info`, it amounts to predicting whether
+worker/wrapper will pay off.  Test T28276b is an example.
+
+(In particular, KindRep bindings are NOINLINE data structures -- see
+the noinline wrinkle in Note [Grand plan for Typeable].)
 
 It's also worth pointing out how ad-hoc (S1) is: If we instead had
 
