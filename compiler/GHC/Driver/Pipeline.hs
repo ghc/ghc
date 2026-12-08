@@ -92,6 +92,7 @@ import qualified GHC.LanguageExtensions as LangExt
 import GHC.Data.FastString     ( mkFastString )
 import GHC.Data.StringBuffer   ( hPutStringBuffer )
 import GHC.Data.Maybe          ( expectJust )
+import qualified GHC.Unit.Home.Graph as HUG
 import qualified System.OsPath as SysOsPath
 
 import GHC.Iface.Load          ( getGhcPrimIface )
@@ -409,7 +410,21 @@ link' hsc_env batch_attempt_linking mHscMessager hpt
         -- the packages we depend on
         -- TODO: This should be a query on the 'ModuleGraph', since we need to
         -- know which packages are actually needed at the runtime stage.
-        pkg_deps <- map snd . Set.toList <$> hptCollectDependencies hpt
+        -- The other home units we depend on are linked in too: their modules
+        -- (but not signatures, which have no code), and the packages they
+        -- depend on. Indefinite units have no code at all.
+        let hug = hsc_HUG hsc_env
+            home_uid = homeUnitId_ dflags
+            dep_hpts =
+              [ HUG.homeUnitEnv_hpt hue
+              | uid <- fromMaybe [] (HUG.transitiveHomeDeps home_uid hug)
+              , uid /= home_uid
+              , Just hue <- [HUG.lookupHugUnitId uid hug]
+              , not (maybe False isHomeUnitIndefinite (HUG.homeUnitEnv_home_unit hue)) ]
+        pkg_deps <- filter (not . flip HUG.memberHugUnitId hug) . map snd . Set.toList . Set.unions
+                      <$> mapM hptCollectDependencies (hpt : dep_hpts)
+        dep_mods <- filter ((== HsSrcFile) . mi_hsc_src . hm_iface) . concat
+                      <$> mapM hptCollectHomeModInfo dep_hpts
 
         -- the linkables to link; under -fobject-determinism sorted, because
         -- the HPT holds modules in the order in which they finished compiling,
@@ -418,7 +433,7 @@ link' hsc_env batch_attempt_linking mHscMessager hpt
               | gopt Opt_ObjectDeterminism dflags
                           = sortWith (mi_module . hm_iface)
               | otherwise = id
-        home_mods <- det_sort <$> hptCollectHomeModInfo hpt
+        home_mods <- det_sort . (++ dep_mods) <$> hptCollectHomeModInfo hpt
 
         let home_modules = map (mi_module . hm_iface) home_mods
         debugTraceMsg logger 3 (text "link: hmi ..." $$ vcat (map ppr home_modules))
