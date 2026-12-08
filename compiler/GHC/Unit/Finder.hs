@@ -484,13 +484,13 @@ findHomeUnitDepModule fc ue home_module_name_providers_map unit_state scope mod_
     renamedFrom (ModRenaming expose_all rns) =
       [ from | (from, to) <- rns, to == mod_name ] ++ [ mod_name | expose_all ]
 
-    -- Find the module under its own name, then give it the unit (and name)
-    -- we see it as.
+    -- Find the module under its own name, then give it the unit we see it as.
+    -- (A module the unit only reexports keeps its own.)
     view_from (unit, from) = do
       res <- findHomeUnitDepModuleAsIs fc ue home_module_name_providers_map scope from (uid, opts)
       pure $ case res of
-        Found loc m -> Found loc (mkModule unit (moduleName m))
-        other       -> other
+        Found loc m | toUnitId (moduleUnit m) == uid -> Found loc (mkModule unit (moduleName m))
+        other -> other
 
 -- | Search for @mod_name@ in the given home unit, as that unit is.
 findHomeUnitDepModuleAsIs
