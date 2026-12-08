@@ -782,11 +782,13 @@ Historical Note [evaldUnfoldings]
 We give an `evaldUnfolding` to `realWorldPrimId` and `proxyHashId`.  The
 original idea was that doing so would make Simplify.interestingArg return True,
 which in turn makes INLINE things applied to said value likely to be inlined.
-But
-  * `interestingArg` no longer treats `evaldUnfolding` specially.
-  * I'm not sure what we are seeking to inline.
-So this historical not is just to record what we used to do, in case
-anyone finds there way here in the future.
+Nowadays `interestingArg` returns `EvaldArg` for an argument with an
+`evaldUnfolding`; that attracts no argument discount, but can make a call to
+a small function count as having "some benefit".  See (IA2) in
+Note [Interesting arguments] in GHC.Core.Opt.Simplify.Utils.  So `realWorld#`
+is treated like any other evaluated argument; e.g. a state token bound by an
+unboxed-tuple pattern gets the same treatment.  This Note just records the
+original motivation, in case anyone finds their way here in the future.
 -}
 
 realWorldPrimId :: Id   -- :: State# RealWorld

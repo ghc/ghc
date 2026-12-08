@@ -401,10 +401,16 @@ tryUnfolding env logger id lone_variable arg_infos
       where
         saturated      = n_val_args >= uf_arity
         over_saturated = n_val_args > uf_arity
-        interesting_args = any nonTriv arg_infos
-                -- NB: (any nonTriv arg_infos) looks at the
+        interesting_args = any interesting_arg arg_infos
+                -- NB: (any interesting_arg arg_infos) looks at the
                 -- over-saturated args too which is "wrong";
                 -- but if over-saturated we inline anyway.
+
+        interesting_arg EvaldArg = case cont_info of   -- See (IA2b) in Note
+                                     BoringCtxt      -> False  -- [Interesting arguments]
+                                     StrictFieldCtxt -> False  -- in GHC.Core.Opt.Simplify.Utils
+                                     _               -> True
+        interesting_arg ai       = nonTriv ai
 
         interesting_call
           | over_saturated
@@ -417,6 +423,8 @@ tryUnfolding env logger id lone_variable arg_infos
               DiscArgCtxt -> uf_arity > 0  -- Note [Inlining in ArgCtxt]
               RhsCtxt NonRecursive | is_inline
                           -> uf_arity > 0  -- See Note [RHS of lets]
+              StrictArgCtxt   | is_inline -> uf_arity > 0  -- Like RhsCtxt NonRecursive
+              StrictFieldCtxt | is_inline -> uf_arity > 0  -- See Note [RHS of lets]
               _other      -> False         -- See Note [Nested functions]
 
 
@@ -453,6 +461,13 @@ for the) RecFlag in RhsCtxt
 We inline only if `f` has an `UnfWhen` guidance.  I found that being more eager
 led to fruitless inlining.  See Note [Seq is boring] wrinkle (SB1) in
 GHC.Core.Opt.Simplify.Utils.
+
+The same goes for StrictArgCtxt (a strict argument of a function, or a seq) and
+StrictFieldCtxt (a strict argument of a data constructor): `interesting_call`
+treats both just like (RhsCtxt NonRecursive).  They differ from RhsCtxt only in
+(a) they don't affect eta-expansion (`contIsRhs` looks only for RhsCtxt), and
+(b) in StrictFieldCtxt an EvaldArg argument does not count as interesting;
+see (IA2b) in Note [Interesting arguments] in GHC.Core.Opt.Simplify.Utils.
 
 Note [Inlining join points]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -725,6 +740,7 @@ computeDiscount arg_discounts res_discount arg_infos cont_info
     total_arg_discount   = sum actual_arg_discounts
 
     mk_arg_discount _        TrivArg    = 0
+    mk_arg_discount _        EvaldArg   = 0   -- See (IA2) in Note [Interesting arguments]
     mk_arg_discount _        NonTrivArg = 10
     mk_arg_discount discount ValueArg   = discount
 
