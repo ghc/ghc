@@ -34,6 +34,7 @@ module GHC.Driver.Downsweep
   , PreprocessedImports(..)
   -- * Helper functions
   , instantiationNodes
+  , homeUnitLinkNodes
   , checkHomeUnitsClosed
   -- * Enabling code generation for Template Haskell
   , enableCodeGenForTH
@@ -264,26 +265,37 @@ downsweep hsc_env cached_res excl_mods allow_dup_roots =
           (downsweep_errs, downsweep_nodes, _answers) <-
             downsweepFromRootNodes env cached_res roots
 
-          let (other_errs, unit_nodes) = partitionEithers $
-                 HUG.unitEnv_foldWithKey (\nodes uid hue -> nodes ++ unitModuleNodes downsweep_nodes uid hue) []
-                                         (hsc_HUG hsc_env)
+          let (other_errs, unit_nodes) = homeUnitLinkNodes hsc_env downsweep_nodes
 
           let all_nodes = downsweep_nodes ++ unit_nodes
           let final_errs = downsweep_errs ++ other_errs
 
           return (final_errs, mkModuleGraph all_nodes)
   where
-    -- Dependencies arising on a unit (backpack and module linking deps)
-    unitModuleNodes :: [ModuleGraphNode] -> UnitId -> HomeUnitEnv -> [Either (Messages DriverMessage) ModuleGraphNode]
-    unitModuleNodes summaries uid hue =
-      maybeToList (linkNodes summaries uid hue)
+    -- In a root module, the filename is allowed to diverge from the module
+    -- name, so we have to check that there aren't multiple root files
+    -- defining the same module.
+    root_duplicates :: [ModSummary] -> [NE.NonEmpty ModSummary]
+    root_duplicates summaries = mapMaybe takes2 (Map.elems root_map)
+       where
+         takes2 (a:as@(_:_)) = Just (a NE.:| as) -- Each at least of length 2
+         takes2 _            = Nothing
 
-    -- The linking plan for each module. If we need to do linking for a home unit
-    -- then this function returns a graph node which depends on all the modules in the home unit.
+         root_map = Map.fromListWith (flip (++)) [ (msKey s, [s]) | s <- summaries ]
 
-    -- At the moment nothing can depend on these LinkNodes.
-    linkNodes :: [ModuleGraphNode] -> UnitId -> HomeUnitEnv -> Maybe (Either (Messages DriverMessage) ModuleGraphNode)
-    linkNodes summaries uid hue =
+    sec hsc_env = initSourceErrorContext (hsc_dflags hsc_env)
+
+-- | The link nodes of the home units: a home unit that we need to link gets a
+-- node which depends on all of its modules.
+--
+-- At the moment nothing can depend on these LinkNodes.
+homeUnitLinkNodes :: HscEnv -> [ModuleGraphNode] -> ([DriverMessages], [ModuleGraphNode])
+homeUnitLinkNodes hsc_env summaries = partitionEithers $
+    HUG.unitEnv_foldWithKey (\nodes uid hue -> nodes ++ maybeToList (linkNode uid hue)) []
+                            (hsc_HUG hsc_env)
+  where
+    linkNode :: UnitId -> HomeUnitEnv -> Maybe (Either DriverMessages ModuleGraphNode)
+    linkNode uid hue =
       let dflags = homeUnitEnv_dflags hue
           ofile = outputFile_ dflags
 
@@ -306,19 +318,6 @@ downsweep hsc_env cached_res excl_mods allow_dup_roots =
             -- This should be an error, not a warning (#10895).
             | ghcLink dflags /= NoLink, do_linking -> Just (Right (LinkNode unit_nodes uid))
             | otherwise  -> Nothing
-
-    -- In a root module, the filename is allowed to diverge from the module
-    -- name, so we have to check that there aren't multiple root files
-    -- defining the same module.
-    root_duplicates :: [ModSummary] -> [NE.NonEmpty ModSummary]
-    root_duplicates summaries = mapMaybe takes2 (Map.elems root_map)
-       where
-         takes2 (a:as@(_:_)) = Just (a NE.:| as) -- Each at least of length 2
-         takes2 _            = Nothing
-
-         root_map = Map.fromListWith (flip (++)) [ (msKey s, [s]) | s <- summaries ]
-
-    sec hsc_env = initSourceErrorContext (hsc_dflags hsc_env)
 
 -- | Calculate the module graph starting from a single ModSummary. The result is a
 -- thunk, which when forced will perform the downsweep. This is useful in oneshot

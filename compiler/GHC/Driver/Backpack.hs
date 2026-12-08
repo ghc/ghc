@@ -119,36 +119,29 @@ doBackpack [src_filename] = do
 doBackpack _ =
     throwGhcException (CmdLineError "--backpack can only process a single file")
 
--- | The kinds of home units made from a Backpack file.
-data BkpUnitKind
-    -- | An executable.
-    = BkpExe
-    -- | An indefinite unit, which is only type-checked: this produces
-    -- interface files, but no object files.
-    | BkpIndefinite
-    -- | A definite unit (possibly an instantiation of an indefinite one),
-    -- which is compiled.
-    | BkpDefinite
-    deriving (Eq)
-
 -- | A home unit made from a unit of a Backpack file.
 data BkpHomeUnit = BkpHomeUnit
-    { bhu_kind   :: BkpUnitKind
-    , bhu_cid    :: UnitId
+    { bhu_cid    :: UnitId
     , bhu_insts  :: [(ModuleName, Module)]
     , bhu_deps   :: [(Unit, ModRenaming)]
       -- ^ The units it depends on, with its instantiation filled in
     , bhu_source :: LHsUnit PackageName
     }
 
+-- | Whether the home unit is indefinite. Such a unit is only type-checked:
+-- this produces interface files, but no object files. A definite one
+-- (possibly an instantiation of an indefinite one) is compiled.
+bhuIndefinite :: BkpHomeUnit -> Bool
+bhuIndefinite = isIndefinite . bhu_insts
+
+isIndefinite :: [(ModuleName, Module)] -> Bool
+isIndefinite = any (isHoleModule . snd)
+
 -- | The unit id of the home unit.
 bhuUnitId :: BkpHomeUnit -> UnitId
 bhuUnitId u
-  | BkpDefinite <- bhu_kind u
-  , not (null (bhu_insts u))
-  = instantiatedUnitId (bhu_cid u) (bhu_insts u)
-  | otherwise
-  = bhu_cid u
+  | bhuIndefinite u || null (bhu_insts u) = bhu_cid u
+  | otherwise = instantiatedUnitId (bhu_cid u) (bhu_insts u)
 
 -- | The unit id we compile a definite instantiation as.
 instantiatedUnitId :: UnitId -> [(ModuleName, Module)] -> UnitId
@@ -172,22 +165,17 @@ bkpHomeUnits unit_state bkp = go Set.empty (map top bkp)
 
     top lunit =
       let cid = resolve (unLoc (hsunitName (unLoc lunit)))
-          insts = [ (r, mkHoleModule r) | r <- uniqDSetToList (requirements (unLoc lunit)) ]
-          kind | not (null insts)            = BkpIndefinite
-               | cid == UnitId (fsLit "main") = BkpExe
-               | otherwise                    = BkpDefinite
-      in homeUnit kind cid insts lunit
+      in homeUnit cid [ (r, mkHoleModule r) | r <- uniqDSetToList (requirements (unLoc lunit)) ] lunit
 
-    homeUnit kind cid insts lunit = BkpHomeUnit
-      { bhu_kind   = kind
-      , bhu_cid    = cid
+    homeUnit cid insts lunit = BkpHomeUnit
+      { bhu_cid    = cid
       , bhu_insts  = insts
         -- NB: include signature dependencies ONLY when typechecking.
         -- If we're compiling, it's not necessary to recursively
         -- compile a signature since it isn't going to produce
         -- any object files.
       , bhu_deps   = [ (renameHoleUnit unit_state (listToUFM insts) dep, rn)
-                     | (dep, rn) <- hsunitDeps resolve (kind == BkpIndefinite) (unLoc lunit) ]
+                     | (dep, rn) <- hsunitDeps resolve (isIndefinite insts) (unLoc lunit) ]
       , bhu_source = lunit
       }
 
@@ -204,9 +192,9 @@ bkpHomeUnits unit_state bkp = go Set.empty (map top bkp)
 
     -- The instantiations a definite unit depends on are compiled too.
     instantiated u
-      | BkpIndefinite <- bhu_kind u = []
+      | bhuIndefinite u = []
       | otherwise =
-          [ homeUnit BkpDefinite cid (instUnitInsts i) (source cid)
+          [ homeUnit cid (instUnitInsts i) (source cid)
           | (VirtUnit i, _) <- bhu_deps u
           , let cid = instUnitInstanceOf i ]
 
@@ -238,12 +226,8 @@ hsunitDeps resolve include_sigs unit = concatMap get_dep (hsunitBody unit)
 -- | The flags of a home unit, as a package manager would have passed them.
 bkpUnitDynFlags :: UnitIndex -> DynFlags -> BkpHomeUnit -> DynFlags
 bkpUnitDynFlags unit_index dflags u = dflags
-    { backend = case kind of
-                    BkpIndefinite -> noBackend
-                    _             -> backend dflags
-    , ghcLink = case kind of
-                    BkpIndefinite -> NoLink
-                    _             -> ghcLink dflags
+    { backend = if indefinite then noBackend else backend dflags
+    , ghcLink = if indefinite then NoLink else ghcLink dflags
     , homeUnitInstantiations_ = insts
                              -- if we don't have any instantiation, don't
                              -- fill `homeUnitInstanceOfId` as it makes no
@@ -256,32 +240,25 @@ bkpUnitDynFlags unit_index dflags u = dflags
     -- explicitly passed in `-fno-code`, we DON'T want to write
     -- interfaces unless the user also asked for `-fwrite-interface`.
     -- See Note [-fno-code mode]
-    , generalFlags = case kind of
-        -- Make sure to write interfaces when we are type-checking
-        -- indefinite packages.
-        BkpIndefinite
-          | backendSupportsInterfaceWriting $ backend dflags
-          -> EnumSet.insert Opt_WriteInterface (generalFlags dflags)
-        _ -> generalFlags dflags
+    , generalFlags =
+        if indefinite && backendSupportsInterfaceWriting (backend dflags)
+          then EnumSet.insert Opt_WriteInterface (generalFlags dflags)
+          else generalFlags dflags
 
     -- Setup all of the output directories according to our hierarchy
     , objectDir   = Just (outdir objectDir)
     , hiDir       = Just (outdir hiDir)
     , stubDir     = Just (outdir stubDir)
-    -- Unset output-file for non exe builds
-    , outputFile_ = case kind of
-        BkpExe -> outputFile_ dflags
-        _      -> Nothing
-    , dynOutputFile_ = case kind of
-        BkpExe -> dynOutputFile_ dflags
-        _      -> Nothing
+    -- Unset output-file for units we only type-check
+    , outputFile_    = if indefinite then Nothing else outputFile_ dflags
+    , dynOutputFile_ = if indefinite then Nothing else dynOutputFile_ dflags
     -- Clear the import path so we don't accidentally grab anything
     , importPaths = []
     -- Synthesize the flags
     , packageFlags = packageFlags dflags ++ map dep_flag (bhu_deps u)
     }
   where
-    kind  = bhu_kind u
+    indefinite = bhuIndefinite u
     cid   = bhu_cid u
     insts = bhu_insts u
 
@@ -292,7 +269,7 @@ bkpUnitDynFlags unit_index dflags u = dflags
     --      $outputdir/$compid/$unitid  --> compile results
     key_base p | Just f <- p dflags = f
                | otherwise          = "."
-    outdir p | BkpDefinite <- kind
+    outdir p | not indefinite
              -- Special case when package is definite
              , not (null insts) = key_base p </> unpackFS (unitIdFS cid) </> unpackFS (mkInstantiatedUnitHash cid insts)
              | otherwise = key_base p </> unpackFS (unitIdFS cid)
@@ -301,7 +278,7 @@ bkpUnitDynFlags unit_index dflags u = dflags
     -- 'bkpHomeUnits'), which we depend on by its unit id.
     dep_flag (dep, rn) =
       let dep' = case dep of
-            VirtUnit i | kind /= BkpIndefinite
+            VirtUnit i | not indefinite
               -> RealUnit (Definite (instantiatedUnitId (instUnitInstanceOf i) (instUnitInsts i)))
             _ -> unwireUnit unit_index dep
       in ExposePackage
@@ -366,11 +343,9 @@ bkpModuleGraph hsc_env bkp_filename units = do
     unless (null errs) $
       throwErrors sec (GhcDriverMessage <$> unionManyMessages errs)
 
-    let link_nodes =
-          [ LinkNode [ mkNodeKey n | n <- nodes, mgNodeUnitId n == uid ] uid
-          | u <- units
-          , BkpExe <- [bhu_kind u]
-          , let uid = bhuUnitId u ]
+    let (link_errs, link_nodes) = homeUnitLinkNodes hsc_env nodes
+    unless (null link_errs) $
+      throwErrors sec (GhcDriverMessage <$> unionManyMessages link_errs)
 
     return $ mkModuleGraph $ nodes ++ link_nodes
   where
