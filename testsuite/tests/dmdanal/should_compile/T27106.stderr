@@ -1,4 +1,8 @@
+weird [InlPrag=NOINLINE, Occ=LoopBreaker] :: forall a. Int -> a
+[LclIdX,
+ Arity=1,
+ Str=<B>b{S},
 weird [InlPrag=NOINLINE[final]] :: forall a. Int -> a
-[GblId,
+[LclIdX,
  Arity=1,
  Str=<B>b{S},

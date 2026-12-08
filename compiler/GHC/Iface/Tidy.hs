@@ -71,7 +71,7 @@ import GHC.Types.Var
 import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.InlinePragma ( inlinePragmaActivation, isNeverActive )
-import GHC.Types.Demand  ( isDeadEndAppSig, isNopSig, nopSig, isDeadEndSig )
+import GHC.Types.Demand  ( isDeadEndAppSig, isNopSig, nopSig, isDeadEndSig, zapDmdEnvSig )
 import GHC.Types.Basic
 import GHC.Types.TyThing( implicitTyConThings )
 import GHC.Types.Name hiding (varName)
@@ -1292,7 +1292,9 @@ tidyTopIdInfo rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
 
     sig = dmdSigInfo idinfo
     final_sig | not (isNopSig sig)
-              = warnPprTrace (bottom_hidden sig) "tidyTopIdInfo" (ppr name <+> ppr sig) sig
+              = warnPprTrace (bottom_hidden sig) "tidyTopIdInfo" (ppr name <+> ppr sig)
+                zapDmdEnvSig sig  -- zapDmdEnvSig: see GHC.Core.Opt.WorkWrap
+                                  -- Note [Zapping DmdEnv after Demand Analyzer]
 
               -- No demand signature, so try a
               -- cheap-and-cheerful bottom analyser

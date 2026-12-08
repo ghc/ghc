@@ -24,3 +24,11 @@ test('T18824', [ grep_errmsg(r'JoinId[^\n]*Cpr') ], compile, ['-ddump-exitify -d
 test('T20539', [], compile, ['']) # simply should not crash
 
 test('T23862', [], compile, ['']) # simply should not crash
+
+# f should have the CPR property, despite returning via a nullary join point
+# with a non-expandable unfolding.  See (D3) in Note [CPR for data structures].
+test('T28276a', [ grep_errmsg(r'^T28276a\.f:') ], compile, ['-ddump-cpr-signatures'])
+
+# f should NOT have the CPR property: it returns a NOINLINE data structure.
+# See the exception to (R1) in Note [CPR for data structures].
+test('T28276b', [ grep_errmsg(r'^T28276b\.f:') ], compile, ['-ddump-cpr-signatures'])

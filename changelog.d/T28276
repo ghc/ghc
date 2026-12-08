@@ -1,0 +1,9 @@
+section: compiler
+synopsis: Corrects a bad shadowing bug in demand analysis
+issues: #28276
+mrs: !17129
+description: { The demand analyser was flat-out wrong when it analysed a program
+  that involved shadowing. Now it is more careful to respect scoping.  Since the
+  simplifier mostly eliminates shadowing, it is quite hard to trigger this bug,
+  so the fix is unlikely to affect many users.
+  }
