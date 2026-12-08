@@ -460,9 +460,10 @@ mgNodeDependencies drop_hs_boot_nodes = \case
     InstantiationNode uid iuid ->
       [ NodeKey_Module (ModNodeKeyWithUid (GWIB mod NotBoot) uid) | mod <- uniqDSetToList (instUnitHoles iuid) ]
       ++ [ NodeKey_ExternalUnit (instUnitInstanceOf iuid) ]
-      -- When instantiating a home unit, its signatures must be compiled first,
-      -- to check that the instantiation implements them. (When it is not a home
-      -- unit, there are no such nodes, and these edges are dropped.)
+      -- When instantiating a home unit with Backpack, its signatures must be
+      -- compiled first, to check that the instantiation implements them.
+      -- (When it is not a home unit, there are no such nodes, and these edges
+      -- are dropped.)
       ++ [ NodeKey_Module (ModNodeKeyWithUid (GWIB req NotBoot) (instUnitInstanceOf iuid))
          | (req, _) <- instUnitInsts iuid ]
       -- Likewise the home modules filling the holes, which are what an

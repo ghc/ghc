@@ -288,8 +288,9 @@ hugInstancesBelow hsc_env uid mnwib = do
                                   -- Don't include instances for the current module
                                   in if fmap toUnitId (mi_module (hm_iface mod_info)) == mn
                                        then []
-                                  -- Nor those of the signatures of other units, which
-                                  -- we merge (and so depend on) but cannot import.
+                                  -- Nor those of the Backpack signatures of other
+                                  -- units, which we merge (and so depend on) but
+                                  -- cannot import.
                                   else if mi_hsc_src (hm_iface mod_info) == HsigFile
                                           && toUnitId (moduleUnit (mi_module (hm_iface mod_info))) /= uid
                                        then []
@@ -390,10 +391,10 @@ lookupTypeInPTE hsc_env pte name = ty
              Just hm -> pure $! lookupNameEnv (md_types (hm_details hm)) name
              Nothing -> pure $! lookupNameEnv pte name
 
--- | Whether the module is one of another indefinite home unit, as that unit has
--- it. Such a module is in terms of that unit's holes, while we see it in terms
--- of ours: so we must instantiate it (in the EPS), rather than take what the
--- home unit has.
+-- | Whether the module is one of another indefinite (Backpack) home unit, as
+-- that unit has it. Such a module is in terms of that unit's holes, while we
+-- see it in terms of ours: so we must instantiate it (in the EPS), rather than
+-- take what the home unit has.
 isOtherIndefiniteHomeModule :: HscEnv -> Module -> Bool
 isOtherIndefiniteHomeModule hsc_env mod
   | VirtUnit indef <- moduleUnit mod

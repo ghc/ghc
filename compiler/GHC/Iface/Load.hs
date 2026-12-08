@@ -785,9 +785,9 @@ loadInterface doc_str mod from
                 -- Check whether we have the interface already
         ; hsc_env <- getTopEnv
         ; let mhome_unit = ue_homeUnit (hsc_unit_env hsc_env)
-          -- A module of another indefinite home unit, as that unit has it, is
-          -- in terms of that unit's holes. We see it in terms of ours, so
-          -- compute (rename) its interface rather than use theirs.
+          -- A module of another indefinite (Backpack) home unit, as that unit
+          -- has it, is in terms of that unit's holes. We see it in terms of
+          -- ours, so compute (rename) its interface rather than use theirs.
         ; (if isOtherIndefiniteHomeModule hsc_env mod
              then pure (lookupModuleEnv (eps_PIT eps) mod)
              else liftIO (lookupIfaceByModule hug (eps_PIT eps) mod)) >>= \case {
@@ -1259,8 +1259,8 @@ findAndReadIface hsc_env doc_str mod wanted_mod hi_boot_file = do
           if HUG.memberHugUnitId (moduleUnit mod) (hsc_HUG hsc_env)
               && not (isOneShot (ghcMode dflags))
             then HUG.lookupHug (hsc_HUG hsc_env) (moduleUnit mod) (moduleName mod) >>= \case
-              -- The uninstantiated interface of a module of an indefinite home
-              -- unit, which the caller instantiates as needed.
+              -- The uninstantiated interface of a module of an indefinite
+              -- (Backpack) home unit, which the caller instantiates as needed.
               Just hm
                 | VirtUnit indef <- moduleUnit (mi_module (hm_iface hm))
                 , instUnitInstanceOf indef == moduleUnit mod

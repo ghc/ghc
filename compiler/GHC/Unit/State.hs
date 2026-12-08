@@ -398,7 +398,7 @@ data UnitState = UnitState {
   homeUnitDepends    :: Set UnitId,
 
   -- | How each home unit we depend on was named by our flags: possibly
-  -- instantiated (@-unit-id p[A=<A>]@), and possibly with its modules
+  -- instantiated with Backpack (@-unit-id p[A=<A>]@), and possibly with its modules
   -- thinned or renamed. A home unit may be named more than once. A home unit
   -- missing from this map is seen as it is, with all its modules.
   homeUnitDepViews   :: UniqMap UnitId [(Unit, ModRenaming)],
@@ -939,7 +939,7 @@ mkUnitState logger unit_index cfg = do
   -- look for nested unit IDs that are directly fed holes: the requirements
   -- of those units are precisely the ones we need to track
   let explicit_pkgs = [(k, uv_explicit v) | (k, v) <- nonDetUniqMapToList vis_map]
-      -- Requirements are inherited from home units we depend on too.
+      -- Backpack requirements are inherited from home units we depend on too.
       home_reqs = [ collectHoles uid | ExposePackage _ (UnitIdArg uid) _ <- hpt_flags ]
       req_ctx = mapUniqMap (Set.toList)
               $ plusUniqMapListWith Set.union
@@ -1289,7 +1289,7 @@ instModuleToModule (Module iuid mod_name) =
 instUnitToUnit :: InstantiatedUnit -> Unit
 instUnitToUnit iuid = VirtUnit iuid
 
--- | The requirements that depending on a unit imposes on us.
+-- | The Backpack requirements that depending on a unit imposes on us.
 --
 -- If a user says @-unit-id p[A=<A>]@, whatever our signature A is, it must
 -- fulfill all of @p[A=<A>]:A@'s requirements. This computes, for each of our

@@ -411,8 +411,8 @@ link' hsc_env batch_attempt_linking mHscMessager hpt
         -- TODO: This should be a query on the 'ModuleGraph', since we need to
         -- know which packages are actually needed at the runtime stage.
         -- The other home units we depend on are linked in too: their modules
-        -- (but not signatures, which have no code), and the packages they
-        -- depend on. Indefinite units have no code at all.
+        -- (but not Backpack signatures, which have no code), and the packages
+        -- they depend on. Indefinite (Backpack) units have no code at all.
         let hug = hsc_HUG hsc_env
             home_uid = homeUnitId_ dflags
             dep_hpts =

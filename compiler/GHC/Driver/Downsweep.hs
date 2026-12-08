@@ -492,7 +492,8 @@ data ImportResolution
   | ResolvedExternal !UnitId
   -- | A module of a Backpack instantiation.
   --
-  -- When the instantiated unit is a home unit, this also gives the home module
+  -- With Backpack, the instantiated unit may be a home unit: then this also
+  -- gives the home module
   -- being instantiated (and its source file), which must be compiled first.
   | ResolvedInstantiation !InstantiatedUnit !(Maybe (ModNodeKeyWithUid, OsPath))
   -- | The import leads nowhere, and so contributes no edge.
@@ -801,8 +802,8 @@ downsweepRule env demand query =
     Instantiate home_uid iud -> do
       let inst_of = instUnitInstanceOf iud
       if inst_of `Set.member` hsc_all_home_unit_ids (ds_hsc_env env)
-        -- Instantiating a home unit: its signatures are checked against, so
-        -- they have to be visited.
+        -- Instantiating a home unit (Backpack): its signatures are checked
+        -- against, so they have to be visited.
         then for_ (instUnitInsts iud) $ \ (req, _) ->
                demand (Resolve inst_of (generatedImport LookupUser req))
         else demand (UnitDeps home_uid inst_of)
@@ -865,7 +866,8 @@ resolveDownsweepImport env home_uid lkp
     classify = \case
       Found location mod
         -- A module of a home unit, as that home unit itself sees it. Another
-        -- instantiation of a home unit is an instantiation like any other.
+        -- (Backpack) instantiation of a home unit is an instantiation like any
+        -- other.
         | moduleUnitId mod `Set.member` hsc_all_home_unit_ids hsc_env
         , isHomeModule (ue_unitHomeUnit (moduleUnitId mod) (hsc_unit_env hsc_env)) mod
         -> home_module location mod
@@ -878,7 +880,8 @@ resolveDownsweepImport env home_uid lkp
            -- Not found. If it is TRULY not found at all, we'll error when we
            -- actually try to compile.
 
-    -- The home module that an instantiated module is an instantiation of.
+    -- The home module that an instantiated (Backpack) module is an
+    -- instantiation of.
     home_source :: ModLocation -> Module -> Maybe (ModNodeKeyWithUid, OsPath)
     home_source location mod
       | DownsweepUseCompile {} <- ds_mode env
@@ -1032,7 +1035,8 @@ moduleGraphFromDownsweepAnswers hsc_env base answers =
                     ++ map mkNormalEdge (signatureEdges ms)
       ]
 
-    -- What a signature depends on besides its imports, which must be compiled
+    -- What a Backpack signature depends on besides its imports, which must be
+    -- compiled
     -- first:
     --
     --   * in a definite instantiation, the module implementing it, which it is
@@ -1061,9 +1065,10 @@ moduleGraphFromDownsweepAnswers hsc_env base answers =
       | otherwise
       = []
       where
-        -- Merging in a home unit's signature also needs our signatures for the
-        -- holes it imports, according to how they are instantiated. (Their
-        -- own merges take care of what those need in turn.)
+        -- Merging in a home unit's Backpack signature also needs our
+        -- signatures for the holes it imports, according to how they are
+        -- instantiated. (Their own merges take care of what those need in
+        -- turn.)
         merged_holes iuid req_name =
           [ sig_key (moduleName hole) (ms_unitid ms)
           | Just req_ms <- [Map.lookup (ModNodeKeyWithUid (GWIB req_name NotBoot) (instUnitInstanceOf iuid)) summaries_by_key]
@@ -1294,7 +1299,7 @@ instantiationNodes uid unit_state = map (uid,) iuids_to_check
     iuids_to_check =
       nubSort $ concatMap goUnitId $
         map fst (explicitUnits unit_state)
-        -- Home units we depend on may be instantiated too.
+        -- Home units we depend on may be (Backpack) instantiated too.
         ++ concatMap (map fst) (nonDetEltsUniqMap (homeUnitDepViews unit_state))
      where
       goUnitId uid =

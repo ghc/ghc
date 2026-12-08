@@ -1011,8 +1011,9 @@ getBuildMap = gets buildDep
 -- | The build results of the given dependencies.
 --
 -- As in 'moduleGraphNodes', an edge to a node which is not in the graph is
--- ignored. (For example, an instantiation node has an edge to the signatures
--- of the unit it instantiates, which are only nodes when that is a home unit.)
+-- ignored. (For example, a Backpack instantiation node has an edge to the
+-- signatures of the unit it instantiates, which are only nodes when that is a
+-- home unit.)
 getDependencies :: [NodeKey] -> BuildMap -> [BuildResult]
 getDependencies direct_deps build_map =
   strictMap id (mapMaybe (flip M.lookup build_map) direct_deps)
