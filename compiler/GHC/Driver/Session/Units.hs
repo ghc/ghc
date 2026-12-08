@@ -1,6 +1,6 @@
 {-# LANGUAGE CPP #-}
 {-# LANGUAGE NondecreasingIndentation #-}
-module GHC.Driver.Session.Units (initMake, initMkDepend, initMulti) where
+module GHC.Driver.Session.Units (initMake, initMkDepend, initMulti, setHomeUnits) where
 
 -- The official GHC API
 import qualified GHC
@@ -139,39 +139,7 @@ initMulti unitArgsFiles lintDynFlagsAndSrcs = do
     srcs = NE.map (\(dflags, lsrcs) -> map (uncurry (,Just $ homeUnitId_ dflags,)) lsrcs) dynFlagsAndSrcs
     (hs_srcs, _non_hs_srcs) = unzip (map (partition (\(file, _uid, phase) -> isHaskellishTarget (file, phase))) (NE.toList srcs))
 
-  checkDuplicateUnits initial_dflags (NE.toList (NE.zip unitArgsFiles unitDflags))
-
-  (initial_home_graph, mainUnitId) <- liftIO $ createUnitEnvFromFlags unitDflags
-  let home_units = HUG.allUnits initial_home_graph
-
-  home_unit_graph <- forM initial_home_graph $ \homeUnitEnv -> do
-    let hue_flags = homeUnitEnv_dflags homeUnitEnv
-        dflags = homeUnitEnv_dflags homeUnitEnv
-    (unit_state,home_unit,mconstants) <- liftIO $ State.initUnits logger hue_flags (hscUIC hsc_env) home_units
-
-    updated_dflags <- liftIO $ updatePlatformConstants dflags mconstants
-    emptyHpt <- liftIO $ emptyHomePackageTable
-    pure $ HomeUnitEnv
-      { homeUnitEnv_units = unit_state
-      , homeUnitEnv_dflags = updated_dflags
-      , homeUnitEnv_hpt = emptyHpt
-      , homeUnitEnv_home_unit = Just home_unit
-      }
-
-  checkUnitCycles initial_dflags home_unit_graph
-
-  let dflags = homeUnitEnv_dflags $ HUG.unitEnv_lookup mainUnitId home_unit_graph
-  newUnitEnv <-  do
-    env <- liftIO $ initUnitEnv mainUnitId home_unit_graph (ghcNameVersion dflags) (targetPlatform dflags)
-    -- We need to reuse the 'UnitIndexCache' as we used it above in 'initUnits'.
-    -- See Note [Sharing 'UnitInfo's across the 'UnitEnv'] why this must be shared.
-    pure $ assertUnitEnvInvariant $ env
-      { ue_uic = hscUIC hsc_env
-      }
-
-  let final_hsc_env = hsc_env { hsc_unit_env = newUnitEnv }
-
-  GHC.setSession final_hsc_env
+  setHomeUnits (NE.zip unitArgsFiles unitDflags)
 
   -- if we have no haskell sources from which to do a dependency
   -- analysis, then just do one-shot compilation and/or linking.
@@ -266,3 +234,47 @@ createUnitEnvFromFlags unitDflags = do
   return (HUG.hugFromList (NE.toList unitEnvList), activeUnit)
 
 
+
+-- | Make the given units the home units of the session.
+--
+-- Each unit is given by its flags, paired with where those came from, for
+-- error messages.
+setHomeUnits :: NE.NonEmpty (String, DynFlags) -> Ghc ()
+setHomeUnits units = do
+  hsc_env <- GHC.getSession
+  let logger = hsc_logger hsc_env
+  initial_dflags <- GHC.getSessionDynFlags
+  let unitDflags = NE.map snd units
+  checkDuplicateUnits initial_dflags (NE.toList units)
+
+  (initial_home_graph, mainUnitId) <- liftIO $ createUnitEnvFromFlags unitDflags
+  let home_units = HUG.allUnits initial_home_graph
+
+  home_unit_graph <- forM initial_home_graph $ \homeUnitEnv -> do
+    let hue_flags = homeUnitEnv_dflags homeUnitEnv
+        dflags = homeUnitEnv_dflags homeUnitEnv
+    (unit_state,home_unit,mconstants) <- liftIO $ State.initUnits logger hue_flags (hscUIC hsc_env) home_units
+
+    updated_dflags <- liftIO $ updatePlatformConstants dflags mconstants
+    emptyHpt <- liftIO $ emptyHomePackageTable
+    pure $ HomeUnitEnv
+      { homeUnitEnv_units = unit_state
+      , homeUnitEnv_dflags = updated_dflags
+      , homeUnitEnv_hpt = emptyHpt
+      , homeUnitEnv_home_unit = Just home_unit
+      }
+
+  checkUnitCycles initial_dflags home_unit_graph
+
+  let dflags = homeUnitEnv_dflags $ HUG.unitEnv_lookup mainUnitId home_unit_graph
+  newUnitEnv <-  do
+    env <- liftIO $ initUnitEnv mainUnitId home_unit_graph (ghcNameVersion dflags) (targetPlatform dflags)
+    -- We need to reuse the 'UnitIndexCache' as we used it above in 'initUnits'.
+    -- See Note [Sharing 'UnitInfo's across the 'UnitEnv'] why this must be shared.
+    pure $ assertUnitEnvInvariant $ env
+      { ue_uic = hscUIC hsc_env
+      }
+
+  let final_hsc_env = hsc_env { hsc_unit_env = newUnitEnv }
+
+  GHC.setSession final_hsc_env
