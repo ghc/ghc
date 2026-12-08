@@ -73,6 +73,7 @@ import GHC.Unit.Env as UnitEnv
 import GHC.Unit.External
 import GHC.Unit.Finder.Types ( FinderCache(..), KnownHomeModules )
 
+import GHC.Types.SourceFile ( HscSource(..) )
 import GHC.Types.Error ( emptyMessages, Messages )
 import GHC.Types.Name
 import GHC.Types.Name.Env
@@ -285,6 +286,11 @@ hugInstancesBelow hsc_env uid mnwib = do
                                   let details = hm_details mod_info
                                   -- Don't include instances for the current module
                                   in if fmap toUnitId (mi_module (hm_iface mod_info)) == mn
+                                       then []
+                                  -- Nor those of the signatures of other units, which
+                                  -- we merge (and so depend on) but cannot import.
+                                  else if mi_hsc_src (hm_iface mod_info) == HsigFile
+                                          && toUnitId (moduleUnit (mi_module (hm_iface mod_info))) /= uid
                                        then []
                                        else [(md_insts details, md_fam_insts details)])
                           True -- Include -hi-boot

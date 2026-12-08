@@ -465,6 +465,11 @@ mgNodeDependencies drop_hs_boot_nodes = \case
       -- unit, there are no such nodes, and these edges are dropped.)
       ++ [ NodeKey_Module (ModNodeKeyWithUid (GWIB req NotBoot) (instUnitInstanceOf iuid))
          | (req, _) <- instUnitInsts iuid ]
+      -- Likewise the home modules filling the holes, which are what an
+      -- instantiated module is in terms of (e.g. for its instances).
+      ++ [ NodeKey_Module (ModNodeKeyWithUid (GWIB (moduleName impl) NotBoot) (moduleUnitId impl))
+         | (_, impl) <- instUnitInsts iuid
+         , not (isHoleModule impl) ]
     ModuleNode deps _ms ->
       map (drop_hs_boot . edgeTargetKey) deps
     UnitNode { un_deps } -> map NodeKey_ExternalUnit un_deps

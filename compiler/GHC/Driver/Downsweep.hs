@@ -1037,6 +1037,8 @@ moduleGraphFromDownsweepAnswers hsc_env base answers =
     --
     --   * in a definite instantiation, the module implementing it, which it is
     --     checked against;
+    --   * in an instantiation, the signature it instantiates, which it is
+    --     checked against too;
     --   * the signatures it is merged with, of the units it inherits
     --     requirements from.
     --
@@ -1048,6 +1050,10 @@ moduleGraphFromDownsweepAnswers hsc_env base answers =
       = [ sig_key (moduleName impl) (moduleUnitId impl)
         | Just impl <- [lookup (ms_mod_name ms) (homeUnitInstantiations_ (ms_hspp_opts ms))]
         , not (isHoleModule impl) ]
+        ++
+        [ sig_key (ms_mod_name ms) inst_of
+        | Just inst_of <- [homeUnitInstanceOf_ (ms_hspp_opts ms)]
+        , inst_of /= ms_unitid ms ]
         ++
         concat
         [ sig_key req_name (instUnitInstanceOf iuid) : merged_holes iuid req_name
