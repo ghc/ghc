@@ -18,7 +18,7 @@ import GHC.Core.Type  hiding( substTy, substCo, extendTvSubst, zapSubst )
 import GHC.Core.SimpleOpt( defaultSimpleOpts, simpleOptExprWith, exprIsConApp_maybe )
 import GHC.Core.Predicate
 import GHC.Core.Class( classMethods )
-import GHC.Core.Coercion( Coercion )
+import GHC.Core.Coercion( Coercion, getCoVar_maybe )
 import GHC.Core.DataCon (dataConTyCon)
 
 import qualified GHC.Core.Subst as Core
@@ -58,6 +58,9 @@ import GHC.Types.Var.FV
 import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.InlinePragma
+import GHC.Types.Demand  ( DmdSig(..), DmdType(..), nopSig, isNopSig, prependArgsDmdSig )
+import GHC.Types.Cpr     ( CprSig(..), CprType(..), topCprSig, isTopCprSig
+                         , mkCprSig, prependArgsCprSig )
 import GHC.Types.Error
 
 import GHC.Utils.Monad    ( foldlM )
@@ -1745,10 +1748,17 @@ specCalls spec_imp env existing_rules calls_for_me fn rhs
                  join_arity_decr = length rule_lhs_args         - length rule_rhs_args1
                  arity_decr      = count isValArg rule_lhs_args - count isId rule_rhs_args1
 
+                 -- Transfer the strictness and CPR signatures
+                 -- See Note [Transfer strictness and CPR to specialisations]
+                 (spec_dmd_sig, spec_cpr_sig)
+                   = specSigs fn add_void_arg rule_lhs_args rule_rhs_args
+
                  spec_fn_info
                    = vanillaIdInfo `setArityInfo`      max 0 (fn_arity - arity_decr)
                                    `setInlinePragInfo` spec_inl_prag
                                    `setUnfoldingInfo`  spec_unf
+                                   `setDmdSigInfo`     spec_dmd_sig
+                                   `setCprSigInfo`     spec_cpr_sig
 
                  -- Compute the IdDetails of the specialise Id
                  -- See Note [Transfer IdDetails during specialisation]
@@ -1790,6 +1800,90 @@ specCalls spec_imp env existing_rules calls_for_me fn rhs
                     , (spec_fn, spec_rhs1) : pairs_acc
                     , rhs_uds2 `thenUDs` uds_acc
                     ) } }
+
+specSigs :: Id         -- The function being specialised
+         -> Bool       -- True <=> spec_fn gets an extra void argument
+         -> [OutExpr]  -- rule_lhs_args, from specHeader
+         -> [OutBndr]  -- rule_rhs_args (= spec_bndrs from specHeader)
+         -> (DmdSig, CprSig)
+-- Compute the strictness and CPR signatures of the specialised function
+-- See Note [Transfer strictness and CPR to specialisations]
+specSigs fn add_void_arg rule_lhs_args rule_rhs_args
+  = (spec_str_sig, spec_cpr_sig)
+  where
+    str_sig@(DmdSig dmd_ty@(DmdType { dt_args = fn_dmds })) = idDmdSig fn
+    spec_str_sig
+      | isNopSig str_sig = nopSig
+      | otherwise        = prependArgsDmdSig n_void $
+                           DmdSig (dmd_ty { dt_args = keep keep_flags fn_dmds })
+
+    cpr_sig@(CprSig (CprType cpr_arity cpr_res)) = idCprSig fn
+    spec_cpr_sig
+      | isTopCprSig cpr_sig = topCprSig
+      | otherwise           = prependArgsCprSig n_void $
+                              mkCprSig (cpr_arity - count not keep_flags) cpr_res
+
+    n_void | add_void_arg = 1
+           | otherwise    = 0
+
+    -- keep_flags: one for each value argument of `fn` covered by rule_lhs_args
+    --   True  <=> argument is retained as a (value) binder of spec_fn
+    --   False <=> argument is a specialised-away dictionary
+    -- The value args in rule_lhs_args are all variables (or CoVar coercions)
+    -- See (TS1) in Note [Transfer strictness and CPR to specialisations]
+    keep_flags = [ is_kept arg | arg <- rule_lhs_args, isValArg arg ]
+
+    rhs_arg_set = mkVarSet rule_rhs_args
+    is_kept (Var v)                                  = v  `elemVarSet` rhs_arg_set
+    is_kept (Coercion co) | Just cv <- getCoVar_maybe co = cv `elemVarSet` rhs_arg_set
+    is_kept _                                        = False
+
+    keep :: [Bool] -> [a] -> [a]
+    -- Arguments beyond those covered by rule_lhs_args are all retained
+    keep (k:ks) (x:xs) | k         = x : keep ks xs
+                       | otherwise =     keep ks xs
+    keep _ xs = xs
+
+{- Note [Transfer strictness and CPR to specialisations]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When specialising
+    f :: forall a. C a => Int -> a -> T a
+    RULE  forall d. f @Int d = $sf
+we give $sf the strictness and CPR signatures of `f`, minus the demands for
+the arguments that have been specialised away; and plus a demand for the
+void argument, if we add one (Note [Specialisations Must Be Lifted]).
+This is sound because ($sf a1 .. an) behaves exactly like (f @Int d a1 .. an).
+
+Why bother?  Because otherwise $sf has /less/ information than `f`, and since
+rewrite rules replace calls of `f` with calls of $sf, we can lose information,
+at least until the next run of the demand analyser.  In particular, if `f` is
+bottoming, so is $sf, and if we don't record that fact, we may get
+
+  * Worse code
+
+  * A Core Lint failure on an empty case (case ($sf a1 .. an) of {}) arising
+    from a rewrite of (case (f @Int d a1 .. an) of {}).  If `f` is bottoming
+    then `$sf` should also be bottoming, so that we don't trip the no-alternative
+    Lint check; see Note [No alternatives lint check] in GHC.Core.Lint.
+    Test T16979a showed this up.
+
+Often the signature of `f` is just the bottoming signature <L>..<L>b put on by
+the Simplifier (see Note [Bottoming bindings]); but for an imported `f`, or with
+late specialisation, it can be a full demand-analysed signature, and it is worth
+keeping all of it.
+
+The demand environment (on free variables) of f's signature carries over
+unchanged, again because ($sf a1 .. an) behaves exactly like (f @Int d a1 .. an).
+
+(TS1) To identify the retained arguments, remember that the RULE is
+        RULE forall rule_bndrs. f rule_lhs_args = $sf rule_rhs_args
+    Each value argument in `rule_lhs_args` is a variable: a retained argument is
+    one of the `rule_rhs_args`, whereas a specialised-away dictionary argument is
+    a fresh rule binder, not among the `rule_rhs_args`.  NB: the retained arguments
+    need not all come after the specialised-away ones; e.g.
+        g :: Int -> forall a. Show a => a -> Int
+    so it is not enough to drop the first `arity_decr` demands.
+-}
 
 alreadyCovered :: SpecEnv
                -> [Var] -> Id -> [CoreExpr]        -- LHS of possible new rule

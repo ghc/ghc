@@ -1,0 +1,10 @@
+section: compiler
+mrs: !9314
+issues: #22439
+synopsis: Lint now checks for no-alternative case expressions
+description:
+  Lint now checks that, if we have a core expression
+  ``case e of {}``, with an empty set of alternatives, then
+  the expression ``e`` deinitely diverges, or has an empty type.
+  Previously the test was not quite right, and it was only a
+  warning.  This change only affects you if you use ``-dcore-lint``.

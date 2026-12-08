@@ -1790,6 +1790,8 @@ dataConCannotMatch tys con
   -- in base:Unsafe.Coerce
   | con `hasKnownKey` unsafeReflDataConKey
                       = False
+  | isVanillaDataCon con = False   -- Very common; and cheap, unlike
+                                   -- dataConInstSig. Vanilla => null inst_theta
   | null inst_theta   = False   -- Common
   | all isTyVarTy tys = False   -- Also common
   | otherwise         = typesCantMatch (concatMap predEqs inst_theta)

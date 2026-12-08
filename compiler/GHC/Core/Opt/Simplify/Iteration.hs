@@ -1993,19 +1993,19 @@ wrapJoinCont env cont thing_inside
   | contIsStop cont        -- Common case; no need for fancy footwork
   = thing_inside env cont
 
-  | not (seCaseCase env)
-    -- See Note [Join points with -fno-case-of-case]
-  = do { (floats1, expr1) <- thing_inside env (mkBoringStop (contHoleType cont))
-       ; let (floats2, expr2) = wrapJoinFloatsX floats1 expr1
-       ; (floats3, expr3) <- rebuild (env `setInScopeFromF` floats2) expr2 cont
-       ; return (floats2 `addFloats` floats3, expr3) }
-
-  | otherwise
-    -- Normal case; see Note [Join points and case-of-case]
-  = do { (floats1, cont')  <- mkDupableCont env cont
+  | doCaseOfCase env cont
+  = -- Normal case; see Note [Join points and case-of-case]
+    do { (floats1, cont')  <- mkDupableCont env cont
        ; (floats2, result) <- thing_inside (env `setInScopeFromF` floats1) cont'
        ; return (floats1 `addFloats` floats2, result) }
 
+  | otherwise
+  = -- Don't do case-of-case
+    -- See Note [Join points with -fno-case-of-case]
+    do { (floats1, expr1) <- thing_inside env (mkBoringStop (contHoleType cont))
+       ; let (floats2, expr2) = wrapJoinFloatsX floats1 expr1
+       ; (floats3, expr3) <- rebuild (env `setInScopeFromF` floats2) expr2 cont
+       ; return (floats2 `addFloats` floats3, expr3) }
 
 --------------------
 trimJoinCont :: Id         -- Used only in error message
@@ -2231,8 +2231,8 @@ simplOutId env fun cont
              (outer_cont, new_runrw_res_ty, inner_cont)
                 | seCaseCase env = (mkBoringStop overall_res_ty, overall_res_ty, cont3)
                 | otherwise      = (cont3, hole_ty, mkBoringStop hole_ty)
-                -- Only when case-of-case is on. See GHC.Driver.Config.Core.Opt.Simplify
-                --    Note [Case-of-case and full laziness]
+                -- Only when case-of-case is on.
+                -- See (COC1) in Note [Case-of-case and full laziness]
 
        -- If the argument is a literal lambda already, take a short cut
        -- This isn't just efficiency:
@@ -3222,23 +3222,35 @@ doCaseToLet scrut case_bndr
 --------------------------------------------------
 
 reallyRebuildCase (saf,env) scrut case_bndr alts cont
-  | not (seCaseCase env)    -- Only when case-of-case is on.
-                            -- See GHC.Driver.Config.Core.Opt.Simplify
-                            --    Note [Case-of-case and full laziness]
-  = do { case_expr <- simplAlts (saf,env) scrut case_bndr alts
-                                (mkBoringStop (contHoleType cont))
-       ; rebuild env case_expr cont }
-
-  | otherwise
-  = do { (floats, env', cont') <- mkDupableCaseCont env alts cont
+  | doCaseOfCase env cont
+  = -- Normal case: push the case continuation inwards
+    do { (floats, env', cont') <- mkDupableCaseCont env alts cont
        ; case_expr <- simplAlts (saf,env') scrut
                                 (scaleIdBy holeScaling case_bndr)
                                 (scaleAltsBy holeScaling alts)
                                 cont'
        ; return (floats, case_expr) }
+
+  | otherwise
+  = -- Do not do case-of-case; instead just simplify in a boring contination
+    -- and wrap the case expression around the outside
+    do { case_expr <- simplAlts (saf,env) scrut case_bndr alts
+                                (mkBoringStop (contHoleType cont))
+       ; rebuild env case_expr cont }
+
   where
     holeScaling = contHoleScaling cont
     -- Note [Scaling in case-of-case]
+
+doCaseOfCase :: SimplEnv -> SimplCont -> Bool
+-- See Note [Case-of-case and full laziness]
+doCaseOfCase env cont
+  | seCaseCase env          = True
+  | is_empty_case_cont cont = True   -- See (COC2)
+  | otherwise               = False
+  where
+    is_empty_case_cont (Select { sc_alts = [] }) = True
+    is_empty_case_cont _                         = False
 
 {-
 simplCaseBinder checks whether the scrutinee is a variable, v.  If so,
@@ -3950,21 +3962,27 @@ mkDupableCaseCont :: SimplEnvIS -> [InAlt] -> SimplCont
                             , SimplEnvIS   -- Use this for the alts
                             , SimplCont)
 mkDupableCaseCont env alts cont
-  | altsWouldDup alts = do { (floats, cont) <- mkDupableCont env cont
-                           ; let env' = bumpCaseDepth $
-                                        env `setInScopeFromF` floats
-                           ; return (floats, env', cont) }
-  | otherwise         = return (emptyFloats env, env, cont)
+  | altsWouldDup alts_ty alts
+  = do { (floats, cont) <- mkDupableCont env cont
+       ; let env' = bumpCaseDepth $
+                    env `setInScopeFromF` floats
+       ; return (floats, env', cont) }
+  | otherwise
+  = return (emptyFloats env, env, cont)
+  where
+    alts_ty = contHoleType cont  -- The type of the alternatives
 
-altsWouldDup :: [InAlt] -> Bool -- True iff strictly > 1 non-bottom alternative
-altsWouldDup []  = False        -- See Note [Bottom alternatives]
-altsWouldDup [_] = False
-altsWouldDup (alt:alts)
-  | is_bot_alt alt = altsWouldDup alts
+altsWouldDup :: OutType -> [InAlt] -> Bool
+-- True iff strictly > 1 non-bottom alternative
+-- The OutType is the type of the alternatives
+altsWouldDup _  []  = False        -- See Note [Bottom alternatives]
+altsWouldDup _  [_] = False
+altsWouldDup ty (alt:alts)
+  | is_bot_alt alt = altsWouldDup ty alts
   | otherwise      = not (all is_bot_alt alts)
     -- otherwise case: first alt is non-bot, so all the rest must be bot
   where
-    is_bot_alt (Alt _ _ rhs) = exprIsDeadEnd rhs
+    is_bot_alt (Alt _ _ rhs) = exprIsDeadEnd rhs ty
 
 -------------------------
 mkDupableCont :: SimplEnvIS
@@ -4620,6 +4638,45 @@ So we are careful to keep the demand-info on a2 and a3.  Then they'll be
 Note [StrictBind]).  That's why `contIsDupableWithDmds` is careful to
 propagate demand info to the auxiliary bindings it creates.  See the
 `Demand` argument to `makeTrivial`.
+
+Note [Case-of-case and full laziness]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Case-of-case can hide opportunities for let-floating (full laziness).
+For example
+   rec { f = \y. case (expensive x) of (a,b) -> blah }
+We might hope to float the (expensive x) out of the \y-loop.
+But if we inline `expensive` we might get
+   \y. case (case x of I# x' -> body) of (a,b) -> blah
+Now if we do case-of-case we get
+   \y. case x if I# x2 ->
+       case body of (a,b) -> blah
+
+Sadly, at this point `body` mentions `x2`, so we can't float it out of the
+\y-loop.
+
+Solution: don't do case-of-case in the "gentle" simplification phase that
+precedes the first float-out transformation.  Implementation:
+
+  * `sm_case_case` field in SimplMode
+
+  * Consult `sm_case_case` (via `seCaseCase`) before doing case-of-case
+    in GHC.Core.Opt.Simplify.Iteration.rebuildCall.
+
+Wrinkles
+
+(COC1) This applies equally to the case-of-runRW# transformation:
+    case (runRW# (\s. body)) of (a,b) -> blah
+    --->
+    runRW# (\s. case body of (a,b) -> blah)
+  Again, don't do this when `sm_case_case` is off.  See #25055 for
+  a motivating example.
+
+(COC2) If we have
+           case (case e of alts) of {}
+  then we /do/ push the outer case inwards.  Nothing is lost thereby, and
+  if we don't we end up with (case (...) of {}), and it's harder for Lint to
+  see that the empty alternatives are OK; see Note [No alternatives lint check].
+  See test T22439a for an example.
 
 Note [StrictBind]
 ~~~~~~~~~~~~~~~~~

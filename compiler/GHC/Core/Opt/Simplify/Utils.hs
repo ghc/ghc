@@ -56,7 +56,6 @@ import GHC.Core.Opt.Stats ( Tick(..) )
 import qualified GHC.Core.Subst
 import GHC.Core.Ppr
 import GHC.Core.TyCo.Ppr ( pprParendType )
-import GHC.Core.TyCo.Compare ( eqTypeIgnoringMultiplicity )
 import GHC.Core.FVs
 import GHC.Core.Utils
 import GHC.Core.Make( mkWildValBinder )
@@ -69,6 +68,7 @@ import GHC.Core.Coercion hiding( substCo )
 import GHC.Core.Coercion.Opt    ( optCoercion )
 import GHC.Core.DataCon ( dataConWorkId, isNullaryRepDataCon )
 import GHC.Core.Multiplicity
+import GHC.Core.TyCo.Compare ( eqTypeIgnoringMultiplicity )
 import GHC.Core.Opt.ConstantFold
 
 import GHC.Types.Name
@@ -546,10 +546,11 @@ contIsDupable (TickIt _ k)                 = contIsDupable k
 
 -------------------
 contIsTrivial :: SimplCont -> Bool
-contIsTrivial (Stop {})                                         = True
-contIsTrivial (ApplyToTy { sc_cont = k })                       = contIsTrivial k
-contIsTrivial (CastIt { sc_cont = k })                          = contIsTrivial k
-contIsTrivial _                                                 = False
+contIsTrivial (Stop {})                   = True
+contIsTrivial (Select { sc_alts = [] })   = True
+contIsTrivial (ApplyToTy { sc_cont = k }) = contIsTrivial k
+contIsTrivial (CastIt { sc_cont = k })    = contIsTrivial k
+contIsTrivial _                           = False
 
 -------------------
 contStop :: SimplCont -> SimplCont
@@ -719,31 +720,33 @@ contEvalContext bndrs cont = go cont
 -------------------
 mkBottomCont ::SimplCont -> SimplCont
 -- ^ Given a continuation `cont`, return a `cont` /of the same type/,
--- looking like @(case \<hole\> of {})@.
+-- looking like `(case \<hole\> of {})`.
 --
 -- This is used when we are going to fill in the @<hole>@ with bottom.
--- See (TC2,3) in Note [Trimming the continuation for bottoming functions]
---
--- Don't bother to trim, making a @case <hole> of {}@, if we have only
--- an essentially-trivial continuation; e.g. @(<hole> \@ty |> co)@.
-mkBottomCont cont = go cont
+-- See Note [Trimming the continuation for bottoming functions]
+mkBottomCont cont
+  -- Don't bother to trim, making a @case <hole> of {}@, if we have only
+  -- an essentially-trivial continuation; e.g. @(<hole> \@ty |> co)@.
+  | contIsTrivial cont
+  = cont
+
+  -- For a non-trivial continuation, if the ultimate return type happens
+  -- to be the same as the type of the hole, we avoid adding a (case <> of {})
+  -- It's a cheap test, and avoids a `case` that persists for ever.
+  -- Perf test T15304 shows it up
+  | Stop res_ty _ _ <- stop_cont
+  , hole_ty `eqTypeIgnoringMultiplicity` res_ty
+  = stop_cont
+
+   -- OK, make the (case <> of {}) continuation
+  | otherwise
+  = Select { sc_alts = []
+           , sc_bndr = mkWildValBinder OneTy hole_ty
+           , sc_env  = Simplified OkDup
+           , sc_cont = stop_cont }
   where
-    go k@(Stop {})                    = k
-    go (TickIt t k')                  = TickIt t (go k')
-    go k@(CastIt    { sc_cont = k' }) = k { sc_cont = go k' }
-    go k@(ApplyToTy { sc_cont = k' }) = k { sc_cont = go k' }
-    go k@(Select { sc_alts = [], sc_cont = Stop {} }) = k  -- Optimisation only
-    go k | Stop res_ty _ _ <- stop_cont
-         , hole_ty `eqTypeIgnoringMultiplicity` res_ty
-         = stop_cont
-         | otherwise
-         = Select { sc_alts = []
-                  , sc_bndr = mkWildValBinder OneTy hole_ty
-                  , sc_env  = Simplified OkDup
-                  , sc_cont = stop_cont }
-         where
-           hole_ty   = contHoleType k
-           stop_cont = contStop k
+    hole_ty   = contHoleType cont
+    stop_cont = contStop cont
 
 -------------------
 mkArgInfo :: SimplEnv -> Id -> [CoreRule] -> SimplCont -> ArgInfo
@@ -963,6 +966,7 @@ pushCastMCo _env MRefl    cont = cont
 pushCastMCo env  (MCo co) cont = pushCast env co cont
 
 pushCast :: SimplEnv -> OutCoercion -> SimplCont -> SimplCont
+-- See Note [pushCast]
 pushCast env co cont
   | isReflCo co = cont     -- See Note [Optimising reflexivity]
   | otherwise   = go co True cont
@@ -1020,16 +1024,33 @@ mkCloCastMCo (DoneId v)        (MCo co) = DoneEx (mkCast (Var v) co) NotJoinPoin
 mkCloCastMCo (DoneEx e _)      (MCo co) = DoneEx (mkCast e co)       NotJoinPoint
 mkCloCastMCo (ContEx se e mco) (MCo co) = ContEx se e (mco `mkTransMCo` MCo co)
 
+{- Note [pushCast]
+~~~~~~~~~~~~~~~~~~
+Function `pushCast` just pushes a cast onto the front of a continuation.
+But it tries to push it /past/ application nodes:
+   (<hole> |> co) arg  -->   (<hole> (arg |> co1)) |> co2
+   where co1, co2 are gotten by decomposing `co`.
 
-{-
-************************************************************************
+(PC1) It is tempting to try
+     case (<hole> |> co) of {}  -->   case <hole> of {}
+  But that risks losing an empty type, and thereby losing information for
+  `exprIsDeadEnd`.  For example
+     newtype N = MkN Void
+     f (MkN v) = case v of {}
+  We start with
+     case ((v::N) |> axN) of {}
+  and we don't want to transform to
+     case (v::N) of {}
+-}
+
+{- *********************************************************************
 *                                                                      *
         Interesting arguments
 *                                                                      *
-************************************************************************
+********************************************************************* -}
 
-Note [Interesting call context]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+{- Note [Interesting call context]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 We want to avoid inlining an expression where there can't possibly be
 any gain, such as in an argument position.  Hence, if the continuation
 is interesting (eg. a case scrutinee that isn't just a seq, application etc.)
