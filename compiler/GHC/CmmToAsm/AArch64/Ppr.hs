@@ -48,7 +48,8 @@ pprNatCmmDecl config proc@(CmmProc top_info lbl _ (ListGraph blocks)) =
         vcat (map (pprBasicBlock platform with_dwarf top_info) blocks) $$
         (if ncgDwarfEnabled config
          then line (pprAsmLabel platform (mkAsmTempEndLabel lbl) <> char ':') else empty) $$
-        pprSizeDecl platform lbl
+        pprSizeDecl platform lbl $$
+        pprExport config lbl False
 
     Just (CmmStaticsRaw info_lbl _) ->
       pprSectionAlign config (Section Text info_lbl) $$
@@ -67,7 +68,8 @@ pprNatCmmDecl config proc@(CmmProc top_info lbl _ (ListGraph blocks)) =
             <+> char '-'
             <+> pprAsmLabel platform (mkDeadStripPreventer info_lbl)
        else empty) $$
-      pprSizeDecl platform info_lbl
+      pprSizeDecl platform info_lbl $$
+      pprExport config info_lbl False
 {-# SPECIALIZE pprNatCmmDecl :: NCGConfig -> NatCmmDecl RawCmmStatics Instr -> SDoc #-}
 {-# SPECIALIZE pprNatCmmDecl :: NCGConfig -> NatCmmDecl RawCmmStatics Instr -> HDoc #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
 
@@ -147,11 +149,15 @@ pprDatas config (CmmStaticsRaw alias [CmmStaticLit (CmmLabel lbl), CmmStaticLit 
   , not $ platformOS platform == OSMinGW32 && ncgSplitSections config
   = pprGloblDecl platform alias
     $$ line (text ".equiv" <+> pprAsmLabel platform alias <> comma <> pprAsmLabel platform ind')
+    $$ pprExport config alias True
     where
       platform = ncgPlatform config
 
 pprDatas config (CmmStaticsRaw lbl dats)
-  = vcat (pprLabel platform lbl : map (pprData platform) dats)
+  = vcat $
+      [pprLabel platform lbl]
+      ++ map (pprData platform) dats
+      ++ [pprExport config lbl True]
     where
       platform = ncgPlatform config
 
@@ -165,6 +171,26 @@ pprData platform (CmmUninitialised bytes)
                 else text ".skip "  <> int bytes
 
 pprData platform (CmmStaticLit lit) = pprDataItem platform lit
+
+-- | Add an explicite export directive if needed. This is needed for windows dynamic linking.
+pprExport :: IsDoc doc => NCGConfig -> CLabel -> Bool -> doc
+pprExport config lbl isCmmData =
+  if platformOS platform == OSMinGW32
+     && externallyVisibleCLabel lbl
+     && ncgExternalDynamicRefs config
+     then let
+        asData = isCmmData
+                 || (platformTablesNextToCode platform && isInfoTableLabel lbl)
+        in
+          pprSectionAlign config (Section Directive lbl) $$
+          line (text ".ascii" <> doubleQuotes (
+              text " -export:"
+              <> pprAsmLabel platform lbl
+              <> if asData then text ",data" else empty
+            ))
+     else empty
+  where
+    platform = ncgPlatform config
 
 pprDataItem :: IsDoc doc => Platform -> CmmLit -> doc
 pprDataItem platform lit
