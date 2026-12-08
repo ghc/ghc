@@ -843,6 +843,7 @@ GarbageCollect (struct GcConfig config,
     gen->live_compact_objects = NULL;
     gen->n_live_compact_blocks = 0;
 
+    // TODO: move this after nonmoving gc.
     // Count "live" data
     live_words  += genLiveWords(gen);
     live_blocks += genLiveBlocks(gen);

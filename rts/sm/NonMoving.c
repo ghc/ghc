@@ -858,6 +858,8 @@ void nonmovingCollect(StgWeak **dead_weaks, StgTSO **resurrected_threads, bool c
     // We also don't run in final GC
     if (nonmovingConcurrentMarkIsRunning()) {
         trace(TRACE_nonmoving_gc, "Aborted nonmoving collection due to on-going collection");
+        // TODO: check this
+        return;
     } else if (getSchedState() > SCHED_RUNNING) {
         trace(TRACE_nonmoving_gc, "Aborted nonmoving collection due to on-going shutdown");
         return;
