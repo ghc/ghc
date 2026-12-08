@@ -339,6 +339,7 @@
 #define ThreadYielding 3
 #define ThreadBlocked  4
 #define ThreadFinished 5
+#define ThreadSwitchExecutor 6
 /* If this is ever extended, also adjust the eventlogStopStatus mapping */
 
 /*

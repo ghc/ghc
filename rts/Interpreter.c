@@ -1054,7 +1054,7 @@ eval_obj:
         Sp_subW(2);
         SpW(1) = (W_)tagged_obj;
         SpW(0) = (W_)&stg_enter_info;
-        RETURN_TO_SCHEDULER_NO_PAUSE(ThreadRunGHC, ThreadYielding);
+        RETURN_TO_SCHEDULER_NO_PAUSE(ThreadRunGHC, ThreadSwitchExecutor);
     }
     }
 
@@ -1196,7 +1196,7 @@ do_return_pointer:
         Sp_subW(2);
         SpW(1) = (W_)tagged_obj;
         SpW(0) = (W_)&stg_ret_p_info;
-        RETURN_TO_SCHEDULER_NO_PAUSE(ThreadRunGHC, ThreadYielding);
+        RETURN_TO_SCHEDULER_NO_PAUSE(ThreadRunGHC, ThreadSwitchExecutor);
     }
     }
 
@@ -1342,7 +1342,7 @@ do_return_nonpointer:
                      debugBelch("returning to unknown frame -- yielding to sched\n");
                      printStackChunk(Sp,cap->r.rCurrentTSO->stackobj->stack+cap->r.rCurrentTSO->stackobj->stack_size);
                 );
-            RETURN_TO_SCHEDULER_NO_PAUSE(ThreadRunGHC, ThreadYielding);
+            RETURN_TO_SCHEDULER_NO_PAUSE(ThreadRunGHC, ThreadSwitchExecutor);
         }
         }
     }
@@ -1492,7 +1492,7 @@ do_apply:
             Sp_subW(2);
             SpW(1) = (W_)tagged_obj;
             SpW(0) = (W_)&stg_enter_info;
-            RETURN_TO_SCHEDULER_NO_PAUSE(ThreadRunGHC, ThreadYielding);
+            RETURN_TO_SCHEDULER_NO_PAUSE(ThreadRunGHC, ThreadSwitchExecutor);
     }
 
 /*
@@ -2119,7 +2119,7 @@ run_BCO:
                   // stop this thread and return to the scheduler -
                   // eventually we will come back and the IO action on
                   // the top of the stack will be executed
-                  RETURN_TO_SCHEDULER_NO_PAUSE(ThreadRunGHC, ThreadYielding);
+                  RETURN_TO_SCHEDULER_NO_PAUSE(ThreadRunGHC, ThreadSwitchExecutor);
                }
             }
             // record that this thread is not stopped at a breakpoint anymore
@@ -2976,7 +2976,7 @@ run_BCO:
         INSTRUCTION(bci_PRIMCALL): {
             Sp_subW(1);
             SpW(0) = (W_)&stg_primcall_info;
-            RETURN_TO_SCHEDULER_NO_PAUSE(ThreadRunGHC, ThreadYielding);
+            RETURN_TO_SCHEDULER_NO_PAUSE(ThreadRunGHC, ThreadSwitchExecutor);
         }
 
 // op :: ty -> ty
@@ -3349,7 +3349,7 @@ now:
                 // means that an exception got raised on exit from the
                 // foreign call, so we should just continue with
                 // whatever is on top of the stack now.
-                RETURN_TO_SCHEDULER_NO_PAUSE(ThreadRunGHC, ThreadYielding);
+                RETURN_TO_SCHEDULER_NO_PAUSE(ThreadRunGHC, ThreadSwitchExecutor);
             }
 
             // Re-load the pointer to the BCO from the stg_ret_p frame,

@@ -293,7 +293,7 @@ stg_maybe_gc_fail_pp (P_ arg1, P_ arg2, W_ fun)
     jump stg_returnToSchedButFirst [R1,R2,R3];
 
 #define YIELD_TO_INTERPRETER                    \
-    PRE_RETURN(ThreadYielding, ThreadInterpret) \
+    PRE_RETURN(ThreadSwitchExecutor, ThreadInterpret) \
     jump stg_returnToSchedNotPaused [R1];
 
 /* -----------------------------------------------------------------------------
