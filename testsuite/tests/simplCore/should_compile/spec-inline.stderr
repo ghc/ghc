@@ -50,7 +50,7 @@ Roman.$wgo [InlPrag=[2]]
  Str=<1L><1L>,
  Unf=Unf{Src=<vanilla>, TopLvl=True,
          Value=True, ConLike=True, WorkFree=True, Expandable=True,
-         Guidance=IF_ARGS [61 30] 249 0}]
+         Guidance=IF_ARGS [61 30] 249 10}]
 Roman.$wgo
   = \ (u :: Maybe Int) (ds :: Maybe Int) ->
       case ds of {
