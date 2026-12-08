@@ -52,7 +52,6 @@ import GHC.Types.Unique.DSet
 
 import GHC.Utils.Outputable
 import GHC.Utils.Fingerprint
-import GHC.Utils.Misc
 import GHC.Utils.Panic
 
 import GHC.Unit
@@ -432,69 +431,35 @@ hsModuleToModSummary :: HscEnv
                      -> ModuleName
                      -> Located (HsModule GhcPs)
                      -> IO ModSummary
-hsModuleToModSummary hsc_env pn hsc_src modname
-                     hsmod = do
-    let imps = hsmodImports (unLoc hsmod)
-    -- Sort of the same deal as in GHC.Driver.Pipeline's getLocation
-    -- Use the PACKAGE NAME to find the location
-    let PackageName unit_fs = pn
-        dflags = hsc_dflags hsc_env
-        fopts = initFinderOpts dflags
+hsModuleToModSummary hsc_env (PackageName unit_fs) hsc_src modname hsmod = do
+    let dflags = hsc_dflags hsc_env
     -- Unfortunately, we have to define a "fake" location in
     -- order to appease the various code which uses the file
     -- name to figure out where to put, e.g. object files.
-    -- To add insult to injury, we don't even actually use
-    -- these filenames to figure out where the hi files go.
-    -- A travesty!
-    let location = mkHomeModLocation fopts modname
-                             (unsafeEncodeUtf $ unpackFS unit_fs </>
-                              moduleNameSlashes modname)
-                             (case hsc_src of
-                                HsigFile   -> os "hsig"
-                                HsBootFile -> os "hs-boot"
-                                HsSrcFile  -> os "hs")
-                             hsc_src
-    -- This duplicates a pile of logic in GHC.Driver.Make
-    hi_timestamp <- modificationTimeIfExists (ml_hi_file_ospath location)
-    hie_timestamp <- modificationTimeIfExists (ml_hie_file_ospath location)
-
-    let textual_imports =
-          map (fmap (rnUnresolvedImportPkgQual (renameRawPkgQual (hsc_unit_env hsc_env))))
-              (mkUnresolvedImports dflags modname imps)
-
-    extra_sig_imports <- findExtraSigImports hsc_env hsc_src modname
-
-    let this_mod = mkHomeModule (hsc_home_unit hsc_env) modname
-    let ms = ModSummary {
-            ms_mod = this_mod,
-            ms_mod_name_loc = maybe (getLoc hsmod) getLocA (hsmodName (unLoc hsmod)),
-            ms_hsc_src = hsc_src,
-            ms_location = location,
-            ms_hspp_file = (case hiDir dflags of
-                            Nothing -> ""
-                            Just d -> d) </> ".." </> moduleNameSlashes modname <.> "hi",
-            ms_hspp_opts = dflags,
-            ms_hspp_buf = Nothing,
-            ms_textual_imps = textual_imports
-                           -- We have to do something special here:
-                           -- due to merging, requirements may end up with
-                           -- extra imports
-                           ++ (noLoc . generatedImport LookupUser <$> extra_sig_imports),
-            -- This is our hack to get the parse tree to the right spot
-            ms_parsed_mod = Just (HsParsedModule {
-                    hpm_module = hsmod,
-                    hpm_src_files = [] -- TODO if we preprocessed it
-                }),
-            -- Source hash = fingerprint0, so the recompilation tests do not recompile
-            -- too much. In future, if necessary then could get the hash by just hashing the
-            -- relevant part of the .bkp file.
-            ms_hs_hash = fingerprint0,
-            ms_obj_date = Nothing, -- TODO do this, but problem: hi_timestamp is BOGUS
-            ms_dyn_obj_date = Nothing, -- TODO do this, but problem: hi_timestamp is BOGUS
-            ms_bytecode_date = Nothing,
-            ms_iface_date = hi_timestamp,
-            ms_hie_date = hie_timestamp
+        location = mkHomeModLocation (initFinderOpts dflags) modname
+                     (unsafeEncodeUtf $ unpackFS unit_fs </> moduleNameSlashes modname)
+                     (case hsc_src of
+                        HsigFile   -> os "hsig"
+                        HsBootFile -> os "hs-boot"
+                        HsSrcFile  -> os "hs")
+                     hsc_src
+    ms <- makeNewModSummary hsc_env MakeNewModSummary
+      { -- Source hash = fingerprint0, so the recompilation tests do not recompile
+        -- too much. In future, if necessary then could get the hash by just hashing the
+        -- relevant part of the .bkp file.
+        nms_src_hash = fingerprint0
+      , nms_hsc_src  = hsc_src
+      , nms_location = location
+      , nms_mod      = mkHomeModule (hsc_home_unit hsc_env) modname
+      , nms_preimps  = PreprocessedImports
+          { pi_local_dflags = dflags
+          , pi_imps = map (fmap (rnUnresolvedImportPkgQual (renameRawPkgQual (hsc_unit_env hsc_env))))
+                          (mkUnresolvedImports dflags modname (hsmodImports (unLoc hsmod)))
+          , pi_hspp_fn = "" -- none, it came inline
+          , pi_hspp_buf = Nothing
+          , pi_mod_name_loc = maybe (getLoc hsmod) getLocA (hsmodName (unLoc hsmod))
+          , pi_mod_name = modname
           }
-
-    return ms
-
+      }
+    -- The module is already parsed.
+    return ms { ms_parsed_mod = Just (HsParsedModule { hpm_module = hsmod, hpm_src_files = [] }) }

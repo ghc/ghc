@@ -29,6 +29,9 @@ module GHC.Driver.Downsweep
   , SummProvenance(..)
   , PriorSummaries
   , SummariseResult(..)
+  , makeNewModSummary
+  , MakeNewModSummary(..)
+  , PreprocessedImports(..)
   -- * Helper functions
   , instantiationNodes
   , checkHomeUnitsClosed
@@ -1838,8 +1841,7 @@ summariseSourceFile hsc_env' home_unit opts path =
                      (checkBuildingCabalPackage (hsc_dflags hsc_env)) instantiations
 
       liftIO $ makeNewModSummary hsc_env $ MakeNewModSummary
-          { nms_src_fn = src_fn
-          , nms_src_hash = src_hash
+          { nms_src_hash = src_hash
           , nms_hsc_src = hsc_src
           , nms_location = location
           , nms_mod = mod
@@ -1876,12 +1878,10 @@ checkSummaryHash
            -- source changed: re-summarise.
            new_summary src_hash
 
--- | Convenience named arguments for 'makeNewModSummary' only used to make
--- code more readable, not exported.
+-- | Named arguments for 'makeNewModSummary'.
 data MakeNewModSummary
   = MakeNewModSummary
-      { nms_src_fn :: FilePath
-      , nms_src_hash :: Fingerprint
+      { nms_src_hash :: Fingerprint
       , nms_hsc_src :: HscSource
       , nms_location :: ModLocation
       , nms_mod :: Module
@@ -1906,7 +1906,7 @@ makeNewModSummary hsc_env MakeNewModSummary{..} = do
         , ms_location = nms_location
         , ms_hspp_file = pi_hspp_fn
         , ms_hspp_opts = pi_local_dflags
-        , ms_hspp_buf  = Just pi_hspp_buf
+        , ms_hspp_buf  = pi_hspp_buf
         , ms_parsed_mod = Nothing
         , ms_textual_imps =
             (noLoc . generatedImport LookupUser <$> extra_sig_imports) ++
@@ -1924,7 +1924,8 @@ data PreprocessedImports
       { pi_local_dflags :: DynFlags
       , pi_imps     :: [Located (UnresolvedImport PkgQual)]
       , pi_hspp_fn  :: FilePath
-      , pi_hspp_buf :: StringBuffer
+      , pi_hspp_buf :: Maybe StringBuffer
+        -- ^ Nothing for a module that came already parsed
       , pi_mod_name_loc :: SrcSpan
       , pi_mod_name :: ModuleName
       }
@@ -1941,10 +1942,11 @@ getPreprocessedImports
 getPreprocessedImports hsc_env src_fn mb_phase maybe_buf = do
   (pi_local_dflags, pi_hspp_fn)
       <- ExceptT $ preprocess hsc_env src_fn (fst <$> maybe_buf) mb_phase
-  pi_hspp_buf <- liftIO $ hGetStringBuffer pi_hspp_fn
+  hspp_buf <- liftIO $ hGetStringBuffer pi_hspp_fn
+  let pi_hspp_buf = Just hspp_buf
   (pi_imps', L pi_mod_name_loc pi_mod_name)
       <- ExceptT $ do
-          mimps <- parseHeaderImports pi_local_dflags pi_hspp_buf pi_hspp_fn src_fn
+          mimps <- parseHeaderImports pi_local_dflags hspp_buf pi_hspp_fn src_fn
           return (first (mkMessages . fmap mkDriverPsHeaderMessage . getMessages) mimps)
   let pi_imps = map (fmap (rnUnresolvedImportPkgQual (renameRawPkgQual (hsc_unit_env hsc_env)))) pi_imps'
   return PreprocessedImports {..}
