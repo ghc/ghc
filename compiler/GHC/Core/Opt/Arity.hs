@@ -773,13 +773,19 @@ ArityType 'at', then
 
 Wrinkles
 
-* Wrinkle [Bottoming functions]: see function 'arityLam'.
-  We treat bottoming functions as one-shot, because there is no point
-  in floating work outside the lambda, and it's fine to float it inside.
-
-  For example, this is fine (see test stranal/sigs/BottomFromInnerLambda)
+* Wrinkle [Bottoming functions]: we are happy to push work inside a lambda
+  whose body diverges.  For example, this is fine (see test
+  stranal/sigs/BottomFromInnerLambda)
        let x = <expensive> in \y. error (g x y)
        ==> \y. let x = <expensive> in error (g x y)
+  This may duplicate the work of <expensive>, if the partial application is
+  shared and called many times.  But every such call is certain to diverge
+  (or throw), so the duplicated work is bounded by the number of exceptions
+  raised.  We rely on this in several places:
+    * `arityLam` treats a lambda whose body diverges as one-shot
+    * In `cheapArityType`, `arity_app` ignores the cost of the argument
+      if the function is a dead end
+    * In `cheapArityType`, we look through a let if its body is a dead end
 
   Idea: perhaps we could enforce this invariant with
      data Arity Type = TopAT [(Cost, OneShotInfo)] | DivAT [Cost]
@@ -1958,7 +1964,15 @@ cheapArityType e = go e
                       at@(AT [] div) | isDeadEndDiv div -> at
                       _                                 -> botArityType
 
-    -- Give up on let, case.  In particular, unlike arityType,
+    -- Look through a let if the body is a dead end, ignoring the cost of
+    -- the binding; see Wrinkle [Bottoming functions] in Note [ArityType].
+    -- This matches exprIsDeadEnd; see (BF7) in Note [Bottoming floats]
+    -- in GHC.Core.Opt.SetLevels
+    go (Let _ e) | at@(AT _ div) <- go e
+                 , isDeadEndDiv div
+                 = at
+
+    -- Otherwise give up on let, case.  In particular, unlike arityType,
     -- we make no attempt to look inside let's.
     go _ = topArityType
 
@@ -1970,7 +1984,8 @@ cheapArityType e = go e
     arity_app _ at@(AT [] _) = at
     arity_app arg at@(AT ((cost,_):lams) div)
        | assertPpr (cost == IsCheap) (ppr at $$ ppr arg) $
-         isDeadEndDiv div  = AT lams div
+         isDeadEndDiv div  = AT lams div  -- Ignore the cost of `arg`; see
+                                          -- Wrinkle [Bottoming functions]
        | exprIsTrivial arg = AT lams topDiv
        | otherwise         = topArityType
 
@@ -2050,10 +2065,10 @@ exprIsDeadEnd :: CoreExpr -> Bool
 -- If (exprIsDeadEnd e) is True then `e` is certainly bottom
 -- See Note [Bottoming expressions]
 --
--- This function is, in effect, just a specialised (and hence cheap)
---    version of cheapArityType:
---    exprIsDeadEnd e = case cheapArityType e of
---                         AT lams div -> null lams && isDeadEndDiv div
+-- This function is similar to, but cheaper than
+--    case cheapArityType e of AT lams div -> null lams && isDeadEndDiv div
+-- If exprIsDeadEnd says True then so must cheapArityType
+-- see (BF7) in Note [Bottoming floats] in GHC.Core.Opt.SetLevels
 -- See also exprBotStrictness_maybe, which uses cheapArityType
 exprIsDeadEnd e
   = go 0 e
@@ -2138,6 +2153,14 @@ Wrinkles:
         ...(case (x::G Char) of {})...
      Here (G Char) is uninhabited.  A more realistic case is (Int ~ Bool),
      which is likewise uninhabited.  See Note [Empty types] in GHC.Core.Utils
+
+(BE4) Watch out: a "server loop" can be a bottoming expression:
+      letrec { loop :: Int -> IO ()   -- Str=<L><L><L>b; never returns
+               loop = \x y s. ...loop...  }
+      in \s. loop 0 0
+   Here `loop` never returns, but it does useful work; it is not "cold"
+   error-handling code.  Worth remembering this when reasoning about inlining
+   bottoming expressions.  E.g. see (BF5) in GHC.Core.Opt.SetLevels.
 
 Note [Arity of ticked expressions]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
