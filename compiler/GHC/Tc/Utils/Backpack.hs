@@ -36,6 +36,8 @@ import GHC.Types.Var
 import GHC.Types.Id( idType )
 import GHC.Types.Unique.DSet
 import qualified Data.Set as Set
+import qualified GHC.Unit.Home.Graph as HUG
+import GHC.Unit.Home.ModInfo ( hm_details )
 import GHC.Unit.Module.ModSummary ( ms_unitid, ms_hsc_src )
 import GHC.Unit.Module.Graph ( mgModSummaries )
 import GHC.Types.UnresolvedImport ( UnresolvedImport )
@@ -127,11 +129,12 @@ checkHsigIface tcg_env gre_env sig_iface
     unless (null sig_fam_insts) $
         panic ("GHC.Tc.Utils.Backpack.checkHsigIface: " ++
                "Cannot handle family instances in hsig files yet...")
-    -- Delete instances so we don't look them up when
-    -- checking instance satisfiability
+    -- Delete our own instances so we don't look them up when checking
+    -- instance satisfiability. (Other instances, e.g. of a home module
+    -- implementing us, stay: see 'checkImplements'.)
     -- TODO: this should not be necessary
     tcg_env <- getGblEnv
-    setGblEnv tcg_env { tcg_inst_env = emptyInstEnv,
+    setGblEnv tcg_env { tcg_inst_env = foldl' deleteFromInstEnv (tcg_inst_env tcg_env) (tcg_insts tcg_env),
                         tcg_fam_inst_env = emptyFamInstEnv,
                         tcg_insts = [],
                         tcg_fam_insts = [] } $ do
@@ -952,6 +955,20 @@ checkImplements impl_mod req_mod@(Module uid mod_name) = do
     loadModuleInterfaces (text "Loading orphan modules (from implementor of hsig)")
                          (dep_orphs (mi_deps impl_iface))
 
+    -- The instances of a home module are not added to the EPS when we load its
+    -- interface, so add those of the implementing module (and of the home
+    -- modules below it) ourselves.
+    home_insts <- liftIO $
+      if moduleUnitId impl_mod `Set.member` other_home_units
+        then do
+          (below, _) <- hugInstancesBelow hsc_env (moduleUnitId impl_mod)
+                                                  (GWIB (moduleName impl_mod) NotBoot)
+          own <- HUG.lookupHugByModule impl_mod (hsc_HUG hsc_env)
+          return $ case own of
+            Just hmi -> below `unionInstEnv` md_insts (hm_details hmi)
+            Nothing  -> below
+        else return emptyInstEnv
+
     let avails = calculateAvails home_unit other_home_units
                     impl_iface False{- safe -} NotBoot ImportedBySystem
         fix_env = mkNameEnv [ (greName rdr_elt, FixItem occ f)
@@ -966,6 +983,7 @@ checkImplements impl_mod req_mod@(Module uid mod_name) = do
         -- information in ModIface to solve this.
         tcg_rdr_env = tcg_rdr_env tcg_env `plusGlobalRdrEnv` impl_gr,
         tcg_imports = tcg_imports tcg_env `plusImportAvails` avails,
+        tcg_inst_env = tcg_inst_env tcg_env `unionInstEnv` home_insts,
         -- This is here so that when we call 'lookupFixityRn' for something
         -- directly implemented by the module, we grab the right thing
         tcg_fix_env = fix_env
