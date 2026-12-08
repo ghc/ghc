@@ -566,7 +566,8 @@ mkBoringStop :: OutType -> SimplCont
 mkBoringStop ty = Stop ty BoringCtxt topSubDmd
 
 mkRhsStop :: OutType -> RecFlag -> Demand -> SimplCont
--- See Note [RHS of lets] in GHC.Core.Unfold
+-- See Note [RHS of lets] in GHC.Core.Opt.Simplify.Inline
+-- and (CC1) in Note [Call contexts for strict positions]
 mkRhsStop ty is_rec bndr_dmd = Stop ty (RhsCtxt is_rec) (subDemandIfEvaluated bndr_dmd)
 
 mkLazyArgStop :: OutType -> ArgInfo -> SimplCont
@@ -1251,15 +1252,22 @@ usually gives a CaseCtxt (cases 1,2); but when (cases 3,4):
   * It has a non-dead case-binder
   * It has one alternative
   * All the binders in the alternative are dead
-then the `case` is just a strict let-binding, so use RhsCtxt NonRecursive.
-This RhsCtxt gives a small incentive for small functions to inline.
+then the `case` is just a strict let-binding, so use StrictArgCtxt.
+StrictArgCtxt gives a small incentive for small functions to inline.
 That incentive is what is needed in case (4).
+
+(We do not use RhsCtxt, even though the `case` is like a strict let: RhsCtxt is
+reserved for the RHS of things that end up as let-bindings, because `contIsRhs`
+uses it to control eta-expansion.  StrictArgCtxt behaves like (RhsCtxt NonRecursive)
+in `tryUnfolding`.)
 
 Wrinkle (SB1).  The 'small incentive' is implemented by `calc_some_benefit` in
 GHC.Core.Opt.Simplify.Inline.tryUnfolding.  We restrict the incentive just to
 funtions that have unfolding guidance of `UnfWhen`, which particularly includes
 wrappers created by CPR, exactly case (4) above.  Without this limitation I
 got too much fruitless inlining, which led to regressions (#22317 is an example).
+(An EvaldArg argument also makes a call in a StrictArgCtxt interesting; see
+(IA2b) in Note [Interesting arguments].)
 
 A good example of a function where this 'small incentive' is important is
 GHC.Internal.Bignum.Integer where we ended up with calls like this:
@@ -1274,6 +1282,62 @@ Because `f` scrutines `x`, the unfolding guidance for f gives a discount
 for `x`; and that discount makes interestingCallContext for the context
 `f <>` return DiscArgCtxt, which again gives that incentive.  We don't want
 the incentive to disappear when we inline `f`!
+
+Note [Call contexts for strict positions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+When the continuation of a call (f e1 .. en) is "strict but not a case
+that decomposes the result", which CallCtxt should we use?  There are five
+situations, and they get three different CallCtxts:
+
+  Situation                                        CallCtxt         Made by
+  ---------------------------------------------------------------------------------
+  (CC1) RHS of a let:       let x = f e in b       RhsCtxt          mkRhsStop
+  (CC2) Strict arg of a data constructor (or       StrictFieldCtxt  strictArgContext
+        simple function):   K (f e)
+  (CC3) Strict arg of an ordinary function:        StrictArgCtxt    strictArgContext
+                            g (f e), g strict
+  (CC4) A seq:              case f e of r { DEFAULT -> b }
+                            (see Note [Seq is boring])
+                                                   StrictArgCtxt    interestingCallContext
+  (CC5) A strict let:       StrictBind continuation RhsCtxt         interestingCallContext
+
+In `tryUnfolding`, all three CallCtxts behave the same way for INLINE functions
+(UnfWhen guidance): the call counts as interesting (if the function has arity
+> 0).  See Note [RHS of lets] in GHC.Core.Opt.Simplify.Inline.  They differ as
+follows:
+
+* RhsCtxt is used /only/ for things that end up as let-bindings, (CC1) and
+  (CC5), because `contIsRhs` uses it to control eta-expansion; see `mkLam`.
+  That is why (CC3) and (CC4) don't use RhsCtxt, even though they are a bit
+  like a strict let.  (Strictly speaking (CC5) does not always end up as a
+  let; but it does not reach `contIsRhs` either, so the choice doesn't matter.)
+
+* StrictArgCtxt, (CC3) and (CC4): the continuation consumes the value in a
+  non-trivial way: a strict function will scrutinise it, and a seq is followed
+  by code that uses it.  An EvaldArg argument counts as interesting here; see
+  (IA2b) in Note [Interesting arguments].
+
+* StrictFieldCtxt, (CC2): the continuation consumes the value in a very boring
+  way: it is just stored in a constructor field.  An EvaldArg does /not/ count
+  as interesting here.  But we cannot use BoringCtxt, because we still want to
+  inline INLINE functions.
+
+Test cases and benchmarks that show each case:
+
+  (CC1)  Note [RHS of lets] in GHC.Core.Opt.Simplify.Inline
+  (CC2)  T18140: `maMB` must /not/ inline into the strict fields of `D`, even
+         though its arguments are evaluated (they come from strict fields too).
+         nofib hartel/fft: in Data.Complex, `(x+x') :+ (y+y')` must inline the
+         INLINE (+) on Double (`plusDouble`); with BoringCtxt it is 10% slower.
+  (CC3)  nofib boyer2: see the comment on `strictArgContext`.
+         T28158: the innermost `reverse xs` (xs evaluated, StrictArgCtxt) inlines.
+  (CC4)  T22317: `m` must not inline in a seq when its arguments are not
+         interesting; see (SB1) in Note [Seq is boring].
+         nofib bernouilli, rsa, primetest: `mwaTrimZeroes# mwa s` (s evaluated)
+         and `bigNatIsZero# bn` (bn a case binder) in GHC.Internal.Bignum
+         should inline; see (IA2b) in Note [Interesting arguments].
+         Test T28169b has small copies of these.
+  (CC5)  No specific test.
 -}
 
 lazyArgContext :: ArgInfo -> CallCtxt
@@ -1290,21 +1354,28 @@ lazyArgCallCtxt encl_rules discs
   | otherwise                     = BoringCtxt   -- Nothing interesting
 
 strictArgContext :: ArgInfo -> CallCtxt
-strictArgContext (SimpleArgInfo {}) = RhsCtxt NonRecursive  -- See comments below
-strictArgContext (ArgInfo { ai_encl = encl_rules, ai_discs = discs })
 -- Use this for strict arguments
+-- See Note [Call contexts for strict positions]
+strictArgContext (SimpleArgInfo {}) = StrictFieldCtxt
+  -- A strict argument of a data constructor (or simple function): the
+  -- argument is consumed in a very boring way, just stored in the constructor.
+  -- But we still want INLINE functions to inline, so not BoringCtxt.
+  -- See (IA2b) in Note [Interesting arguments]
+strictArgContext (ArgInfo { ai_encl = encl_rules, ai_discs = discs })
   | encl_rules                    = RuleArgCtxt
   | Inf disc _ <- discs, disc > 0 = DiscArgCtxt  -- Be keener here
-  | otherwise                     = RhsCtxt NonRecursive
-      -- Why RhsCtxt?  if we see f (g x), and f is strict, we
+  | otherwise                     = StrictArgCtxt
+      -- Why StrictArgCtxt?  if we see f (g x), and f is strict, we
       -- want to be a bit more eager to inline g, because it may
       -- expose an eval (on x perhaps) that can be eliminated or
       -- shared. I saw this in nofib 'boyer2', RewriteFuns.onewayunify1
       -- It's worth an 18% improvement in allocation for this
       -- particular benchmark; 5% on 'mate' and 1.3% on 'multiplier'
       --
-      -- Why NonRecursive?  Becuase it's a bit like
+      -- StrictArgCtxt behaves like (RhsCtxt NonRecursive), because it's a bit like
       --   let a = g x in f a
+      -- but we don't use RhsCtxt, because that is reserved for things that
+      -- end up as let-bindings; see Note [Call contexts for strict positions]
 
 interestingCallContext :: SimplEnv -> SimplCont -> CallCtxt
 -- See Note [Interesting call context]
@@ -1315,7 +1386,8 @@ interestingCallContext env cont
       | not (seCaseCase env)         = BoringCtxt -- See Note [No case of case is boring]
       | [Alt _ bs _] <- alts
       , all isDeadBinder bs
-      , not (isDeadBinder case_bndr) = RhsCtxt NonRecursive -- See Note [Seq is boring]
+      , not (isDeadBinder case_bndr) = StrictArgCtxt
+          -- See Note [Seq is boring], and (CC4) in Note [Call contexts for strict positions]
       | otherwise                    = CaseCtxt
 
 
@@ -1327,6 +1399,7 @@ interestingCallContext env cont
 
     interesting (StrictArg { sc_fun = fun }) = strictArgContext fun
     interesting (StrictBind {})              = RhsCtxt NonRecursive
+      -- See (CC5) in Note [Call contexts for strict positions]
     interesting (Stop _ cci _)               = cci
     interesting (TickIt _ k)                 = interesting k
     interesting (ApplyToTy { sc_cont = k })  = interesting k
@@ -1411,29 +1484,59 @@ Wrinkles:
 
 (IA2) OtherCon.
    interestingArg returns
-      (a) TrivArg for an arg with an OtherCon [] unfolding
+      (a) EvaldArg for an arg with an OtherCon [] unfolding
       (b) ValueArg for an arg with an OtherCon [c1,c2..] unfolding.
 
-   Reason for (a): knowing only that an argument is evaluated, but not which
-   constructor it is, rarely makes inlining worthwhile.  For example, in test
-   T18140 we have
+   Reason for (a).  Knowing only that an argument is evaluated, but not which
+   constructor it is, tells us little about what inlining will achieve.  So an
+   EvaldArg is a weak signal, treated specially in two ways:
+
+   (IA2a) An EvaldArg attracts no argument discount (see `mk_arg_discount` in
+     GHC.Core.Opt.Simplify.Inline.computeDiscount).  The function's body might
+     scrutinise the argument, but we don't know which branch will be taken,
+     so we can't expect the inlined code to shrink.  (In GHC.Internal.Bignum.Integer
+     I once found that I was inlining a pretty big function when all we knew
+     was that its arguments were evaluated.  That in turn made the enclosing
+     function too big to inline elsewhere.)
+
+   (IA2b) An EvaldArg does count as "interesting" for `calc_some_benefit` in
+     `tryUnfolding`, so a function that is /small enough/ anyway can inline;
+     /except/ when the call context is BoringCtxt or StrictFieldCtxt.
+
+   Why does (IA2b) count EvaldArg as interesting at all?  Because of calls like
+   this in GHC.Internal.Bignum:
+       case mwaTrimZeroes# mwa s of s1 { DEFAULT -> ... }
+   Here `s` is a state token bound by an unboxed-tuple pattern, so it has an
+   OtherCon [] unfolding; and the context is a seq (StrictArgCtxt, see
+   Note [Seq is boring]).  mwaTrimZeroes# is small, and its loop usually
+   exits after one iteration, so the call/return overhead is a significant
+   part of its cost.  Similarly `bigNatIsZero# bn`, where `bn` is a case binder.
+   If EvaldArg was not interesting, nothing about these calls would be
+   interesting, and they would not inline; nofib 'bernouilli', 'rsa',
+   'primetest' were 1-2% worse (Dec 2026).  Test T28169b has small copies of
+   both.  Inlining bigNatIsZero# is particularly valuable because its test
+   often CSEs with an enclosing test of the same size, and then disappears.
+
+   Why exclude BoringCtxt and StrictFieldCtxt in (IA2b)?  Consider test T18140:
       data D = D !(Maybe Bool) ... !(Maybe Bool)
       maMB :: Maybe Bool -> Maybe Bool -> Maybe Bool
       maD (D x1 ... x18) (D y1 ... y18) = D (maMB x1 y1) ... (maMB x18 y18)
    The xi and yi come from strict fields, so they have OtherCon [] unfoldings.
-   If that made them interesting we would inline maMB 18 times, to no benefit,
-   just bloating maD.  (Similarly, in GHC.Internal.Bignum.Integer I found that
-   I was inlining a pretty big function when all we knew was that its
-   arguments were evaluated.  That in turn made the enclosing function too big
-   to inline elsewhere.)
+   But each call (maMB xi yi) is a strict argument of the data constructor D,
+   which consumes it in the most boring way: it just stores it.  If we inlined
+   maMB here we would get 18 copies of its body, to no benefit, just bloating
+   maD.  Hence StrictFieldCtxt (see `strictArgContext`), in which an EvaldArg
+   does not count.  (We cannot simply use BoringCtxt for a strict field, because
+   we /do/ want to inline INLINE functions there: e.g. in Data.Complex we have
+      (x :+ y) + (x' :+ y') = (x+x') :+ (y+y')
+   and we really want to inline the (+) on Double; nofib 'hartel/fft' was
+   10% worse without that inlining.)
 
-   But this choice is delicate.  Sometimes inlining a tiny function applied to
-   an evaluated argument /is/ very beneficial, because the /result/ is
+   This remains delicate.  Sometimes inlining a tiny function applied to an
+   evaluated argument /is/ very beneficial, because the /result/ is
    scrutinised downstream; mkSymMCo in the type-family rewriter is an example.
-   Neither the argument nor the call context reveals this, so in those cases
-   we use an INLINE pragma: see Note [Inline tiny MCo functions] in
-   GHC.Core.TyCo.Make.  (Without those INLINE pragmas, returning TrivArg here
-   makes the compiler itself slower: T9872{a,b,c,d} allocate ~2.5% more.)
+   We use INLINE pragmas for those functions: see Note [Inline tiny MCo functions]
+   in GHC.Core.TyCo.Make.
 
    Reason for (b): we want to inline integerCompare here
      integerLt# :: Integer -> Integer -> Bool#
@@ -1527,7 +1630,7 @@ interestingArg env clo
        | n > 0         = NonTrivArg -- Saturated or unknown call
        | otherwise  -- n==0, no value arguments; look for an interesting unfolding
        = case idUnfolding v of
-           OtherCon [] -> TrivArg      -- It's evaluated, but that's all we know
+           OtherCon [] -> EvaldArg     -- It's evaluated, but that's all we know
            OtherCon _  -> ValueArg     -- Evaluated and we know it isn't these constructors
                                        -- See (IA2) in Note [Interesting arguments]
            DFunUnfolding {} -> ValueArg   -- We know that idArity=0

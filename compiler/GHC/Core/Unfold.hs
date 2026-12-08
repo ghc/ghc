@@ -154,6 +154,10 @@ updateReportPrefix n opts = opts { unfoldingReportPrefix = n }
 
 data ArgSummary
   = TrivArg       -- Nothing interesting
+  | EvaldArg      -- Arg is evaluated (OtherCon []), but that's all we know
+                  -- Attracts no discount, but (usually) counts as interesting
+                  -- See (IA2) in Note [Interesting arguments]
+                  --          in GHC.Core.Opt.Simplify.Utils
   | NonTrivArg    -- Arg has structure
   | ValueArg      -- Arg is a con-app or PAP
                   -- ..or con-like. See (IA1) in Note [Interesting arguments]
@@ -161,6 +165,7 @@ data ArgSummary
 
 instance Outputable ArgSummary where
   ppr TrivArg    = text "TrivArg"
+  ppr EvaldArg   = text "EvaldArg"
   ppr NonTrivArg = text "NonTrivArg"
   ppr ValueArg   = text "ValueArg"
 
@@ -171,6 +176,16 @@ nonTriv _       = True
 data CallCtxt
   = BoringCtxt
   | RhsCtxt RecFlag     -- Rhs of a let-binding; see Note [RHS of lets]
+  | StrictArgCtxt       -- Strict argument of a (non-simple) function, or the
+                        --   scrutinee of a seq: (case e of r { DEFAULT -> blah })
+                        --   The continuation consumes the value in a non-trivial way
+                        --   See Note [Call contexts for strict positions]
+                        --   in GHC.Core.Opt.Simplify.Utils
+  | StrictFieldCtxt     -- Strict argument of a data constructor (or simple function)
+                        --   A very boring consumer: INLINE things inline, but
+                        --   an EvaldArg does not count as interesting.
+                        --   See Note [Call contexts for strict positions]
+                        --   in GHC.Core.Opt.Simplify.Utils
   | DiscArgCtxt         -- Argument of a function with non-zero arg discount
   | RuleArgCtxt         -- We are somewhere in the argument of a function with rules
 
@@ -186,6 +201,8 @@ instance Outputable CallCtxt where
   ppr ValAppCtxt  = text "ValAppCtxt"
   ppr BoringCtxt  = text "BoringCtxt"
   ppr (RhsCtxt ir)= text "RhsCtxt" <> parens (ppr ir)
+  ppr StrictArgCtxt   = text "StrictArgCtxt"
+  ppr StrictFieldCtxt = text "StrictFieldCtxt"
   ppr DiscArgCtxt = text "DiscArgCtxt"
   ppr RuleArgCtxt = text "RuleArgCtxt"
 
@@ -578,7 +595,7 @@ sizeExpr opts !bOMB_OUT_SIZE top_args expr
     size_up (Tick _ e) = size_up e
     size_up (Type _)   = sizeZero           -- Types cost nothing
     size_up (Coercion _) = sizeZero
-    size_up (Lit lit)  = sizeN (litSize lit)
+    size_up (Lit lit)  = litSize lit
     size_up (Var f) | isZeroBitId f = sizeZero
                       -- Make sure we get constructor discounts even
                       -- on nullary constructors
@@ -768,18 +785,6 @@ sizeExpr opts !bOMB_OUT_SIZE top_args expr
     isZeroBitExpr (Tick _ e) = isZeroBitExpr e
     isZeroBitExpr _          = False
 
--- | Finds a nominal size of a string literal.
-litSize :: Literal -> Int
--- Used by GHC.Core.Unfold.sizeExpr
-litSize (LitNumber LitNumBigNat _)  = 100
-litSize (LitString str) = 10 + 10 * ((BS.length str + 3) `div` 4)
-        -- If size could be 0 then @f "x"@ might be too small
-        -- [Sept03: make literal strings a bit bigger to avoid fruitless
-        --  duplication of little strings]
-litSize _other = 0    -- Must match size of nullary constructors
-                      -- Key point: if  x |-> 4, then x must inline unconditionally
-                      --            (eg via case binding)
-
 classOpSize :: UnfoldingOpts -> Class -> [Id] -> [CoreExpr] -> ExprSize
 -- See (IA1) in Note [Interesting arguments] in GHC.Core.Opt.Simplify.Utils
 classOpSize _opts _cls _top_args []
@@ -854,6 +859,20 @@ funSize opts top_args fun n_val_args voids
                  | otherwise                = 0
         -- If the function is partially applied, show a result discount
 -- XXX maybe behave like ConSize for eval'd variable
+
+litSize :: Literal -> ExprSize
+-- Used by GHC.Core.Unfold.sizeExpr
+-- All literals get a result discount of 10, like constructors (see conSize);
+--   e.g. a function returning 0# or 1# is like one returning False or True
+litSize (LitNumber LitNumBigNat _)  = SizeIs 100 emptyBag 10
+litSize (LitString str) = SizeIs (10 + 10 * ((BS.length str + 3) `div` 4)) emptyBag 10
+        -- If size could be 0 then @f "x"@ might be too small
+        -- [Sept03: make literal strings a bit bigger to avoid fruitless
+        --  duplication of little strings]
+litSize _other = SizeIs 0 emptyBag 10
+        -- Size 0: must match size of nullary constructors
+        --   Key point: if  x |-> 4, then x must inline unconditionally
+        --              (eg via case binding)
 
 conSize :: DataCon -> Int -> ExprSize
 conSize dc n_val_args

@@ -669,3 +669,9 @@ test('T28275a', grep_errmsg(r'\blet\b'), compile,
 test('T28275b', [extra_files(['T28275bA.hs']), grep_errmsg(r'\(BA ')],
      multimod_compile,
      ['T28275b', '-O2 -fno-full-laziness -v0 -ddump-simpl -dsuppress-all -dsuppress-uniques -dno-typeable-binds'])
+# T28169b: mwaTrimZeroes# and bigNatIsZero# (copied from ghc-bignum) should be
+#   inlined, because their (evaluated) argument is an EvaldArg.
+#   See (IA2b) in Note [Interesting arguments] in GHC.Core.Opt.Simplify.Utils
+test('T28169b', [extra_files(['T28169bA.hs']), grep_errmsg(r'mwaTrimZeroes#|bigNatIsZero#')],
+     multimod_compile,
+     ['T28169b', '-O -v0 -ddump-simpl -dsuppress-all -dsuppress-uniques -dno-typeable-binds'])

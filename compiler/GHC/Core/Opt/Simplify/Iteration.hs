@@ -3678,9 +3678,10 @@ adjustFieldsIdInfo scrut case_bndr bndr_swap con vs
     -- existential CoVars.  See GHC.Types.Id.Make.mkDataConWorkId.
     --
     -- An /unlifted/ field has a lazy demand, and hence won't be marked as
-    -- evaluated: doing so gains nothing.  This doesn't matter much, if at all;
-    -- in the past OtherCon[] have affected inlining decision, but not now
-    -- since `interestingArg` says `TrivArg` for OtherCon[].
+    -- evaluated: doing so gains nothing.  This matters only a little:
+    -- `interestingArg` says `EvaldArg` for OtherCon[], which attracts no
+    -- discount, but can tip the balance for a small function; see (IA2) in
+    -- Note [Interesting arguments] in GHC.Core.Opt.Simplify.Utils.
     -- (compiler/perf/T19695 is an example of this delicacy)
     --
     -- We could use `dataConRepArgCbvInfos`, but that has ArgCbv for unlifted
