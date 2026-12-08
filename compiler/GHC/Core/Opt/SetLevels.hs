@@ -671,12 +671,11 @@ lvlMFE env strict_ctxt ann_expr
     is_bot_lam   = isJust mb_bot_str   -- True of bottoming thunks too!
     is_function  = isFunction ann_expr
     mb_bot_str   = exprBotStrictness_maybe expr
-                           -- See Note [Bottoming floats]
-                           -- esp Bottoming floats (2)
+                           -- See Note [Bottoming floats] (BF2)
     expr_ok_for_spec = exprOkForSpeculation expr
     abs_vars = abstractVars dest_lvl env fvs
     dest_lvl = destLevel env fvs fvs_ty is_function is_bot_lam
-               -- NB: is_bot_lam not is_bot; see (3) in
+               -- NB: is_bot_lam not is_bot; see (BF3) in
                --     Note [Bottoming floats]
 
     -- float_is_new_lam: the floated thing will be a new value lambda
@@ -727,12 +726,14 @@ lvlMFE env strict_ctxt ann_expr
                                  [Alt DEFAULT [] (mkConApp box_dc [Var ubx_bndr `mk_cast` canon_co])]
 
            ; var <- newLvlVar float_rhs NotJoinPoint
-           ; let l1u      = incMinorLvlFrom env
-                 use_expr = Case (mkVarApps (Var var) abs_vars)
-                                 (stayPut l1u bx_bndr) expr_ty
-                                 [Alt (DataAlt box_dc) [stayPut l1u fld_bndr]
-                                      (Var fld_bndr `mk_cast` mkSymMCo canon_co)]
-           ; return (Let (NonRec (TB var (FloatMe dest_lvl)) float_rhs)
+           ; let var2     = annotateBotStr var float_n_lams mb_bot_str
+                 l1u      = incMinorLvlFrom env
+                 use_expr = Case (mkVarApps (Var var2) abs_vars)
+                                 (stayPut l1u bx_bndr) expr_ty use_alts
+                 use_alts | is_bot_lam = []  -- See (BF6) in Note [Bottoming floats]
+                          | otherwise  = [Alt (DataAlt box_dc) [stayPut l1u fld_bndr]
+                                              (Var fld_bndr `mk_cast` mkSymMCo canon_co)]
+           ; return (Let (NonRec (TB var2 (FloatMe dest_lvl)) float_rhs)
                          use_expr) }
       where
         mk_cast :: LevelledExpr -> MCoercionR -> LevelledExpr
@@ -1047,9 +1048,12 @@ we'd like to float the call to error, to get
         lvl = error "urk"
         f = \x. g lvl
 
-But, as ever, we need to be careful:
+See Maessen's paper 1999 "Bottom extraction: factoring error handling out
+of functional programs" (unpublished I think).
 
-(1) We want to float a bottoming
+As ever, we need to be careful:
+
+(BF1) We want to float a bottoming
     expression even if it has free variables:
         f = \x. g (let v = h x in error ("urk" ++ v))
     Then we'd like to abstract over 'x', and float the whole arg of g:
@@ -1057,9 +1061,9 @@ But, as ever, we need to be careful:
         f = \x. g (lvl x)
     To achieve this we pass is_bot to destLevel
 
-(2) We do not do this for lambdas that return
+(BF2) We do not do this for lambdas that return
     bottom.  Instead we treat the /body/ of such a function specially,
-    via point (1).  For example:
+    via (BF1).  For example:
         f = \x. ....(\y z. if x then error y else error z)....
     If we float the whole lambda thus
         lvl = \x. \y z. if x then error y else error z
@@ -1072,8 +1076,8 @@ But, as ever, we need to be careful:
         f = \x. ...(\y z. lvl x z y)...
     (There is no guarantee that we'll choose the perfect argument order.)
 
-(3) If we have a /binding/ that returns bottom, we want to float it to top
-    level, even if it has free vars (point (1)), and even it has lambdas.
+(BF3) If we have a /non-recursive/ binding that returns bottom, we want to float
+    it to top level, even if it has free vars (BF1), and even it has lambdas.
     Example:
        ... let { v = \y. error (show x ++ show y) } in ...
     We want to abstract over x and float the whole thing to top:
@@ -1088,12 +1092,58 @@ But, as ever, we need to be careful:
     join points (#24768), and floating to the top would abstract over those join
     points, which we should never do.
 
+(BF4) /Recursive/ bindings are another matter. A typical forever-loop in an I/O
+    performing program will never return, but is certainly not error code.
+    (Non-recursive bottoming bindings are always error code.)  So we want to
+    treat them like ordinary binding, not like (BF3).
 
-See Maessen's paper 1999 "Bottom extraction: factoring error handling out
-of functional programs" (unpublished I think).
+(BF5) But there is a wrinkle in (BF4). Consider (from #22439, the auto-update package)
+       letrec { loop = \x y s. ...loop...  }     -- Str=<L><L><L>b; never returns
+       in ...(\s. case loop a b s of {})...
+    The `loop` is a never-returning, I/O worker loop.
+    The (\s. case ...) is bottoming, so by (BF1) we would float it to top level,
+    abstracting over `loop` (which is not floated, because it is recursive):
+       lvl = \loop a b s. case loop a b s of {}
+    But now `loop` is lambda-bound, with no strictness signature, so Lint
+    warns about the empty case; see Note [No alternatives lint check] in GHC.Core.Lint.
+    Moreover, if we are treating `loop` more like ordinary non-bottoming binding,
+    we don't want to send the (\x. case...) to top level.
 
-When we do this, we set the strictness and arity of the new bottoming
-Id, *immediately*, for these reasons:
+    So in `destLevel`, `as_far_as_poss` does not float past the binding site of
+    any free variable with a bottoming signature.  Here, the (\s. case ...)
+    floats only as far as the letrec for `loop`.  The same applies to
+    floating lambdas with -ffloat-lam-args.
+
+    Exitification has the same problem: it abstracts an exit join point
+    over variables bound inside the joinrec, and zaps their IdInfo.  So
+    GHC.Core.Opt.Exitify.go_exit does not create an exit that would
+    abstract over a dead-end Id.  Test: T22439g.
+
+(BF6) A bottoming MFE of unlifted type is floated by boxing it; see
+    Note [Floating MFEs of unlifted type].  We give the boxed binding a
+    bottoming signature in the usual way, and at the use site we generate
+    an empty case, thus
+        lvl = \abs_vars. case e of x -> I# x
+        ...(case lvl abs_vars of {})...
+    rather than (case lvl abs_vars of I# y -> y).  It's simpler, and it
+    makes it plain to Lint that the empty case is OK.  Test: T22439i.
+    See (NAL1) in Note [No alternatives lint check] in GHC.Core.Lint
+
+(BF7) We use `exprBotStrictness_maybe`, and hence `cheapArityType`, to decide
+    whether a floated expression is bottoming, and to give the new binder its
+    bottoming signature.  But Lint uses `exprIsDeadEnd` to check that the
+    scrutinee of an empty case is bottom.  So if `exprIsDeadEnd e` holds,
+    `cheapArityType e` must say that `e` is bottoming too; otherwise
+        case scc<x> (let y = g 1 in error y) of {}
+    (which Lint accepts) might become
+        lvl = let y = g 1 in error y    -- No bottoming signature
+        ...case scc<x> lvl of {}...     -- Lint rejects this
+    That is why `cheapArityType` looks through a let whose body is a dead end,
+    just as `exprIsDeadEnd` does.
+    See (NAL1) in Note [No alternatives lint check] in GHC.Core.Lint
+
+(BF8) When we float a bottoming expression, we set the strictness and arity of
+  the new bottoming Id, *immediately*, for these reasons:
 
   * To avoid spuriously tripping the Lint check for a case with empty alternatives.
     See (NAL1) in Note [No alternatives lint check] in GHC.Core.Lint.  E.g.
@@ -1141,7 +1191,7 @@ answer.
 -}
 
 annotateBotStr :: Id -> Arity -> Maybe (Arity, DmdSig, CprSig) -> Id
--- See Note [Bottoming floats] for why we want to add
+-- See Note [Bottoming floats] (BF8) for why we want to add
 -- bottoming information right now
 --
 -- n_extra are the number of extra value arguments added during floating
@@ -1333,7 +1383,7 @@ lvlBind env (AnnNonRec bndr rhs)
     -- exprBotStrictness_maybe, and more accurate after demand analysis.
     -- The floated binder keeps that signature; see cloneLetVars and newPolyBndrs.
     -- is_bot_lam: looks like (\xy. bot), maybe zero lams
-    -- NB: not isBottomThunk!  See Note [Bottoming floats] point (3)
+    -- NB: not isBottomThunk!  See Note [Bottoming floats] point (BF3)
     -- NB: only works for Ids, not TyVars
 
     is_top_bindable = exprIsTopLevelBindable deann_rhs bndr_ty
@@ -1624,9 +1674,8 @@ destLevel env fvs fvs_ty is_function is_bot
                               -- See Note [Floating join point bindings]
   = tOP_LEVEL
 
-  | is_bot              -- Send bottoming bindings to the top
-  = as_far_as_poss      -- regardless; see Note [Bottoming floats]
-                        -- Esp Bottoming floats (1) and (3)
+  | is_bot              -- Send bottoming bindings to the top regardless
+  = as_far_as_poss      -- See Note [Bottoming floats] esp (BF1) and (BF3)
 
   | Just n_args <- floatLams env
   , n_args > 0  -- n=0 case handled uniformly by the 'otherwise' case
@@ -1640,8 +1689,10 @@ destLevel env fvs fvs_ty is_function is_bot
     max_fv_id_level = maxFvLevel idsOnly env fvs -- Max over Ids only; the
                                                  -- tyvars will be abstracted
 
-    as_far_as_poss = maxFvLevel' idsOnly env fvs_ty
-                     -- See Note [Floating and kind casts]
+    as_far_as_poss = maxFvLevel' idsOnly env fvs_ty `maxLvl`
+                     maxDeadEndLevel env fvs
+       -- fvs_ty: see Note [Floating and kind casts]
+       -- maxDeadEndLevel: see (BF5) in Note [Bottoming floats]
 
 {- Note [Floating and kind casts]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1739,12 +1790,14 @@ when we find a Var.
 
 In addition the le_env records a [OutVar] of variables free in the
 OutExpr/LevelledExpr, just so we don't have to call freeVars
-repeatedly.  This list is always non-empty, and the first element is
-out_x
+repeatedly.
 
-The domain of the both envs is *pre-cloned* Ids, though
-
-The domain of the le_lvl_env is the *post-cloned* Ids
+Invariants:
+* The domain of the both envs is /pre-cloned/ Ids
+* The domain of the le_lvl_env is the /post-cloned/ Ids
+* In the range of le_env:
+  * the [OutVar] is never empty, and
+  * the first element of that list is always the cloned out_x
 -}
 
 initialEnv :: FloatOutSwitches -> CoreProgram -> LevelEnv
@@ -1812,6 +1865,26 @@ maxFvLevel' :: Bool -> LevelEnv -> TyCoVarSet -> Level
 maxFvLevel' include_tyvars env var_set
   = nonDetStrictFoldUniqSet (maxIn include_tyvars env) tOP_LEVEL var_set
     -- It's OK to use a non-deterministic fold here because maxIn commutes.
+
+maxDeadEndLevel :: LevelEnv -> DVarSet -> Level
+-- See (BF5) in Note [Bottoming floats]
+maxDeadEndLevel env@(LE { le_env = id_env }) fvs
+  = nonDetStrictFoldDVarSet max_dead_end tOP_LEVEL fvs
+  where
+    -- We want to substitute for `in_v`.  `le_env` has that substitution:
+    --       in_v :-> ([cloned_v, a1, a2], expr)
+    -- Its [OutVar] has the cloned `v` (call it `cloned_v`) at the head,
+    -- then the arguments; but those arguments, say `a1` and `a2`, are never
+    -- dead-end (because we never abstract over dead-end Ids), and
+    -- `cloned_v` always /is/ dead-end.  So just take cloned_v's level.
+    max_dead_end in_v lvl
+      | isDeadEndId in_v = maxOut env out_v lvl
+      | otherwise        = lvl
+      where
+        out_v = case lookupVarEnv id_env in_v of
+                  Nothing              -> in_v
+                  Just (cloned_v:_, _) -> cloned_v
+                  _ -> pprPanic "maxDeadEndLevel" (ppr in_v $$ ppr id_env)
 
 maxIn :: Bool -> LevelEnv -> InVar -> Level -> Level
 -- True <=> include tyvars
