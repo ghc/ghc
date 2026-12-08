@@ -1292,7 +1292,10 @@ instantiationNodes uid unit_state = map (uid,) iuids_to_check
   where
     iuids_to_check :: [InstantiatedUnit]
     iuids_to_check =
-      nubSort $ concatMap (goUnitId . fst) (explicitUnits unit_state)
+      nubSort $ concatMap goUnitId $
+        map fst (explicitUnits unit_state)
+        -- Home units we depend on may be instantiated too.
+        ++ concatMap (map fst) (nonDetEltsUniqMap (homeUnitDepViews unit_state))
      where
       goUnitId uid =
         [ recur

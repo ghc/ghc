@@ -8,6 +8,9 @@ import GHC.Utils.Logger
 import GHC.Utils.Outputable
 import GHC.Utils.Error
 import GHC.Unit.State
+import GHC.Unit.Env ( ue_unitHomeUnit_maybe )
+import GHC.Unit.Home ( GenHomeUnit(..) )
+import GHC.Unit.Types ( UnitId, mkVirtUnit )
 
 type Messager = HscEnv -> (Int,Int) -> RecompileRequired -> ModuleGraphNode -> IO ()
 
@@ -24,7 +27,15 @@ oneShotMsg logger recomp =
 batchMsg :: Messager
 batchMsg = batchMsgWith (\_ _ _ _ -> empty)
 batchMultiMsg :: Messager
-batchMultiMsg = batchMsgWith (\_ _ _ node -> brackets (ppr (mgNodeUnitId node)))
+batchMultiMsg = batchMsgWith (\hsc_env _ _ node -> brackets (pprHomeUnitLabel hsc_env (mgNodeUnitId node)))
+
+-- | How we refer to a home unit in progress messages: an instantiation of
+-- another unit (see Backpack) by its instantiation, rather than its hash.
+pprHomeUnitLabel :: HscEnv -> UnitId -> SDoc
+pprHomeUnitLabel hsc_env uid =
+  case ue_unitHomeUnit_maybe uid (hsc_unit_env hsc_env) of
+    Just (DefiniteHomeUnit _ (Just (cid, insts))) -> ppr (mkVirtUnit cid insts)
+    _ -> ppr uid
 
 batchMsgWith :: (HscEnv -> (Int, Int) -> RecompileRequired -> ModuleGraphNode -> SDoc) -> Messager
 batchMsgWith extra hsc_env_start mod_index recomp node =
