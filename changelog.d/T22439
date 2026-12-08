@@ -1,0 +1,12 @@
+section: compiler
+mrs: !9314
+issues: #22439
+synopsis: Lint now checks no-alternative case expressions more accurately
+description:
+  If we have a Core expression ``case e of {}``, with an empty set of
+  alternatives, then the expression ``e`` must definitely diverge, or have
+  an empty type.  Lint now checks this more accurately than before, and
+  warns if it can't see why ``e`` diverges.
+  To make this check succeed more often, the optimiser now takes more
+  care to keep the scrutinee of an empty case visibly divergent.  This can
+  cause small changes in the optimised code, and in compile time.

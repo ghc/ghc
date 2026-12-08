@@ -88,7 +88,7 @@ import GHC.Prelude
 import GHC.Core
 import GHC.Core.Opt.Monad ( FloatOutSwitches(..) )
 import GHC.Core.Utils
-import GHC.Core.Opt.Arity   ( exprBotStrictness_maybe, isOneShotBndr )
+import GHC.Core.Opt.Arity   ( exprBotStrictness_maybe, idBotStrictness_maybe, isOneShotBndr )
 import GHC.Core.FVs     -- all of it
 import GHC.Core.Subst
 import GHC.Core.TyCo.Subst( lookupTyVar )
@@ -670,7 +670,7 @@ lvlMFE env strict_ctxt ann_expr
     fvs_ty       = tyCoVarsOfType expr_ty
     is_bot_lam   = isJust mb_bot_str   -- True of bottoming thunks too!
     is_function  = isFunction ann_expr
-    mb_bot_str   = exprBotStrictness_maybe expr
+    mb_bot_str   = exprBotStrictness_maybe expr expr_ty
                            -- See Note [Bottoming floats]
                            -- esp Bottoming floats (2)
     expr_ok_for_spec = exprOkForSpeculation expr
@@ -1093,7 +1093,14 @@ See Maessen's paper 1999 "Bottom extraction: factoring error handling out
 of functional programs" (unpublished I think).
 
 When we do this, we set the strictness and arity of the new bottoming
-Id, *immediately*, for three reasons:
+Id, *immediately*, for these reasons:
+
+  * To avoid spuriously tripping the Lint check for a case with empty alternatives.
+    See (NAL1) in Note [No alternatives lint check] in GHC.Core.Lint.  E.g.
+          ...case (error "urk") of {}...
+          ==>  let { b = error "urk } in ...case b of {}...
+    We want to pin a bottoming stricness signature on `b`, so that the
+    (case b of {}) satisfies Lint.
 
   * To prevent the abstracted thing being immediately inlined back in again
     via preInlineUnconditionally.  The latter has a test for bottoming Ids
@@ -1279,12 +1286,14 @@ lvlBind :: LevelEnv
         -> LvlM (LevelledBind, LevelEnv)
 
 lvlBind env (AnnNonRec bndr rhs)
-  |  isTyVar bndr  -- Don't float TyVar binders (simplifier gets rid of them pronto)
+  |  is_tyvar      -- Don't float TyVar binders (simplifier gets rid of them pronto)
   || isCoVar bndr  -- Don't float CoVars: difficult to fix up CoVar occurrences
                    --                     (see extendPolyLvlEnv)
   || not (wantToFloat env NonRecursive dest_lvl is_join is_top_bindable)
   = -- No float
-    do { rhs' <- lvlRhs env NonRecursive is_bot_lam mb_join_arity rhs
+    do { rhs' <- if is_tyvar
+                 then lvlExpr env rhs   -- RHS of { a = Type ty } is uninteresting
+                 else lvlRhs env NonRecursive is_bot_lam mb_join_arity rhs
        ; let  bind_lvl        = incMinorLvl (le_ctxt_lvl env)
               (env', [bndr']) = substAndLvlBndrs NonRecursive env bind_lvl [bndr]
        ; return (NonRec bndr' rhs', env') }
@@ -1295,18 +1304,21 @@ lvlBind env (AnnNonRec bndr rhs)
          rhs' <- lvlFloatRhs [] dest_lvl env NonRecursive
                              is_bot_lam NotJoinPoint rhs
        ; (env', [bndr']) <- cloneLetVars NonRecursive env dest_lvl [bndr]
-       ; let bndr2 = annotateBotStr bndr' 0 mb_bot_str
-       ; return (NonRec (TB bndr2 (FloatMe dest_lvl)) rhs', env') }
+           -- cloneLetVars keeps bndr's arity, demand and CPR signatures
+       ; return (NonRec (TB bndr' (FloatMe dest_lvl)) rhs', env') }
 
   | otherwise
   = do {  -- Yes, type abstraction; create a new binder, extend substitution, etc
          rhs' <- lvlFloatRhs abs_vars dest_lvl env NonRecursive
                              is_bot_lam NotJoinPoint rhs
        ; (env', [bndr']) <- newPolyBndrs dest_lvl env abs_vars [bndr]
-       ; let bndr2 = annotateBotStr bndr' n_extra mb_bot_str
-       ; return (NonRec (TB bndr2 (FloatMe dest_lvl)) rhs', env') }
+           -- newPolyBndrs adjusts bndr's arity, demand and CPR signatures
+           -- for the abs_vars; see Note [transferPolyIdInfo] in GHC.Types.Id
+       ; return (NonRec (TB bndr' (FloatMe dest_lvl)) rhs', env') }
 
   where
+    is_tyvar   = isTyVar bndr
+    deann_rhs  = deAnnotate rhs
     bndr_ty    = idType bndr
     ty_fvs     = tyCoVarsOfType bndr_ty
     rhs_fvs    = freeVarsOf rhs
@@ -1314,16 +1326,17 @@ lvlBind env (AnnNonRec bndr rhs)
     abs_vars   = abstractVars dest_lvl env bind_fvs
     dest_lvl   = destLevel env bind_fvs ty_fvs (isFunction rhs) is_bot_lam
 
-    deann_rhs  = deAnnotate rhs
-    mb_bot_str = exprBotStrictness_maybe deann_rhs
-    is_bot_lam = not is_join && isJust mb_bot_str
-        -- is_bot_lam: looks like (\xy. bot), maybe zero lams
-        -- NB: not isBottomThunk!
-        -- NB: not is_join: don't send bottoming join points to the top.
-        -- See Note [Bottoming floats] point (3)
+    is_bot_lam = not is_join && isJust (idBotStrictness_maybe bndr)
+    -- We use bndr's existing demand signature, from demand analysis or
+    -- from the Simplifier (see Note [Bottoming bindings] in
+    -- GHC.Core.Opt.Simplify.Iteration).  That is cheaper than calling
+    -- exprBotStrictness_maybe, and more accurate after demand analysis.
+    -- The floated binder keeps that signature; see cloneLetVars and newPolyBndrs.
+    -- is_bot_lam: looks like (\xy. bot), maybe zero lams
+    -- NB: not isBottomThunk!  See Note [Bottoming floats] point (3)
+    -- NB: only works for Ids, not TyVars
 
     is_top_bindable = exprIsTopLevelBindable deann_rhs bndr_ty
-    n_extra       = count isId abs_vars
     mb_join_arity = idJoinPointHood bndr
     is_join       = isJoinPoint mb_join_arity
 
@@ -1895,9 +1908,9 @@ newPolyBndrs dest_lvl
                              str     = fsLit "poly_" `appendFS` occNameFS (getOccName bndr)
                              poly_ty = mkLamTypes abs_vars (substTyUnchecked subst (idType bndr))
 
-    -- If we are floating a join point to top level, it stops being
-    -- a join point.  Otherwise it continues to be a join point,
-    -- but we may need to adjust its arity
+    -- If we are floating a join point we must transfer its join-point-hood
+    -- to the new polymorphic binder, adjusting its join-arity appropriately
+    -- But no if it's going to top level, because then it stops being a join point
     dest_is_top = isTopLvl dest_lvl
     transfer_join_info bndr new_bndr
       | JoinPoint join_arity <- idJoinPointHood bndr

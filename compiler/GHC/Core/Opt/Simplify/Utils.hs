@@ -26,7 +26,7 @@ module GHC.Core.Opt.Simplify.Utils (
         StaticEnv(..),
         isSimplified, contIsStop,
         contIsDupable, contResultType, contHoleType, contHoleScaling,
-        contIsTrivial, contArgs, contIsRhs, mkBottomCont,
+        contIsTrivial, contArgs, contIsRhs, contStop, mkBottomCont, mkEmptyCaseCont,
         hasArgs, countArgs, contOutArgs, dropContArgs,
         mkBoringStop, mkRhsStop, mkLazyArgStop,
         interestingCallContext,
@@ -56,7 +56,6 @@ import GHC.Core.Opt.Stats ( Tick(..) )
 import qualified GHC.Core.Subst
 import GHC.Core.Ppr
 import GHC.Core.TyCo.Ppr ( pprParendType )
-import GHC.Core.TyCo.Compare ( eqTypeIgnoringMultiplicity )
 import GHC.Core.FVs
 import GHC.Core.Utils
 import GHC.Core.Make( mkWildValBinder )
@@ -69,6 +68,7 @@ import GHC.Core.Coercion hiding( substCo )
 import GHC.Core.Coercion.Opt    ( optCoercion )
 import GHC.Core.DataCon ( dataConWorkId, isNullaryRepDataCon )
 import GHC.Core.Multiplicity
+import GHC.Core.TyCo.Compare ( eqTypeIgnoringMultiplicity )
 import GHC.Core.Opt.ConstantFold
 
 import GHC.Types.Name
@@ -196,6 +196,9 @@ data SimplCont
       , sc_bndr :: Id             -- Case binder
       , sc_alts :: [CoreAlt]      -- Alternatives
       , sc_cont :: SimplCont }
+      -- INVARIANT: if sc_alts is empty, then sc_cont is a Stop
+      -- See (TC4) in Note [Trimming the continuation for bottoming functions]
+      --     in GHC.Core.Opt.Simplify.Iteration
 
   -- The two strict forms have no DupFlag, because we never duplicate them
   | StrictBind          -- (StrictBind x b K)[e] = let x = e in K[b]
@@ -538,6 +541,8 @@ contIsDupable (ApplyToVal { sc_dup = dup, sc_arg = arg })
   where
     is_cont_ex (ContEx {}) = True
     is_cont_ex _           = False
+contIsDupable (Select { sc_alts = [] })    = True  -- Nothing to duplicate; its sc_cont
+                                                   -- is a Stop (invariant on Select)
 contIsDupable (Select { sc_env = se })     = okToDupSE se -- ...ditto...
 contIsDupable (StrictBind { sc_env = se }) = okToDupSE se -- ...ditto...
 contIsDupable (StrictArg { sc_dup = dup }) = okToDup dup  -- ...ditto...
@@ -546,10 +551,13 @@ contIsDupable (TickIt _ k)                 = contIsDupable k
 
 -------------------
 contIsTrivial :: SimplCont -> Bool
-contIsTrivial (Stop {})                                         = True
-contIsTrivial (ApplyToTy { sc_cont = k })                       = contIsTrivial k
-contIsTrivial (CastIt { sc_cont = k })                          = contIsTrivial k
-contIsTrivial _                                                 = False
+contIsTrivial (Stop {})                   = True
+contIsTrivial (Select { sc_alts = [], sc_cont = k })
+  = assertPpr (contIsStop k) (ppr k) True
+    -- See the invariant on Select
+contIsTrivial (ApplyToTy { sc_cont = k }) = contIsTrivial k
+contIsTrivial (CastIt { sc_cont = k })    = contIsTrivial k
+contIsTrivial _                           = False
 
 -------------------
 contStop :: SimplCont -> SimplCont
@@ -719,31 +727,42 @@ contEvalContext bndrs cont = go cont
 -------------------
 mkBottomCont ::SimplCont -> SimplCont
 -- ^ Given a continuation `cont`, return a `cont` /of the same type/,
--- looking like @(case \<hole\> of {})@.
+-- looking like `(case \<hole\> of {})`.
 --
 -- This is used when we are going to fill in the @<hole>@ with bottom.
--- See (TC2,3) in Note [Trimming the continuation for bottoming functions]
+-- See Note [Trimming the continuation for bottoming functions]
+mkBottomCont cont
+  -- Don't bother to trim, making a @case <hole> of {}@, if we have only
+  -- an essentially-trivial continuation; e.g. @(<hole> \@ty |> co)@.
+  | contIsTrivial cont
+  = cont
+
+  | otherwise
+  = mkEmptyCaseCont (contHoleType cont) cont
+
+mkEmptyCaseCont :: OutType -> SimplCont -> SimplCont
+-- ^ @mkEmptyCaseCont hole_ty cont@ returns a continuation looking like
+-- `(case \<hole\> of {})`, whose hole has type `hole_ty`, and whose
+-- result type is that of `cont`.
 --
--- Don't bother to trim, making a @case <hole> of {}@, if we have only
--- an essentially-trivial continuation; e.g. @(<hole> \@ty |> co)@.
-mkBottomCont cont = go cont
+-- This is used when we are going to fill in the @<hole>@ with bottom.
+mkEmptyCaseCont hole_ty cont
+  -- If the ultimate return type happens to be the same as the type of
+  -- the hole, we avoid adding a (case <> of {}).
+  -- It's a cheap test, and avoids a `case` that persists for ever.
+  -- Perf test T15304 shows it up
+  | Stop res_ty _ _ <- stop_cont
+  , hole_ty `eqTypeIgnoringMultiplicity` res_ty
+  = stop_cont
+
+   -- OK, make the (case <> of {}) continuation
+  | otherwise
+  = Select { sc_alts = []
+           , sc_bndr = mkWildValBinder OneTy hole_ty
+           , sc_env  = Simplified OkDup
+           , sc_cont = stop_cont }
   where
-    go k@(Stop {})                    = k
-    go (TickIt t k')                  = TickIt t (go k')
-    go k@(CastIt    { sc_cont = k' }) = k { sc_cont = go k' }
-    go k@(ApplyToTy { sc_cont = k' }) = k { sc_cont = go k' }
-    go k@(Select { sc_alts = [], sc_cont = Stop {} }) = k  -- Optimisation only
-    go k | Stop res_ty _ _ <- stop_cont
-         , hole_ty `eqTypeIgnoringMultiplicity` res_ty
-         = stop_cont
-         | otherwise
-         = Select { sc_alts = []
-                  , sc_bndr = mkWildValBinder OneTy hole_ty
-                  , sc_env  = Simplified OkDup
-                  , sc_cont = stop_cont }
-         where
-           hole_ty   = contHoleType k
-           stop_cont = contStop k
+    stop_cont = contStop cont
 
 -------------------
 mkArgInfo :: SimplEnv -> Id -> [CoreRule] -> SimplCont -> ArgInfo
@@ -963,6 +982,7 @@ pushCastMCo _env MRefl    cont = cont
 pushCastMCo env  (MCo co) cont = pushCast env co cont
 
 pushCast :: SimplEnv -> OutCoercion -> SimplCont -> SimplCont
+-- See Note [pushCast]
 pushCast env co cont
   | isReflCo co = cont     -- See Note [Optimising reflexivity]
   | otherwise   = go co True cont
@@ -1020,16 +1040,33 @@ mkCloCastMCo (DoneId v)        (MCo co) = DoneEx (mkCast (Var v) co) NotJoinPoin
 mkCloCastMCo (DoneEx e _)      (MCo co) = DoneEx (mkCast e co)       NotJoinPoint
 mkCloCastMCo (ContEx se e mco) (MCo co) = ContEx se e (mco `mkTransMCo` MCo co)
 
+{- Note [pushCast]
+~~~~~~~~~~~~~~~~~~
+Function `pushCast` just pushes a cast onto the front of a continuation.
+But it tries to push it /past/ application nodes:
+   (<hole> |> co) arg  -->   (<hole> (arg |> co1)) |> co2
+   where co1, co2 are gotten by decomposing `co`.
 
-{-
-************************************************************************
+(PC1) It is tempting to try
+     case (<hole> |> co) of {}  -->   case <hole> of {}
+  But that risks losing an empty type, and thereby losing information for
+  `exprIsDeadEndOrEmpty`.  For example
+     newtype N = MkN Void
+     f (MkN v) = case v of {}
+  We start with
+     case ((v::N) |> axN) of {}
+  and we don't want to transform to
+     case (v::N) of {}
+-}
+
+{- *********************************************************************
 *                                                                      *
         Interesting arguments
 *                                                                      *
-************************************************************************
+********************************************************************* -}
 
-Note [Interesting call context]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+{- Note [Interesting call context]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 We want to avoid inlining an expression where there can't possibly be
 any gain, such as in an argument position.  Hence, if the continuation
 is interesting (eg. a case scrutinee that isn't just a seq, application etc.)
@@ -2728,7 +2765,10 @@ abstractFloats uf_opts top_lvl main_tvs floats body
       = do { uniq <- getUniqueM
            ; let  poly_name = setNameUnique (idName var) uniq      -- Keep same name
                   poly_ty   = mkInfForAllTys tvs_here (idType var) -- But new type of course
-                  poly_id   = transferPolyIdInfo var tvs_here $ -- Note [transferPolyIdInfo] in GHC.Types.Id
+                  poly_id   = transferPolyIdInfo var tvs_here $
+                                  -- Note [transferPolyIdInfo] in GHC.Types.Id
+                                  -- NB: `var` is not a join point, so no
+                                  --     need to transfer join-point-hood
                               mkLocalId poly_name (idMult var) poly_ty
            ; return (poly_id, mkTyApps (Var poly_id) (mkTyVarTys tvs_here)) }
                 -- In the olden days, it was crucial to copy the occInfo of the original var,

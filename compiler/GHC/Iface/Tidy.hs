@@ -1289,7 +1289,7 @@ tidyTopIdInfo rhs_tidy_env name orig_ty orig_rhs tidy_rhs idinfo show_unfold
     -- when we are doing -fexpose-all-unfoldings
 
     --------- Strictness ------------
-    mb_bot_str = exprBotStrictness_maybe orig_rhs
+    mb_bot_str = exprBotStrictness_maybe orig_rhs orig_ty
 
     sig = dmdSigInfo idinfo
     final_sig | not (isNopSig sig)

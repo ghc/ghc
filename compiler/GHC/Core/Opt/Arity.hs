@@ -27,7 +27,9 @@ module GHC.Core.Opt.Arity
    , arityTypeArity, idArityType, trimArityType
 
    -- ** Bottoming things
-   , exprIsDeadEnd, exprBotStrictness_maybe, arityTypeBotSigs_maybe
+   , exprIsDeadEnd, exprIsDeadEndOrEmpty
+   , arityTypeBotSigs_maybe
+   , exprBotStrictness_maybe, idBotStrictness_maybe
 
    -- ** typeArity and the state hack
    , typeArity, typeOneShot
@@ -144,11 +146,18 @@ joinRhsArity _         = 0
 
 
 ---------------
-exprBotStrictness_maybe :: CoreExpr -> Maybe (Arity, DmdSig, CprSig)
+exprBotStrictness_maybe :: CoreExpr -> Type -> Maybe (Arity, DmdSig, CprSig)
 -- A cheap and cheerful function that identifies bottoming functions
 -- and gives them a suitable strictness and CPR signatures.
 -- It's used during float-out
-exprBotStrictness_maybe e = arityTypeBotSigs_maybe (cheapArityType e)
+-- Precondition: in (exprBotStrictness_maybe e ty),  ty = exprType e
+--
+-- The returned arity is at most (typeArity ty), so it is OK to use as the
+-- arity of the binder `x` in (let { x=e } in ...).
+-- See (AT2) in Note [Arity trimming]
+exprBotStrictness_maybe e ty
+  = arityTypeBotSigs_maybe $
+    trimArityTypeTy ty (cheapArityType e)
 
 arityTypeBotSigs_maybe :: ArityType ->  Maybe (Arity, DmdSig, CprSig)
 -- Arity of a divergent function
@@ -159,6 +168,14 @@ arityTypeBotSigs_maybe (AT lams div)
   | otherwise        = Nothing
   where
     arity = length lams
+
+idBotStrictness_maybe :: Id ->  Maybe (Arity, DmdSig, CprSig)
+idBotStrictness_maybe id
+  | isDeadEndDiv div = Just (length dmds, dmd_sig, idCprSig id)
+  | otherwise        = Nothing
+  where
+    (dmds, div) = splitDmdSig dmd_sig
+    dmd_sig     = idDmdSig id
 
 
 {- Note [exprArity for applications]
@@ -402,6 +419,15 @@ discover the limit if and when we actually eta-expand.  For the same reason,
   that ((\x y. error "urk") |> co) diverges when given one argument, which it
   absolutely does not. And Bad Things happen if we think something returns bottom
   when it doesn't (#16066).  Hence the saturation test in `trimArityType`.
+
+(AT2) We also trim in `exprBotStrictness_maybe`, which is used (e.g. by float-out)
+    to give a new binder its arity and bottoming signature.  `cheapArityType`
+    looks through casts, so it can return more lambdas than the type of the
+    expression has visible arrows, e.g.
+        let v = h x in ((\y. error (v ++ show y)) |> co)   :: F Int
+    Here we get \?.⊥, but the type (F Int) has no visible arrows.  So we trim
+    to \.T, and `exprBotStrictness_maybe` returns Nothing: we simply don't
+    treat the expression as bottoming.  Test T22439s.
 
 Historical note: long ago, we unconditionally switched to `topDiv` when we
 encountered a cast, but that is far too conservative: see #5475
@@ -1568,18 +1594,20 @@ In particular:
       then inlined, we get the empty case above, whose scrutinee is no
       longer visibly bottom.
 
-(PE3) A bottoming scrutinee under a code tick, such as an SCC
-         case scc<foo> (raiseIO# e s) of alts
+(PE3) A scrutinee that applies a bottoming function under a code tick, such
+      as an SCC
+         case (scc<foo> throwIt) e s of alts    -- throwIt has signature <L><L>x
       `exprIsDeadEnd` looks through all ticks, so it sees that the scrutinee
-      is bottom.  But `arityType` and `cheapArityType` stop at a code tick,
-      so they do not see the scrutinee's exnDiv, and we return botDiv.
+      is bottom.  But `arityType` and `cheapArityType` give up on a code tick
+      around a function; see (ATE1) in Note [Arity of ticked expressions].
+      So they do not see the scrutinee's exnDiv, and we return botDiv.
 
 In all three cases demand analysis later computes the correct signature, so
 the gap is visible only if the signature from arity analysis survives, e.g.
 with -fno-strictness.  Fixing (PE1) and (PE2) would need something like
 `exprMayThrowPreciseException` (which lives in GHC.Core.Opt.DmdAnal, and
-needs FamInstEnvs) in arity analysis.  Fixing (PE3) just needs `arityType`
-to look through a code tick when the expression is a dead end.
+needs FamInstEnvs) in arity analysis.  Fixing (PE3) needs `arityType` to
+cope with a code-ticked function that is applied to enough arguments.
 Ticket #28350 documents these gaps.
 
 Note [Combining case branches: andWithTail]
@@ -1828,7 +1856,7 @@ arityType env (App fun arg )
         -- The difference is observable using 'seq'
         --
 arityType env (Case scrut bndr _ altList)
-  | not $ exprIsDeadEnd scrut, Just alts <- nonEmpty altList
+  | not $ exprIsDeadEndOrEmpty scrut (idType bndr), Just alts <- nonEmpty altList
   = let env' = delInScope env bndr
         arity_type_alt (Alt _con bndrs rhs) = arityType (delInScopeList env' bndrs) rhs
         alts_type = foldr1 (andArityType env) (NE.map arity_type_alt alts)
@@ -1873,7 +1901,8 @@ arityType env (Let (Rec prs) e)
       -- See Note [arityType for recursive let-bindings]
 
 arityType env (Tick t e)
-  | not (tickishIsCode t)     = arityType env e
+  | not (tickishIsCode t)           = arityType env e
+  | at@(AT [] _) <- arityType env e = at  -- See Note [Arity of ticked expressions]
 
 arityType _ _ = topArityType
 
@@ -1885,8 +1914,7 @@ idArityType v
   , isDeadEndDiv div
   = AT (takeList ds one_shots) div
 
-  | isEmptyTy id_ty
-  = botArityType
+  -- No isEmptyTy check here; see (BE2) in Note [Bottoming expressions]
 
   | otherwise
   = AT (take (idArity v) one_shots) topDiv
@@ -1918,6 +1946,7 @@ cheapArityType e = go e
                   | otherwise   = arity_app a (go e)
 
     go (Tick t e) | not (tickishIsCode t) = go e
+                  | at@(AT [] _) <- go e  = at  -- See Note [Arity of ticked expressions]
 
     -- Null alts: see Note [Empty case alternatives] in GHC.Core
     -- If the scrutinee is visibly bottom, keep its Divergence, which
@@ -2009,8 +2038,18 @@ compare against a SafeArityType, where trimming makes no difference
 -}
 
 ---------------
-exprIsDeadEnd :: CoreExpr -> Bool
+exprIsDeadEndOrEmpty :: CoreExpr -> Type -> Bool
+-- If (exprIsDeadEndOrEmpty e ty) is True, then `e` is certainly bottom
+-- It checks for `e` being a dead end and /also/ for its type `ty` being empty
+-- Precondition: ty = exprType e
 -- See Note [Bottoming expressions]
+exprIsDeadEndOrEmpty e ty
+  = exprIsDeadEnd e || isEmptyTy ty -- isEmptyTy: see (BE1)
+
+exprIsDeadEnd :: CoreExpr -> Bool
+-- If (exprIsDeadEnd e) is True then `e` is certainly bottom
+-- See Note [Bottoming expressions]
+--
 -- This function is, in effect, just a specialised (and hence cheap)
 --    version of cheapArityType:
 --    exprIsDeadEnd e = case cheapArityType e of
@@ -2027,7 +2066,10 @@ exprIsDeadEnd e
     go n (App e a) | isTypeArg a = go n e
                    | otherwise   = go (n+1) e
     go n (Tick _ e)              = go n e
-    go n (Cast e _)              = go n e
+       -- Look through all ticks, including code ticks: ((scc<c> err) arg)
+       -- is bottom if (err arg) is.  For code ticks `cheapArityType` is
+       -- less clever; see Note [Arity of ticked expressions]
+    go n (Cast e _)              = go n e  -- No isEmptyTy here; see (BE2)
     go n (Let _ e)               = go n e
     go n (Lam v e) | isTyVar v   = go n e
                    | otherwise   = False
@@ -2036,37 +2078,91 @@ exprIsDeadEnd e
        -- See Note [Empty case alternatives] in GHC.Core
 
     go n (Var v) | isDeadEndAppSig (idDmdSig v) n = True
-                 | isEmptyTy (idType v)           = True
                  | otherwise                      = False
+                 -- No isEmptyTy check here; see (BE2)
 
 {- Note [Bottoming expressions]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 A bottoming expression is guaranteed to diverge, or raise an
-exception.  We can test for it in two different ways, and exprIsDeadEnd
-checks for both of these situations:
+exception.  We can test for it in two different ways, and
+`exprIsDeadEndOrEmpty` checks for both of these situations:
 
 * Visibly-bottom computations.  For example
       (error Int "Hello")
   is visibly bottom.  The strictness analyser also finds out if
   a function diverges or raises an exception, and puts that info
-  in its strictness signature.
+  in its strictness signature.  `exprIsDeadEnd` spots this.
 
-* Empty types.  If a type is empty, its only inhabitant is bottom.
-  For example:
-      data T
-      f :: T -> Bool
-      f = \(x:t). case x of Bool {}
-  Since T has no data constructors, the case alternatives are of course
+* Empty types. The `isEmptyTy` function spots this. If a type is empty, its
+  only inhabitant is bottom.  Computing the type of an expression is not free,
+  so `exprIsDeadEndOrEmpty` takes the type as an argument; usually the caller has it
+  to hand. For example:
+      data Empty   -- No constructors
+      f :: Empty -> Bool
+      f = \(x:Empty). case x of Bool {}
+  Since Empty has no data constructors, the case alternatives are of course
   empty.  However note that 'x' is not bound to a visibly-bottom value;
   it's the *type* that tells us it's going to diverge.
 
-A GADT may also be empty even though it has constructors:
-        data T a where
-          T1 :: a -> T Bool
-          T2 :: T Int
-        ...(case (x::T Char) of {})...
-Here (T Char) is uninhabited.  A more realistic case is (Int ~ Bool),
-which is likewise uninhabited.
+Wrinkles:
+
+(BE1) In `exprIsDeadEndOrEmpty` We apply isEmptyTy to the type of the whole
+   expression. For example
+        (exprIsDeadEndOrEmpty (x |> co) Empty) where x :: F Bool
+   returns `True` because `Empty` is empty; it does not matter whether
+   or not `x` is bottoming or empty.
+
+(BE2) It is tempting to return "yes, bottom" if we find a /sub/-expression
+  with an empty type; notably we could check `isEmptyTy` on variables and casts.
+  But we deliberately do not do so, because it is fragile.  Consider
+     case (f (x |> co) |> sym co) of {}
+  where
+     f :: a -> a, x :: N, newtype N = MkN Void, co :: N ~ Void
+  The expression (f (x |> co)) has type `Void`, so it's true that the
+  scrutinee must be bottom.  But if `f` is just an identity function and
+  we inline it, we'd get
+     case x |> co |> sym co of {}
+  and then do cast-cancellation to get (case x of {}), and lo!  No
+  empty type in sight!  Nor can we look through newtypes becuase the same
+  think can happen with type families.
+
+  Conclusion:
+  * exprIsDeadEndOrEmpty looks only at the type of the /whole/ expression
+  * idArityType (and hence cheapArityType, arityType), and dmdAnal,
+    do not test isEmptyTy at the leaves of the expression, or anywhere else.
+
+(BE3) isEmptyTy: a GADT type may also be empty even though it has constructors:
+        data G a where
+          G1 :: a -> G Bool
+          G2 :: G Int
+        ...(case (x::G Char) of {})...
+     Here (G Char) is uninhabited.  A more realistic case is (Int ~ Bool),
+     which is likewise uninhabited.  See Note [Empty types] in GHC.Core.Utils
+
+Note [Arity of ticked expressions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+For a non-code tick (e.g. a source note) arityType just looks through the
+tick.  But for a code tick (e.g. an SCC) we must not report any lambdas,
+because we must not eta-expand through it: that would change cost attribution.
+
+However if the ticked expression has no lambdas, AT [] div, we can safely
+return AT [] div: a tick does not change whether a thunk diverges, and there
+are no lambdas to eta-expand.  This matters because `exprIsDeadEnd` looks
+through all ticks (a tick never changes whether an expression diverges).
+Suppose we have
+    case (scc<c> f @ty) |> co of {}     -- f is a bottoming CAF
+and FloatOut floats (scc<c> f @ty) to become lvl.  SetLevels uses
+`exprBotStrictness_maybe`, which uses `cheapArityType`, to give lvl a
+bottoming signature.  If that does not look through the tick, lvl gets no
+signature, and Lint rejects (case lvl |> co of {}).  See test T19894
+(profiling way).
+
+(ATE1) `exprIsDeadEnd` is still cleverer than `arityType` and `cheapArityType`
+   when a code tick wraps a bottoming /function/ that is then applied:
+       (scc<c> err) arg         -- err has signature <L>b
+   Here `exprIsDeadEnd` says True (rightly), but the ticked expression `err`
+   has a lambda, so `arityType` gives up.  (-fprof-callers generates such
+   expressions.)  See (BF7) in Note [Bottoming floats] in GHC.Core.Opt.SetLevels.
 
 Note [No free join points in arityType]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
