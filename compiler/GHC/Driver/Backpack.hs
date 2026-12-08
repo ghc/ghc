@@ -132,11 +132,11 @@ doBackpack [src_filename] = do
                     msgTopPackage (i,length bkp) comp_name
                     innerBkpM $ do
                         let (cid, insts) = computeUnitId lunit
-                        if null insts
-                            then if cid == UnitId (fsLit "main")
-                                    then compileExe lunit
-                                    else compileUnit cid []
-                            else typecheckUnit cid insts
+                        let session
+                              | not (null insts) = TcSession
+                              | cid == UnitId (fsLit "main") = ExeSession
+                              | otherwise = CompSession
+                        buildUnit session cid insts
 doBackpack _ =
     throwGhcException (CmdLineError "--backpack can only process a single file")
 
@@ -256,28 +256,12 @@ withBkpSession cid insts deps session_type do_this = do
       setSessionDynFlags dflags -- calls initUnits
       do_this
 
-withBkpExeSession :: [(Unit, ModRenaming)] -> BkpM a -> BkpM a
-withBkpExeSession deps do_this =
-    withBkpSession (UnitId (fsLit "main")) [] deps ExeSession do_this
-
 getSource :: UnitId -> BkpM (LHsUnit HsComponentId)
 getSource cid = do
     bkp_env <- getBkpEnv
     case Map.lookup cid (bkp_table bkp_env) of
         Nothing -> pprPanic "missing needed dependency" (ppr cid)
         Just lunit -> return lunit
-
-typecheckUnit :: UnitId -> [(ModuleName, Module)] -> BkpM ()
-typecheckUnit cid insts = do
-    lunit <- getSource cid
-    buildUnit TcSession cid insts lunit
-
-compileUnit :: UnitId -> [(ModuleName, Module)] -> BkpM ()
-compileUnit cid insts = do
-    -- Let everyone know we're building this unit
-    msgUnitId (mkVirtUnit cid insts)
-    lunit <- getSource cid
-    buildUnit CompSession cid insts lunit
 
 -- | Compute the dependencies with instantiations of a syntactic
 -- HsUnit; e.g., wherever you see @dependency p[A=<A>]@ in a
@@ -300,8 +284,11 @@ hsunitDeps include_sigs unit = concatMap get_dep (hsunitBody unit)
             convRn (L _ (Renaming (L _ from) (Just (L _ to)))) = (from, to)
     get_dep _ = []
 
-buildUnit :: SessionType -> UnitId -> [(ModuleName, Module)] -> LHsUnit HsComponentId -> BkpM ()
-buildUnit session cid insts lunit = do
+buildUnit :: SessionType -> UnitId -> [(ModuleName, Module)] -> BkpM ()
+buildUnit session cid insts = do
+    -- Let everyone know we're building this unit
+    when (session /= TcSession) $ msgUnitId (mkVirtUnit cid insts)
+    lunit <- getSource cid
     -- NB: include signature dependencies ONLY when typechecking.
     -- If we're compiling, it's not necessary to recursively
     -- compile a signature since it isn't going to produce
@@ -327,108 +314,99 @@ buildUnit session cid insts lunit = do
                     TcSession -> fmap Just getEpsGhc
                     _ -> return Nothing
 
-    conf <- withBkpSession cid insts deps_w_rns session $ do
+    mb_conf <- withBkpSession cid insts deps_w_rns session $ do
 
         dflags <- getDynFlags
-        mod_graph <- hsunitModuleGraph False (unLoc lunit)
+        mod_graph <- hsunitModuleGraph (session == ExeSession) (unLoc lunit)
 
         msg <- mkBackpackMsg
         ok <- load' noIfaceCache LoadAllTargets mkUnknownDiagnostic (Just msg) mod_graph
         when (failed ok) (liftIO $ exitWith (ExitFailure 1))
 
-        let hi_dir = expectJust $ hiDir dflags
-            export_mod ms = (ms_mod_name ms, ms_mod ms)
-            -- Export everything!
-            mods = [ export_mod ms | ms <- mgModSummaries mod_graph
-                                   , ms_hsc_src ms == HsSrcFile ]
+        -- Executables are not registered as units.
+        case session of
+          ExeSession -> return Nothing
+          _ -> fmap Just $ do
 
-        -- Compile relevant only
-        hsc_env <- getSession
-        let takeLinkables x
-              | mi_hsc_src (hm_iface x) == HsSrcFile
-              = [Just $ expectJust $ homeModInfoObject x]
-              | otherwise
-              = [Nothing]
-        linkables <- liftIO $ catMaybes <$> concatHpt takeLinkables (hsc_HPT hsc_env)
-        unit_index <- liftIO $ hscUnitIndex hsc_env
-        let
-            obj_files = concatMap linkableFiles linkables
+            let hi_dir = expectJust $ hiDir dflags
+                export_mod ms = (ms_mod_name ms, ms_mod ms)
+                -- Export everything!
+                mods = [ export_mod ms | ms <- mgModSummaries mod_graph
+                                       , ms_hsc_src ms == HsSrcFile ]
 
-            compat_fs = unitIdFS cid
-            compat_pn = PackageName compat_fs
-            unit_id   = homeUnitId (hsc_home_unit hsc_env)
+            -- Compile relevant only
+            hsc_env <- getSession
+            let takeLinkables x
+                  | mi_hsc_src (hm_iface x) == HsSrcFile
+                  = [Just $ expectJust $ homeModInfoObject x]
+                  | otherwise
+                  = [Nothing]
+            linkables <- liftIO $ catMaybes <$> concatHpt takeLinkables (hsc_HPT hsc_env)
+            unit_index <- liftIO $ hscUnitIndex hsc_env
+            let
+                obj_files = concatMap linkableFiles linkables
 
-        return GenericUnitInfo {
-            -- Stub data
-            unitAbiHash = "",
-            unitPackageId = PackageId compat_fs,
-            unitPackageName = compat_pn,
-            unitPackageVersion = makeVersion [],
-            unitId = unit_id,
-            unitComponentName = Nothing,
-            unitInstanceOf = cid,
-            unitInstantiations = insts,
-            -- Slight inefficiency here haha
-            unitExposedModules = map (\(m,n) -> (m,Just n)) mods,
-            unitHiddenModules = [], -- TODO: doc only
-            unitDepends = case session of
-                        -- Technically, we should state that we depend
-                        -- on all the indefinite libraries we used to
-                        -- typecheck this.  However, this field isn't
-                        -- really used for anything, so we leave it
-                        -- blank for now.
-                        TcSession -> []
-                        _ -> map (toUnitId . unwireUnit unit_index)
-                                $ deps ++ [ moduleUnit mod
-                                          | (_, mod) <- insts
-                                          , not (isHoleModule mod) ],
-            unitAbiDepends = [],
-            unitLinkerOptions = case session of
-                                 TcSession -> []
-                                 _ -> map ST.pack $ obj_files,
-            unitImportDirs = [ ST.pack $ hi_dir ],
-            unitIsExposed = False,
-            unitIsIndefinite = case session of
-                                 TcSession -> True
-                                 _ -> False,
-            -- nope
-            unitLibraries = [],
-            unitExtDepLibsSys = [],
-            unitExtDepLibsStaticSys = [],
-            unitExtDepLibsGhc = [],
-            unitLibraryDynDirs = [],
-            unitLibraryBytecodeDirs = [],
-            unitLibraryDirs = [],
-            unitLibraryDirsStatic = [],
-            unitExtDepFrameworks = [],
-            unitExtDepFrameworkDirs = [],
-            unitCcOptions = [],
-            unitIncludes = [],
-            unitIncludeDirs = [],
-            unitHaddockInterfaces = [],
-            unitHaddockHTMLs = [],
-            unitIsTrusted = False
-            }
+                compat_fs = unitIdFS cid
+                compat_pn = PackageName compat_fs
+                unit_id   = homeUnitId (hsc_home_unit hsc_env)
+
+            return GenericUnitInfo {
+                -- Stub data
+                unitAbiHash = "",
+                unitPackageId = PackageId compat_fs,
+                unitPackageName = compat_pn,
+                unitPackageVersion = makeVersion [],
+                unitId = unit_id,
+                unitComponentName = Nothing,
+                unitInstanceOf = cid,
+                unitInstantiations = insts,
+                -- Slight inefficiency here haha
+                unitExposedModules = map (\(m,n) -> (m,Just n)) mods,
+                unitHiddenModules = [], -- TODO: doc only
+                unitDepends = case session of
+                            -- Technically, we should state that we depend
+                            -- on all the indefinite libraries we used to
+                            -- typecheck this.  However, this field isn't
+                            -- really used for anything, so we leave it
+                            -- blank for now.
+                            TcSession -> []
+                            _ -> map (toUnitId . unwireUnit unit_index)
+                                    $ deps ++ [ moduleUnit mod
+                                              | (_, mod) <- insts
+                                              , not (isHoleModule mod) ],
+                unitAbiDepends = [],
+                unitLinkerOptions = case session of
+                                     TcSession -> []
+                                     _ -> map ST.pack $ obj_files,
+                unitImportDirs = [ ST.pack $ hi_dir ],
+                unitIsExposed = False,
+                unitIsIndefinite = case session of
+                                     TcSession -> True
+                                     _ -> False,
+                -- nope
+                unitLibraries = [],
+                unitExtDepLibsSys = [],
+                unitExtDepLibsStaticSys = [],
+                unitExtDepLibsGhc = [],
+                unitLibraryDynDirs = [],
+                unitLibraryBytecodeDirs = [],
+                unitLibraryDirs = [],
+                unitLibraryDirsStatic = [],
+                unitExtDepFrameworks = [],
+                unitExtDepFrameworkDirs = [],
+                unitCcOptions = [],
+                unitIncludes = [],
+                unitIncludeDirs = [],
+                unitHaddockInterfaces = [],
+                unitHaddockHTMLs = [],
+                unitIsTrusted = False
+                }
 
 
-    addUnit conf
+    mapM_ addUnit mb_conf
     case mb_old_eps of
         Just old_eps -> updateEpsGhc_ (const old_eps)
         _ -> return ()
-
-compileExe :: LHsUnit HsComponentId -> BkpM ()
-compileExe lunit = do
-    msgUnitId mainUnit
-    let deps_w_rns = hsunitDeps False (unLoc lunit)
-        deps = map fst deps_w_rns
-        -- no renaming necessary
-    forM_ (zip [1..] deps) $ \(i, dep) ->
-        compileInclude (length deps) (i, dep)
-    withBkpExeSession deps_w_rns $ do
-        mod_graph <- hsunitModuleGraph True (unLoc lunit)
-        msg <- mkBackpackMsg
-        ok <- load' noIfaceCache LoadAllTargets mkUnknownDiagnostic (Just msg) mod_graph
-        when (failed ok) (liftIO $ exitWith (ExitFailure 1))
 
 -- | Adds an in-memory database for the given 'UnitInfo'.
 --
@@ -491,7 +469,7 @@ compileInclude n (i, uid) = do
       HoleUnit   -> return ()
       RealUnit _ -> return ()
       VirtUnit i -> case lookupUnit pkgs uid of
-        Nothing -> innerBkpM $ compileUnit (instUnitInstanceOf i) (instUnitInsts i)
+        Nothing -> innerBkpM $ buildUnit CompSession (instUnitInstanceOf i) (instUnitInsts i)
         Just _  -> return ()
 
 -- ----------------------------------------------------------------------------
