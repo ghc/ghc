@@ -10,14 +10,16 @@ import GHC.Utils.Exception (onException)
 
 import System.Process
 import System.Process.CommunicationHandle
+import System.Process.CommunicationHandle.Internal (CommunicationHandle(..))
 import System.IO
 
 #if defined(mingw32_HOST_OS)
 import Control.Concurrent (rtsSupportsBoundThreads)
 import GHC.IO.Handle.Windows (handleToHANDLE)
 import GHC.IO.SubSystem (isWindowsNativeIO)
-import System.Process.CommunicationHandle.Internal (CommunicationHandle(..))
 import qualified System.Win32 as Win32
+#else
+import System.Posix.IO (closeFd)
 #endif
 
 -- | Spawn a process connected to us by two pipes. Important to close our copy
@@ -86,5 +88,5 @@ closeTheirEnd :: CommunicationHandle -> IO ()
 #if defined(mingw32_HOST_OS)
 closeTheirEnd (CommunicationHandle h) = Win32.closeHandle h
 #else
-closeTheirEnd = closeCommunicationHandle
+closeTheirEnd (CommunicationHandle fd) = closeFd fd -- FIXME: use `closeCommunicationHandle`, when process#398 is fixed
 #endif
