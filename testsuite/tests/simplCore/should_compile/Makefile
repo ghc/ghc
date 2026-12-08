@@ -340,5 +340,8 @@ T27296b:
 T22439k:
 	'$(TEST_HC)' $(TEST_HC_OPTS) -O -c -ddump-simpl-iterations -dsuppress-uniques T22439k.hs | grep -c '\*#' || true
 
+T22439p:
+	'$(TEST_HC)' $(TEST_HC_OPTS) -O -c -ddump-float-out -dsuppress-all -dsuppress-uniques T22439p.hs | grep -c 'let {' || true
+
 T22439q:
 	'$(TEST_HC)' $(TEST_HC_OPTS) -O -c -ddump-simpl -dsuppress-all -dsuppress-uniques T22439q.hs | grep -c '7777\|8888' || true
