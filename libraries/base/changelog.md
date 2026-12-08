@@ -1,6 +1,6 @@
 # Changelog for [`base` package](http://hackage.haskell.org/package/base)
 
-## 4.21.3.0 *June 2026*
+## 4.21.3.0 *December 2026*
   * System.Info.fullCompilerVersion: add 'since' annotation
   * The implementation of `toException` in `SomeException`'s `Exception` instance no longer drops exception context, in keeping with the behavior originally proposed in [CLC Proposal #200](https://github.com/haskell/core-libraries-committee/issues/200).
 
