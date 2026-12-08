@@ -34,7 +34,12 @@ batchMultiMsg = batchMsgWith (\hsc_env _ _ node -> brackets (pprHomeUnitLabel hs
 pprHomeUnitLabel :: HscEnv -> UnitId -> SDoc
 pprHomeUnitLabel hsc_env uid =
   case ue_unitHomeUnit_maybe uid (hsc_unit_env hsc_env) of
-    Just (DefiniteHomeUnit _ (Just (cid, insts))) -> ppr (mkVirtUnit cid insts)
+    Just (DefiniteHomeUnit _ (Just (cid, insts))) ->
+      -- Qualify the modules, so we can tell how it was instantiated.
+      withPprStyle (mkUserStyle (QueryQualify neverQualifyNames alwaysQualifyModules
+                                              neverQualifyPackages alwaysPrintPromTick)
+                                AllTheWay)
+                   (ppr (mkVirtUnit cid insts))
     _ -> ppr uid
 
 batchMsgWith :: (HscEnv -> (Int, Int) -> RecompileRequired -> ModuleGraphNode -> SDoc) -> Messager
