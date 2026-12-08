@@ -402,57 +402,24 @@ bkpModuleGraph hsc_env bkp_filename units = do
 
       return (decl_summaries ++ req_summaries)
 
+-- | Summarise an empty signature for a requirement, as if one were written in
+-- the unit.
 summariseRequirement :: HscEnv -> FilePath -> PackageName -> ModuleName -> IO ModSummary
-summariseRequirement hsc_env bkp_filename pn mod_name = do
-    let dflags = hsc_dflags hsc_env
-    let home_unit = hsc_home_unit hsc_env
-    let fopts = initFinderOpts dflags
-
-    let PackageName pn_fs = pn
-    let location = mkHomeModLocation2 fopts mod_name
-                    (unsafeEncodeUtf $ unpackFS pn_fs </> moduleNameSlashes mod_name) (os "hsig")
-
-    src_hash <- getFileHash (bkp_filename)
-    hi_timestamp <- modificationTimeIfExists (ml_hi_file_ospath location)
-    hie_timestamp <- modificationTimeIfExists (ml_hie_file_ospath location)
-    let loc = srcLocSpan (mkSrcLoc (mkFastString (bkp_filename)) 1 1)
-
-    let mod = mkHomeModule home_unit mod_name
-
-    extra_sig_imports <- findExtraSigImports hsc_env HsigFile mod_name
-
-    let ms = ModSummary {
-        ms_mod = mod,
-        ms_mod_name_loc = loc,
-        ms_hsc_src = HsigFile,
-        ms_location = location,
-        ms_hs_hash = src_hash,
-        ms_obj_date = Nothing,
-        ms_dyn_obj_date = Nothing,
-        ms_iface_date = hi_timestamp,
-        ms_hie_date = hie_timestamp,
-        ms_bytecode_date = Nothing,
-        ms_textual_imps = noLoc . generatedImport LookupUser <$> extra_sig_imports,
-        ms_parsed_mod = Just (HsParsedModule {
-                hpm_module = L loc (HsModule {
-                        hsmodExt = XModulePs {
-                            hsmodAnn = noAnn,
-                            hsmodLayout = EpNoLayout,
-                            hsmodDeprecMessage = Nothing,
-                            hsmodHaddockModHeader = Nothing
-                                             },
-                        hsmodName = Just (L (noAnnSrcSpan loc) (toHsModuleName mod_name)),
-                        hsmodExports = Nothing,
-                        hsmodImports = [],
-                        hsmodDecls = []
-                    }),
-                hpm_src_files = []
-            }),
-        ms_hspp_file = "", -- none, it came inline
-        ms_hspp_opts = dflags,
-        ms_hspp_buf = Nothing
-        }
-    return ms
+summariseRequirement hsc_env bkp_filename pn mod_name =
+    hsModuleToModSummary hsc_env pn HsigFile mod_name $ L loc HsModule
+      { hsmodExt = XModulePs
+          { hsmodAnn = noAnn
+          , hsmodLayout = EpNoLayout
+          , hsmodDeprecMessage = Nothing
+          , hsmodHaddockModHeader = Nothing
+          }
+      , hsmodName = Just (L (noAnnSrcSpan loc) (toHsModuleName mod_name))
+      , hsmodExports = Nothing
+      , hsmodImports = []
+      , hsmodDecls = []
+      }
+  where
+    loc = srcLocSpan (mkSrcLoc (mkFastString bkp_filename) 1 1)
 
 -- | Up until now, GHC has assumed a single compilation target per source file.
 -- Backpack files with inline modules break this model, since a single file
