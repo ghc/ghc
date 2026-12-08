@@ -250,9 +250,9 @@ bkpUnitDynFlags unit_index dflags u = dflags
     , objectDir   = Just (outdir objectDir)
     , hiDir       = Just (outdir hiDir)
     , stubDir     = Just (outdir stubDir)
-    -- Unset output-file for units we only type-check
-    , outputFile_    = if indefinite then Nothing else outputFile_ dflags
-    , dynOutputFile_ = if indefinite then Nothing else dynOutputFile_ dflags
+    -- The output file is the executable, of the unit with the main module.
+    , outputFile_    = if has_main then outputFile_ dflags else Nothing
+    , dynOutputFile_ = if has_main then dynOutputFile_ dflags else Nothing
     -- Like a package manager, we do not expose our signatures to the units
     -- that depend on us.
     , hiddenModules = mkUniqSet (map fst insts)
@@ -263,6 +263,9 @@ bkpUnitDynFlags unit_index dflags u = dflags
     }
   where
     indefinite = bhuIndefinite u
+    has_main = not indefinite && or
+      [ unLoc modname == mainModuleNameIs dflags
+      | L _ (DeclD HsSrcFile modname _) <- hsunitBody (unLoc (bhu_source u)) ]
     cid   = bhu_cid u
     insts = bhu_insts u
 
