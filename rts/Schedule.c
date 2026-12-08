@@ -149,7 +149,6 @@ static void scheduleActivateSpark(Capability *cap);
 #endif
 static void schedulePostRunThreadCheckSTM(Capability *cap, StgTSO *t);
 static void schedulePostRunThreadCheckAllocLimit(Capability *cap, StgTSO *t);
-static bool scheduleHandleYield( StgTSO *t, uint32_t prev_what_next );
 static void scheduleHandleThreadBlocked( StgTSO *t );
 static bool scheduleHandleThreadFinished( Capability *cap, Task *task,
                                           StgTSO *t );
@@ -561,23 +560,31 @@ schedule (Capability *initialCapability, Task *task)
           threadStackOverflow(cap, t);
           goto run_thread;
 
+      case ThreadSwitchExecutor:
+          // Shortcut if we're just switching evaluators: just run the thread.
+          // See Note [avoiding threadPaused] in Interpreter.c.
+          ASSERT(t->what_next != prev_what_next);
+#if defined(DEBUG)
+          debugTrace(DEBUG_sched,
+                     "--<< thread %ld (%s) stopped to switch evaluators",
+                     (long)t->id, what_next_strs[t->what_next]);
+#endif
+          goto run_thread;
+
       case ThreadYielding:
-          if (scheduleHandleYield(t, prev_what_next)) {
-              // shortcut for switching between compiler/interpreter:
-              goto run_thread;
+          IF_DEBUG(sanity, checkTSO(t));
+
+          // Reset the context switch flag.  We don't do this just before
+          // running the thread, because that would mean we would lose ticks
+          // during GC, which can lead to unfair scheduling (a thread hogs
+          // the CPU because the tick always arrives during GC).  This way
+          // penalises threads that do a lot of allocation, but that seems
+          // better than the alternative.
+          if (RELAXED_LOAD_ALWAYS(&cap->context_switch) != 0) {
+              RELAXED_STORE_ALWAYS(&cap->context_switch, 0);
+              appendToRunQueue(cap,t);
           } else {
-              // Reset the context switch flag.  We don't do this just before
-              // running the thread, because that would mean we would lose ticks
-              // during GC, which can lead to unfair scheduling (a thread hogs
-              // the CPU because the tick always arrives during GC).  This way
-              // penalises threads that do a lot of allocation, but that seems
-              // better than the alternative.
-              if (RELAXED_LOAD_ALWAYS(&cap->context_switch) != 0) {
-                  RELAXED_STORE_ALWAYS(&cap->context_switch, 0);
-                  appendToRunQueue(cap,t);
-              } else {
-                  pushOnRunQueue(cap,t);
-              }
+              pushOnRunQueue(cap,t);
           }
           break;
 
@@ -1051,39 +1058,6 @@ static void schedulePostRunThreadCheckAllocLimit (Capability *cap, StgTSO *t)
         }
 
     }
-}
-
-/* -----------------------------------------------------------------------------
- * Handle a thread that returned to the scheduler with ThreadYielding
- * -------------------------------------------------------------------------- */
-
-static bool
-scheduleHandleYield( StgTSO *t, uint32_t prev_what_next )
-{
-    /* put the thread back on the run queue.  Then, if we're ready to
-     * GC, check whether this is the last task to stop.  If so, wake
-     * up the GC thread.  getThread will block during a GC until the
-     * GC is finished.
-     */
-
-    ASSERT(t->_link == END_TSO_QUEUE);
-
-    // Shortcut if we're just switching evaluators: just run the thread.  See
-    // Note [avoiding threadPaused] in Interpreter.c.
-    if (t->what_next != prev_what_next) {
-#if defined(DEBUG)
-        debugTrace(DEBUG_sched,
-                   "--<< thread %ld (%s) stopped to switch evaluators",
-                   (long)t->id, what_next_strs[t->what_next]);
-#endif
-        return true;
-    }
-
-    IF_DEBUG(sanity,
-             //debugBelch("&& Doing sanity check on yielding TSO %ld.", t->id);
-             checkTSO(t));
-
-    return false;
 }
 
 /* -----------------------------------------------------------------------------
@@ -3251,6 +3225,7 @@ static const unsigned char thread_stop_code[] = {
     [HeapOverflow]   = STOP_THREAD_HeapOverflow,
     [StackOverflow]  = STOP_THREAD_StackOverflow,
     [ThreadYielding] = STOP_THREAD_ThreadYielding,
+    [ThreadSwitchExecutor] = STOP_THREAD_ThreadYielding,
     [ThreadFinished] = STOP_THREAD_ThreadFinished
 };
 
