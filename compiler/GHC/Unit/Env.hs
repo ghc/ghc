@@ -242,7 +242,10 @@ preloadUnitsInfo' unit_env ids0 = all_infos
        -- which is not a real package. Don't look it up.
        -- Fixes #14525
        | isHomeUnitIndefinite home_unit -> []
-       | otherwise -> map (toUnitId . moduleUnit . snd) (homeUnitInstantiations home_unit)
+       -- Units implementing our requirements may be home units, which are not
+       -- in the unit database.
+       | otherwise -> filter (not . flip HUG.memberHugUnitId (ue_home_unit_graph unit_env))
+                         (map (toUnitId . moduleUnit . snd) (homeUnitInstantiations home_unit))
     pkg_map = unitInfoMap unit_state
     preload = preloadUnits unit_state
 

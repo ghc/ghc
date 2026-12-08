@@ -35,6 +35,7 @@ import GHC.Types.SourceFile
 import GHC.Types.Var
 import GHC.Types.Id( idType )
 import GHC.Types.Unique.DSet
+import qualified Data.Set as Set
 import GHC.Types.UnresolvedImport ( UnresolvedImport )
 import GHC.Types.Name.Shape
 import GHC.Types.PkgQual
@@ -264,7 +265,12 @@ findExtraSigImports hsc_env HsigFile modname = do
       dflags     = hsc_dflags hsc_env
       ctx        = initSDocContext dflags defaultUserStyle
       unit_state = hsc_units hsc_env
-      reqs       = requirementMerges unit_state modname
+      -- The requirements of home units are not compiled yet, so we cannot look
+      -- at their interfaces here. Instead, the module graph orders a signature
+      -- after the signatures it is merged with (see 'signatureEdges' in
+      -- GHC.Driver.Downsweep).
+      reqs       = [ req | req@(Module iuid _) <- requirementMerges unit_state modname
+                         , not (instUnitInstanceOf iuid `Set.member` hsc_all_home_unit_ids hsc_env) ]
     holes <- forM reqs $ \(Module iuid mod_name) -> do
         initIfaceLoad hsc_env
             . withIfaceErr ctx

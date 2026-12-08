@@ -255,7 +255,7 @@ bkpUnitDynFlags unit_index dflags u = dflags
     -- Clear the import path so we don't accidentally grab anything
     , importPaths = []
     -- Synthesize the flags
-    , packageFlags = packageFlags dflags ++ map dep_flag (bhu_deps u)
+    , packageFlags = packageFlags dflags ++ map dep_flag (bhu_deps u ++ impl_deps)
     }
   where
     indefinite = bhuIndefinite u
@@ -273,6 +273,10 @@ bkpUnitDynFlags unit_index dflags u = dflags
              -- Special case when package is definite
              , not (null insts) = key_base p </> unpackFS (unitIdFS cid) </> unpackFS (mkInstantiatedUnitHash cid insts)
              | otherwise = key_base p </> unpackFS (unitIdFS cid)
+
+    -- Like a package manager, we also depend on the units implementing our
+    -- requirements, without bringing any of their modules into scope.
+    impl_deps = [ (moduleUnit m, ModRenaming False []) | (_, m) <- insts, not (isHoleModule m) ]
 
     -- A definite instantiation is compiled as a home unit of its own (see
     -- 'bkpHomeUnits'), which we depend on by its unit id.

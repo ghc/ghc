@@ -679,7 +679,7 @@ downsweepFromRootNodes
 downsweepFromRootNodes env cached_res roots = do
   pool_config <- hscWorkerPool "downsweep_worker" (ds_hsc_env env)
   answers <- runRules pool_config known rule_set
-  let (errs, nodes) = moduleGraphFromDownsweepAnswers (cdr_nodes cached_res) answers
+  let (errs, nodes) = moduleGraphFromDownsweepAnswers (ds_hsc_env env) (cdr_nodes cached_res) answers
   return (errs, Map.elems nodes, answers)
   where
     rule_set =
@@ -988,11 +988,12 @@ downsweepEdgeTargets answers home_uid lkp =
 
 -- | Build the module graph out of the final 'DownsweepAnswers'.
 moduleGraphFromDownsweepAnswers
-  :: Map.Map NodeKey ModuleGraphNode
+  :: HscEnv
+  -> Map.Map NodeKey ModuleGraphNode
      -- ^ base nodes, taken as given
   -> DownsweepAnswers
   -> ([DriverMessages], Map.Map NodeKey ModuleGraphNode)
-moduleGraphFromDownsweepAnswers base answers =
+moduleGraphFromDownsweepAnswers hsc_env base answers =
   ( summarise_errors ++ Map.elems mismatch_errors ++ unit_errors
   , Map.unions
         -- Left-biased union:
@@ -1025,7 +1026,33 @@ moduleGraphFromDownsweepAnswers base answers =
       , let edges = [ mkModuleEdge (ui_level imp) target
                     | imp <- moduleEdgeImports ms
                     , target <- downsweepEdgeTargets answers uid imp ]
+                    ++ map mkNormalEdge (signatureEdges ms)
       ]
+
+    -- What a signature depends on besides its imports, which must be compiled
+    -- first:
+    --
+    --   * in a definite instantiation, the module implementing it, which it is
+    --     checked against;
+    --   * the signatures it is merged with, of the units it inherits
+    --     requirements from.
+    --
+    -- (When these are not home modules, there is no such node, and the edge is
+    -- ignored.)
+    signatureEdges :: ModSummary -> [NodeKey]
+    signatureEdges ms
+      | HsigFile <- ms_hsc_src ms
+      = [ sig_key (moduleName impl) (moduleUnitId impl)
+        | Just impl <- [lookup (ms_mod_name ms) (homeUnitInstantiations_ (ms_hspp_opts ms))]
+        , not (isHoleModule impl) ]
+        ++
+        [ sig_key req_name (instUnitInstanceOf iuid)
+        | Module iuid req_name <- requirementMerges unit_state (ms_mod_name ms) ]
+      | otherwise
+      = []
+      where
+        unit_state = HUG.homeUnitEnv_units (ue_findHomeUnitEnv (ms_unitid ms) (hsc_unit_env hsc_env))
+        sig_key mod_name uid = NodeKey_Module (ModNodeKeyWithUid (GWIB mod_name NotBoot) uid)
 
     -- There may be duplicate nodes for a single key (e.g. duplicate root
     -- files, allowed by 'downsweep' for @ghc -M@).

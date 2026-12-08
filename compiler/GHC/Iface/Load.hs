@@ -137,6 +137,7 @@ import GHC.Unit.Module.Deps
 import GHC.Unit.State
 import GHC.Unit.Home
 import qualified GHC.Unit.Home.Graph as HUG
+import GHC.Unit.Home.ModInfo ( hm_iface )
 import GHC.Unit.Home.PackageTable
 import GHC.Unit.Finder
 import GHC.Unit.Env
@@ -1252,7 +1253,14 @@ findAndReadIface hsc_env doc_str mod wanted_mod hi_boot_file = do
           -- See Note [Home module load error]
           if HUG.memberHugUnitId (moduleUnit mod) (hsc_HUG hsc_env)
               && not (isOneShot (ghcMode dflags))
-            then return (Failed (HomeModError mod loc))
+            then HUG.lookupHug (hsc_HUG hsc_env) (moduleUnit mod) (moduleName mod) >>= \case
+              -- The uninstantiated interface of a module of an indefinite home
+              -- unit, which the caller instantiates as needed.
+              Just hm
+                | VirtUnit indef <- moduleUnit (mi_module (hm_iface hm))
+                , instUnitInstanceOf indef == moduleUnit mod
+                -> return (Succeeded (hm_iface hm, loc))
+              _ -> return (Failed (HomeModError mod loc))
             else do
                 r <- read_file hooks logger name_cache dflags wanted_mod (ml_hi_file loc)
                 case r of
