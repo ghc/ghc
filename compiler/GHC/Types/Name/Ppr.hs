@@ -13,7 +13,6 @@ import GHC.Data.FastString
 
 import GHC.Unit
 import GHC.Unit.Env
-import qualified GHC.Unit.Home.Graph as HUG
 
 import GHC.Types.Name
 import GHC.Types.Name.Reader
@@ -217,10 +216,11 @@ Side note (int-index):
 -- is only one exposed package which exports this module, don't qualify.
 mkQualModule :: UnitState -> UnitEnv -> QueryQualifyModule
 mkQualModule unit_state unitEnv mod
-       -- Check whether the unit of the module is in the HomeUnitGraph.
-       -- If it is, then we consider this 'mod' to be "local" and don't
-       -- want to qualify it.
-     | HUG.memberHugUnit (moduleUnit mod) (ue_home_unit_graph unitEnv) = False
+       -- A module of the current home unit is "local", and we don't want to
+       -- qualify it. (Those of the other home units are qualified like those
+       -- of packages: several units may well have a module of the same name.)
+     | Just home_unit <- ue_homeUnit unitEnv
+     , isHomeModule home_unit mod = False
 
      | [(_, pkgconfig)] <- lookup,
        mkUnit pkgconfig == moduleUnit mod

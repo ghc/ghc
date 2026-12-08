@@ -341,12 +341,17 @@ mk_mod_usage_info uc home_unit home_unit_ids this_mod direct_imports imp_decls u
         -- is why we use Map rather than OccEnv: Map works
         -- using Ord on the OccNames, which is a lexicographic ordering.
         ent_hashs :: Map OccName Fingerprint
-        ent_hashs = Map.fromList (map lookup_occ used_occs)
+        ent_hashs = Map.fromList (mapMaybe lookup_occ used_occs)
 
         lookup_occ occ =
             case hash_env occ of
-                Nothing -> pprPanic "mkUsage" (ppr mod <+> ppr occ <+> ppr used_names)
-                Just r  -> r
+                -- Backpack can give us bogus names for the entities of another
+                -- unit (see bkpfail05). For a package we would not even have
+                -- looked; so ignore them for other home units too.
+                Nothing
+                  | not (isHomeModule home_unit mod) -> Nothing
+                  | otherwise -> pprPanic "mkUsage" (ppr mod <+> ppr occ <+> ppr used_names)
+                Just r  -> Just r
 
         depend_on_exports = is_direct_import
         {- True

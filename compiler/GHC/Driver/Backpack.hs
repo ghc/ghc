@@ -74,6 +74,7 @@ import Control.Monad
 import System.FilePath
 
 import qualified Data.Map as Map
+import Data.Maybe ( fromMaybe )
 import qualified Data.Set as Set
 import GHC.Types.Error (mkUnknownDiagnostic, unionManyMessages)
 
@@ -441,7 +442,9 @@ hsModuleToModSummary hsc_env (PackageName unit_fs) hsc_src modname hsmod = do
           { pi_local_dflags = dflags
           , pi_imps = map (fmap (rnUnresolvedImportPkgQual (renameRawPkgQual (hsc_unit_env hsc_env))))
                           (mkUnresolvedImports dflags modname (hsmodImports (unLoc hsmod)))
-          , pi_hspp_fn = "" -- none, it came inline
+          -- There is no file, as it came inline, but errors without a better
+          -- location are reported here.
+          , pi_hspp_fn = fromMaybe "" (hiDir dflags) </> ".." </> moduleNameSlashes modname <.> "hi"
           , pi_hspp_buf = Nothing
           , pi_mod_name_loc = maybe (getLoc hsmod) getLocA (hsmodName (unLoc hsmod))
           , pi_mod_name = modname
