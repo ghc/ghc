@@ -4,10 +4,9 @@
 -- | This is the driver for the 'ghc --backpack' mode, which compiles all the
 -- units of a Backpack file at once, as home units of a single session.
 --
--- Each unit of the file becomes the home unit (or units) that a package
--- manager like Cabal would have asked GHC to build: an indefinite unit is
--- type-checked, and each instantiation of it that a definite unit depends on
--- is compiled. From then on, it is all ordinary @--make@.
+-- Each unit of the file becomes one or more home units: an indefinite unit is
+-- type-checked, and each fully definite instantiation of it that is depended
+-- on is compiled. From then on, it is all ordinary @--make@.
 --
 -- The compilation products of this mode aren't really suitable
 -- for Cabal, because GHC makes up component IDs for the things
@@ -192,13 +191,12 @@ bkpHomeUnits unit_state bkp = go Set.empty (map top bkp)
       | bhuUnitId u `Set.member` seen = go seen us
       | otherwise = u : go (Set.insert (bhuUnitId u) seen) (instantiated u ++ us)
 
-    -- The instantiations a definite unit depends on are compiled too.
-    instantiated u
-      | bhuIndefinite u = []
-      | otherwise =
-          [ homeUnit cid (instUnitInsts i) (source cid)
-          | (VirtUnit i, _) <- bhu_deps u
-          , let cid = instUnitInstanceOf i ]
+    -- The fully definite instantiations a unit depends on are compiled too.
+    instantiated u =
+      [ homeUnit cid (instUnitInsts i) (source cid)
+      | (dep@(VirtUnit i), _) <- bhu_deps u
+      , unitIsDefinite dep
+      , let cid = instUnitInstanceOf i ]
 
     source cid = case Map.lookup cid local of
         Nothing -> pprPanic "missing needed dependency" (ppr cid)
@@ -225,7 +223,8 @@ hsunitDeps resolve include_sigs unit = concatMap get_dep (hsunitBody unit)
             convRn (L _ (Renaming (L _ from) (Just (L _ to)))) = (from, to)
     get_dep _ = []
 
--- | The flags of a home unit, as a package manager would have passed them.
+-- | The flags of a home unit, as they could have been passed on the command
+-- line.
 bkpUnitDynFlags :: UnitIndex -> DynFlags -> BkpHomeUnit -> DynFlags
 bkpUnitDynFlags unit_index dflags u = dflags
     { backend = if indefinite then noBackend else backend dflags
@@ -254,8 +253,7 @@ bkpUnitDynFlags unit_index dflags u = dflags
     -- The output file is the executable, of the unit with the main module.
     , outputFile_    = if has_main then outputFile_ dflags else Nothing
     , dynOutputFile_ = if has_main then dynOutputFile_ dflags else Nothing
-    -- Like a package manager, we do not expose our signatures to the units
-    -- that depend on us.
+    -- A signature is not something other units can import, only implement.
     , hiddenModules = mkUniqSet (map fst insts)
     -- Clear the import path so we don't accidentally grab anything
     , importPaths = []
@@ -282,15 +280,18 @@ bkpUnitDynFlags unit_index dflags u = dflags
              , not (null insts) = key_base p </> unpackFS (unitIdFS cid) </> unpackFS (mkInstantiatedUnitHash cid insts)
              | otherwise = key_base p </> unpackFS (unitIdFS cid)
 
-    -- Like a package manager, we also depend on the units implementing our
-    -- requirements, without bringing any of their modules into scope.
+    -- We also depend on the units implementing our requirements (as our code
+    -- is in terms of them), without bringing any of their modules into scope.
     impl_deps = [ (moduleUnit m, ModRenaming False []) | (_, m) <- insts, not (isHoleModule m) ]
 
-    -- A definite instantiation is compiled as a home unit of its own (see
-    -- 'bkpHomeUnits'), which we depend on by its unit id.
+    -- A fully definite instantiation has all its holes filled, so it is
+    -- compiled as a home unit of its own (see 'bkpHomeUnits'), which we depend
+    -- on by its unit id, rather than instantiated on the fly. So there is no
+    -- instantiation node to check it: compiling its signatures checks them
+    -- against their implementations already.
     dep_flag (dep, rn) =
       let dep' = case dep of
-            VirtUnit i | not indefinite
+            VirtUnit i | unitIsDefinite dep
               -> RealUnit (Definite (instantiatedUnitId (instUnitInstanceOf i) (instUnitInsts i)))
             _ -> unwireUnit unit_index dep
       in ExposePackage

@@ -1287,14 +1287,7 @@ instModuleToModule (Module iuid mod_name) =
 
 -- | Return a `UnitId` which either wraps the `InstantiatedUnit` unchanged.
 instUnitToUnit :: InstantiatedUnit -> Unit
-instUnitToUnit iuid =
-    -- NB: suppose that we want to compare the instantiated
-    -- unit p[H=impl:H] against p+abcd (where p+abcd
-    -- happens to be the existing, installed version of
-    -- p[H=impl:H].  If we *only* wrap in p[H=impl:H]
-    -- VirtUnit, they won't compare equal; only
-    -- after improvement will the equality hold.
-    VirtUnit iuid
+instUnitToUnit iuid = VirtUnit iuid
 
 -- | The requirements that depending on a unit imposes on us.
 --
