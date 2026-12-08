@@ -61,6 +61,8 @@ import GHC.Core.Coercion
 import GHC.Core.TyCo.Compare( eqType )
 
 import GHC.Types.Var
+import GHC.Types.Demand ( isDeadEndAppSig, splitDmdSig, mkVanillaDmdSig )
+import GHC.Types.Cpr    ( mkCprSig, botCpr )
 import GHC.Types.Id
 import GHC.Types.Name
 import GHC.Types.Var.Env
@@ -318,6 +320,23 @@ discarded as dead code after it is inlined.
 So we use a hack: we make a new SysLocal binder with the *same* unique
 as binder.  (Another alternative would be to reset the export flag.)
 
+Note [SAT and bottoming functions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+If the original function `map` has a bottoming demand signature, then
+body[map] may contain an empty case such as (case map a b x of {}).
+After the transformation that becomes (case map' x of {}) once the shadow
+function is inlined.  If `map'` had no bottoming signature, Lint would
+complain about the empty case; see Note [No alternatives lint check] in
+GHC.Core.Lint.
+
+So in `saTransform` we give both the worker `map'` and the shadow `map` a
+bottoming arity, demand signature and CPR signature, with one demand for
+each of their value lambdas, if the original function diverges when applied
+to all its value arguments.  Test: T22439j.
+
+See the (StableBottom) invariant in Note [No alternatives lint check]
+in GHC.Core.Lint.
+
 Note [Binder type capture]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~
 Notice that in the inner map (the "shadow function"), the static arguments
@@ -423,14 +442,32 @@ saTransform binder arg_staticness rhs_binders rhs_body
           shadow_rhs = mkLams shadow_lam_bndrs local_body
             -- nonrec_rhs = \alpha' beta' c n xs -> sat_worker xs
 
-          rec_body_bndr = mkSysLocal (fsLit "sat_worker") uniq ManyTy (exprType rec_body)
+          rec_body_bndr = add_bot_info non_static_args $
+                          mkSysLocal (fsLit "sat_worker") uniq ManyTy (exprType rec_body)
             -- rec_body_bndr = sat_worker
 
             -- See Note [Shadow binding]; make a SysLocal
-          shadow_bndr = mkSysLocal (occNameFS (getOccName binder))
+          shadow_bndr = add_bot_info shadow_lam_bndrs $
+                        mkSysLocal (occNameFS (getOccName binder))
                                    (idUnique binder)
                                    ManyTy
                                    (exprType shadow_rhs)
+
+    -- If the original function is bottoming, so are sat_worker
+    -- and the shadow function; see Note [SAT and bottoming functions]
+    add_bot_info :: [Var] -> Id -> Id
+    add_bot_info lam_bndrs id
+      | isDeadEndAppSig (idDmdSig binder) n_val_rhs_bndrs
+      , (_, div) <- splitDmdSig (idDmdSig binder)
+      = id `setIdArity`  n_lams
+           `setIdDmdSig` mkVanillaDmdSig n_lams div
+           `setIdCprSig` mkCprSig n_lams botCpr
+      | otherwise
+      = id
+      where
+        n_lams = count isId lam_bndrs
+
+    n_val_rhs_bndrs = count isId rhs_binders
 
 isStaticValue :: Staticness App -> Bool
 isStaticValue (Static (VarApp _)) = True

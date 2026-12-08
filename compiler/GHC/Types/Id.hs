@@ -1114,6 +1114,9 @@ where g' is also marked as LoopBreaker.  If not, terrible things
 can happen if we re-simplify the binding (and the Simplifier does
 sometimes simplify a term twice); see #4345.
 
+It is also helpful to transfer the demand signature: see the (StableBottom)
+invariant in Note [No alternatives lint check] in GHC.Core.Lint.
+
 It's not so simple to retain
   * worker info
   * rules

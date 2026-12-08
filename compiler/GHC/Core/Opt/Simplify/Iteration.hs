@@ -1273,6 +1273,13 @@ simplExprF1 env expr@(Lam {}) cont
         -- NB: countArgs counts all the args (incl type args)
         -- and likewise drop counts all binders (incl type lambdas)
 
+simplExprF1 env (Case scrut bndr _ []) cont
+  = -- An empty case diverges, so discard the continuation
+    -- See (TC4) in Note [Trimming the continuation for bottoming functions]
+    simplExprF env scrut (Select { sc_bndr = bndr, sc_alts = []
+                                 , sc_env = UnSimplified env
+                                 , sc_cont = contStop cont })
+
 simplExprF1 env (Case scrut bndr _ alts) cont
   = {-#SCC "simplExprF1-Case" #-}
     simplExprF env scrut (Select { sc_bndr = bndr, sc_alts = alts
@@ -1540,6 +1547,12 @@ simplTick env tickish expr cont
   splitCont cont@(ApplyToTy { sc_cont = tail }) = (cont { sc_cont = inc }, outc)
     where (inc,outc) = splitCont tail
   splitCont cont@(CastIt { sc_cont = tail }) = (cont { sc_cont = inc }, outc)
+    where (inc,outc) = splitCont tail
+  splitCont cont@(Select { sc_alts = [], sc_cont = tail })
+    -- An empty case can go inside the tick; see (COC2) in
+    -- Note [Case-of-case and full laziness].  Its continuation `tail` is a
+    -- Stop (see the invariant on Select), so nothing else goes inside.
+    = (cont { sc_cont = inc }, outc)
     where (inc,outc) = splitCont tail
   splitCont other = (mkBoringStop (contHoleType other), other)
 
@@ -1829,11 +1842,9 @@ simplNonRecE :: HasDebugCallStack
 
 simplNonRecE env from_what bndr (rhs, rhs_se) body cont
   | assertPpr (isId bndr && not (isJoinId bndr)) (ppr bndr) True
-  , useStrictBind env from_what bndr rhs
+  , Just rhs_cont <- useStrictBind env from_what bndr rhs body cont
   = -- Evaluate RHS strictly
-    simplExprF (rhs_se `setInScopeFromE` env) rhs
-               (StrictBind { sc_bndr = bndr, sc_body = body, sc_from = from_what
-                           , sc_env = UnSimplified env, sc_cont = cont })
+    simplExprF (rhs_se `setInScopeFromE` env) rhs rhs_cont
 
   | otherwise  -- Evaluate RHS lazily
   = do { (env1, bndr1)    <- simplNonRecBndr env bndr
@@ -1864,42 +1875,52 @@ simplRecE env pairs body cont
         ; return (floats1 `addFloats` floats2, expr') }
 
 
-useStrictBind :: SimplEnv -> FromWhat -> InId -> InExpr -> Bool
--- Can we use a StrictBind continuation for this let-binding?
+useStrictBind :: SimplEnv -> FromWhat -> InId -> InExpr
+              -> InExpr -> SimplCont -> Maybe SimplCont
+-- Can we evaluate the RHS of this let-binding strictly?
+-- If so, return (Just rhs_cont), where `rhs_cont` is the continuation in
+-- which to simplify the RHS.  It is usually a StrictBind continuation.
 -- See (SB3) in Note [StrictBind]
-useStrictBind env from_what bndr rhs
+useStrictBind env from_what bndr rhs body cont
   -- If we are coming from a beta-reduction (FromBeta) we must
   -- establish the let-can-float invariant, so we must go via StrictBind
   -- If not, the invariant holds already, and it's optional.
   | FromBeta Unlifted <- from_what
-  = True
+  = Just strict_bind
 
   -- Not if the demand is non-strict
   | not (isStrUsedDmd dmd_info)
-  = False
+  = Nothing
 
   -- Not if the RHS is ok-for-spec; no benefit. In particular if the RHS is a
-  -- value lambda, we return False: only thunks use StrictBind
+  -- value lambda, we return Nothing: only thunks use StrictBind
   | exprOkForSpeculation rhs
-  = False
+  = Nothing
+
+  -- If the binder is bottom, discard the body altogether
+  -- See (SB6) in Note [StrictBind]
+  | isDeadEndAppSig (dmdSigInfo info) 0
+  = Just (mkEmptyCaseCont (substTy env (idType bndr)) cont)
 
   -- Not if case-of-case is off
   -- See (SB1) in Note [StrictBind]
   | not (seCaseCase env)
-  = False
+  = Nothing
 
   | FromBeta Lifted <- from_what
-  = True
+  = Just strict_bind
 
   -- Not for things with RULES or INLINE or NOINLINE
   -- See (SB3) in Note [StrictBind]
   | hasRulesOrInline info
-  = False
+  = Nothing
 
   | otherwise
-  = True
+  = Just strict_bind
 
   where
+    strict_bind = StrictBind { sc_bndr = bndr, sc_body = body, sc_from = from_what
+                             , sc_env = UnSimplified env, sc_cont = cont }
     info     = idInfo bndr
     dmd_info = demandInfo info
 
@@ -1990,22 +2011,23 @@ wrapJoinCont :: SimplEnv -> SimplCont
 -- Deal with making the continuation duplicable if necessary,
 -- and with the no-case-of-case situation.
 wrapJoinCont env cont thing_inside
-  | contIsStop cont        -- Common case; no need for fancy footwork
-  = thing_inside env cont
+  | contIsTrivial cont     -- Fast path for common case; no need for fancy footwork
+                           -- or to test the case-of-case flag
+  = thing_inside env cont  -- A trivial continuation is cheap to duplicate;
+                           -- see (COC2) in Note [Case-of-case and full laziness]
 
-  | not (seCaseCase env)
-    -- See Note [Join points with -fno-case-of-case]
-  = do { (floats1, expr1) <- thing_inside env (mkBoringStop (contHoleType cont))
-       ; let (floats2, expr2) = wrapJoinFloatsX floats1 expr1
-       ; (floats3, expr3) <- rebuild (env `setInScopeFromF` floats2) expr2 cont
-       ; return (floats2 `addFloats` floats3, expr3) }
-
-  | otherwise
-    -- Normal case; see Note [Join points and case-of-case]
-  = do { (floats1, cont')  <- mkDupableCont env cont
+  | doCaseOfCase env cont
+  = -- Normal case; see Note [Join points and case-of-case]
+    do { (floats1, cont')  <- mkDupableCont env cont
        ; (floats2, result) <- thing_inside (env `setInScopeFromF` floats1) cont'
        ; return (floats1 `addFloats` floats2, result) }
 
+  | otherwise
+  = -- Don't do case-of-case; see Note [Join points with -fno-case-of-case]
+    do { (floats1, expr1) <- thing_inside env (mkBoringStop (contHoleType cont))
+       ; let (floats2, expr2) = wrapJoinFloatsX floats1 expr1
+       ; (floats3, expr3) <- rebuild (env `setInScopeFromF` floats2) expr2 cont
+       ; return (floats2 `addFloats` floats3, expr3) }
 
 --------------------
 trimJoinCont :: Id         -- Used only in error message
@@ -2038,7 +2060,7 @@ inward), we want to treat join points specially. Since they're always
 tail-called and we want to maintain this invariant, we can do this (for any
 evaluation context E):
 
-  E[join j = e
+  K[join j = e
     in case ... of
          A -> jump j 1
          B -> jump j 2
@@ -2046,11 +2068,11 @@ evaluation context E):
 
     -->
 
-  join j = E[e]
+  join j = K[e]
   in case ... of
        A -> jump j 1
        B -> jump j 2
-       C -> E[f 3]
+       C -> K[f 3]
 
 As is evident from the example, there are two components to this behavior:
 
@@ -2060,12 +2082,15 @@ As is evident from the example, there are two components to this behavior:
 We need to be very careful here to remain consistent---neither part is
 optional!
 
-We need to make the continuation E duplicable (since we are duplicating it)
+We need to make the continuation K duplicable (since we are duplicating it)
 with mkDupableCont.
 
 Note [Join points with -fno-case-of-case]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Supose case-of-case is switched off, and we are simplifying
+The basic plan for join points is this:
+     K[ join j x = rhs in body ]   ==>   join j x = K[rhs] in K[body]
+
+But suppose case-of-case is switched off, and we are simplifying
 
     case (join j x = <j-rhs> in
           case y of
@@ -2085,7 +2110,7 @@ case-of-case we may then end up with this totally bogus result
 
 This would be OK in the language of the paper, but not in GHC: j is no longer
 a join point.  We can only do the "push continuation into the RHS of the
-join point j" if we also push the continuation right down to the /jumps/ to
+join point j" if we /also/ push the continuation right down to the /jumps/ to
 j, so that it can evaporate there (trimJoinCont). Then, if we are doing
 case-of-case, we'll get to:
 
@@ -2097,10 +2122,14 @@ case-of-case, we'll get to:
 
 which is great.
 
-Bottom line: if case-of-case is off, we must stop pushing the continuation
-inwards altogether at any join point.  Instead simplify the (join ... in ...)
-with a Stop continuation, and wrap the original continuation around the
-outside.  Surprisingly tricky!
+Bottom line:
+   IF we push a continuation into the RHS of a join point in `wrapJoinCont`
+   THEN we must /also/ push it inwards in `reallyRebuildCase`
+We use `doCaseOfCase` for both tests, so they will stay in sync.
+See also (COC2) in Note [Case-of-case and full laziness].
+
+If we don't push, we simplify the (join ... in ...) with a Stop continuation,
+and wrap the original continuation around the outside.
 
 
 ************************************************************************
@@ -2229,10 +2258,10 @@ simplOutId env fun cont
              overall_res_ty = contResultType cont3
              -- hole_ty is the type of the current runRW# application
              (outer_cont, new_runrw_res_ty, inner_cont)
-                | seCaseCase env = (mkBoringStop overall_res_ty, overall_res_ty, cont3)
-                | otherwise      = (cont3, hole_ty, mkBoringStop hole_ty)
-                -- Only when case-of-case is on. See GHC.Driver.Config.Core.Opt.Simplify
-                --    Note [Case-of-case and full laziness]
+                | doCaseOfCase env cont3 = (mkBoringStop overall_res_ty, overall_res_ty, cont3)
+                | otherwise              = (cont3, hole_ty, mkBoringStop hole_ty)
+                -- Only when case-of-case is on, or cont3 is trivial (e.g. an empty case).
+                -- See (COC1) and (COC2) in Note [Case-of-case and full laziness]
 
        -- If the argument is a literal lambda already, take a short cut
        -- This isn't just efficiency:
@@ -3222,23 +3251,32 @@ doCaseToLet scrut case_bndr
 --------------------------------------------------
 
 reallyRebuildCase (saf,env) scrut case_bndr alts cont
-  | not (seCaseCase env)    -- Only when case-of-case is on.
-                            -- See GHC.Driver.Config.Core.Opt.Simplify
-                            --    Note [Case-of-case and full laziness]
-  = do { case_expr <- simplAlts (saf,env) scrut case_bndr alts
-                                (mkBoringStop (contHoleType cont))
-       ; rebuild env case_expr cont }
-
-  | otherwise
-  = do { (floats, env', cont') <- mkDupableCaseCont env alts cont
+  | doCaseOfCase env cont
+  = -- Normal case: push the case continuation inwards
+    do { (floats, env', cont') <- mkDupableCaseCont env alts cont
        ; case_expr <- simplAlts (saf,env') scrut
                                 (scaleIdBy holeScaling case_bndr)
                                 (scaleAltsBy holeScaling alts)
                                 cont'
        ; return (floats, case_expr) }
+
+  | otherwise
+  = -- Do not do case-of-case; instead just simplify in a boring contination
+    -- and wrap the case expression around the outside
+    do { case_expr <- simplAlts (saf,env) scrut case_bndr alts
+                                (mkBoringStop (contHoleType cont))
+       ; rebuild env case_expr cont }
+
   where
     holeScaling = contHoleScaling cont
     -- Note [Scaling in case-of-case]
+
+doCaseOfCase :: SimplEnv -> SimplCont -> Bool
+-- See Note [Case-of-case and full laziness]
+doCaseOfCase env cont
+  | seCaseCase env     = True
+  | contIsTrivial cont = True   -- See (COC2)
+  | otherwise          = False
 
 {-
 simplCaseBinder checks whether the scrutinee is a variable, v.  If so,
@@ -3942,6 +3980,24 @@ We implement the trimming in three parts:
 
 (TC3) In `mkDupableContWithDmds`, we similarly discard the continuation when
   we run out of `RemainingArgDmds`.
+
+(TC4) An empty case (case e of {}) says that `e` diverges, so its continuation
+  is dead too.  So in `simplExprF1` we simplify (case e of {}) in continuation K
+  by simplifying `e` in continuation (Select [] (contStop K)), discarding K.
+  The result is (case e' of {}) :: res_ty, where `res_ty` is the result type
+  of K; that's fine because an empty case can have any type.
+
+  This establishes the invariant on `Select` that if `sc_alts` is empty,
+  `sc_cont` is a Stop; `mkBottomCont` and `mkDupableContWithDmds` maintain it
+  too.
+  Otherwise, with (Select [] K) for a big K:
+    * (COC2) in Note [Case-of-case and full laziness] would push (Select [] K)
+      into the branches of an inner case, even in the gentle phase;
+    * `altsWouldDup` would not make it dupable if those branches are bottoming,
+      because it expects their continuations to be trimmed;
+    * but `mkBottomCont` would not trim it, because `contIsTrivial` says that
+      (Select [] K) is trivial.
+  So K would be duplicated in every branch.  Test: T22439k.
 -}
 
 --------------------
@@ -3950,13 +4006,18 @@ mkDupableCaseCont :: SimplEnvIS -> [InAlt] -> SimplCont
                             , SimplEnvIS   -- Use this for the alts
                             , SimplCont)
 mkDupableCaseCont env alts cont
-  | altsWouldDup alts = do { (floats, cont) <- mkDupableCont env cont
-                           ; let env' = bumpCaseDepth $
-                                        env `setInScopeFromF` floats
-                           ; return (floats, env', cont) }
-  | otherwise         = return (emptyFloats env, env, cont)
+  | altsWouldDup alts
+  = do { (floats, cont) <- mkDupableCont env cont
+       ; let env' = bumpCaseDepth $
+                    env `setInScopeFromF` floats
+       ; return (floats, env', cont) }
+  | otherwise
+  = return (emptyFloats env, env, cont)
 
-altsWouldDup :: [InAlt] -> Bool -- True iff strictly > 1 non-bottom alternative
+altsWouldDup :: [InAlt] -> Bool
+-- True iff strictly > 1 non-bottom alternative
+-- A bottoming alternative will discard the (possibly large) continuation
+-- but if there is only one non-bottoming alternative no duplication can occur
 altsWouldDup []  = False        -- See Note [Bottom alternatives]
 altsWouldDup [_] = False
 altsWouldDup (alt:alts)
@@ -4621,6 +4682,90 @@ Note [StrictBind]).  That's why `contIsDupableWithDmds` is careful to
 propagate demand info to the auxiliary bindings it creates.  See the
 `Demand` argument to `makeTrivial`.
 
+Note [Case-of-case and full laziness]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Case-of-case can hide opportunities for let-floating (full laziness).
+For example
+   rec { f = \y. case (expensive x) of (a,b) -> blah }
+We might hope to float the (expensive x) out of the \y-loop.
+But if we inline `expensive` we might get
+   \y. case (case x of I# x' -> body) of (a,b) -> blah
+Now if we do case-of-case we get
+   \y. case x if I# x2 ->
+       case body of (a,b) -> blah
+
+Sadly, at this point `body` mentions `x2`, so we can't float it out of the
+\y-loop.
+
+Solution: don't do case-of-case in the "gentle" simplification phase that
+precedes the first float-out transformation.  Implementation:
+
+  * `sm_case_case` field in SimplMode
+
+  * Consult `sm_case_case` (via `seCaseCase`) before doing case-of-case
+    in GHC.Core.Opt.Simplify.Iteration.rebuildCall.
+
+Wrinkles
+
+(COC1) This applies equally to the case-of-runRW# transformation:
+    case (runRW# (\s. body)) of (a,b) -> blah
+    --->
+    runRW# (\s. case body of (a,b) -> blah)
+  Again, don't do this when `sm_case_case` is off.  See #25055 for
+  a motivating example.
+
+(COC2) Even when case-of-case is off, we push a /trivial/ continuation
+  (see `contIsTrivial`) into the alternatives; see `doCaseOfCase`.  Nothing
+  is lost thereby: a trivial continuation consists only of casts, type
+  applications, and empty cases, none of which do any work.
+
+  The important case is an empty case:
+           case (case e of alts) of {}
+  If we don't push the outer case inwards we end up with (case (...) of {}),
+  and it's harder for Lint to see that the empty alternatives are OK; see
+  (NAL3) in Note [No alternatives lint check] in GHC.Core.Lint, and test T22439a.
+
+  The empty case may be under a cast:
+           case ((case e of alts) |> co) of {}
+  and we push the cast and the empty case into `alts`.  See test T22439h.
+
+  We push a trivial continuation into the body of a join point, and into
+  its right-hand side, for the same reason, using the same `doCaseOfCase`
+  test; see `wrapJoinCont` and Note [Join points with -fno-case-of-case].
+
+  A trivial continuation is always dupable (see `contIsDupable`), so
+  `mkDupableCont` returns it unchanged.  An empty case in particular is
+  dupable even if its StaticEnv is UnSimplified: it has no alternatives to
+  duplicate, and its continuation is a Stop (see the invariant on Select).
+
+  A plain Stop is trivial too, so a case in a Stop continuation takes the
+  case-of-case path of `reallyRebuildCase` even when case-of-case is off.
+  That generates the same code, but it does affect inlining decisions in
+  the alternatives, in two ways:
+    * If the case has more than one non-bottoming alternative,
+      `mkDupableCaseCont` increases the case depth; see
+      Note [Avoid inlining into deeply nested cases] in GHC.Core.Opt.Simplify.Inline.
+    * The alternatives are simplified in the original Stop, with its
+      CallCtxt, rather than in a boring Stop (`mkBoringStop`).
+  So this change is visible in the gentle phase, even in programs that
+  have no empty cases.
+
+  Likewise the runRW# rule in `simplOutId` (see (COC1)) pushes a trivial
+  continuation, notably an empty case, into the argument of runRW#, giving
+           runRW# (\s. case e s of {})
+  rather than (case runRW# (\s. e s) of {}).  The latter is harder for Lint,
+  because `exprIsDeadEnd` does not look inside the lambda.  We use
+  `doCaseOfCase` for both.  Test: T22439l.
+
+  Likewise `simplTick` pushes an empty case inside a scoped tick, such as an
+  SCC: see `splitCont` in `simplTick`.  Otherwise, if the ticked expression
+  is not syntactically a case, we would get
+           case (scc<c> (let x = e in case y of alts)) of {}
+  which, again, it is hard for Lint to see is OK.  It is fine to put an empty
+  case inside an SCC: it has no code, so no costs get attributed to the wrong
+  cost centre.  And it is cheap, because the continuation of an empty case is
+  always a Stop (see the invariant on Select).  Test: T22439e, in profiling ways.
+
 Note [StrictBind]
 ~~~~~~~~~~~~~~~~~
 We use StrictBind when we find
@@ -4702,6 +4847,21 @@ We simplify `rhs` with a StrictBind continuation that continues with
 
    For CPR info, see Note [Thunk splitting] in GHC.Core.Opt.WorkWrap,
    especially (B) CPR-led thunk splitting.
+
+(SB6) Suppose the let-binder is strictly demanded, and has a bottoming
+   demand signature:
+         let x* {- Str=b -} = rhs in body
+   Then `rhs` diverges, and since `x` is used strictly, `body` will never
+   return.  So `useStrictBind` discards `body` altogether, and simplifies
+   `rhs` in the continuation (case <hole> of {}), built by `mkEmptyCaseCont`.
+
+   This is not just an optimisation.  If we used a StrictBind, and then
+   had to duplicate it (SB2), `x` would become a lambda binder, and lose
+   its demand signature (SB3).  But `body` may well contain
+         case x of {}
+   which is only visibly OK because of `x`'s demand signature.  That is
+   another instance of (NAL2) in Note [No alternatives lint check] in
+   GHC.Core.Lint.  Test: T22439o.
 
 Note [Join point abstraction]  Historical note
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~

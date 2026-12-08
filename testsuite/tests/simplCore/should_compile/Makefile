@@ -332,3 +332,13 @@ T27296b:
 	    -dsuppress-idinfo -dsuppress-module-prefixes -dno-typeable-binds \
 	    -dstable-core-dump-order T27296b.hs 2> /dev/null \
 	    | grep '^lvl = I#'
+
+# T22439k: the big case continuation of an empty case should be discarded
+# straight away, not duplicated into the branches of an inner case.
+# So no simplifier iteration should mention the unboxed multiplications (*#)
+# from the continuation.
+T22439k:
+	'$(TEST_HC)' $(TEST_HC_OPTS) -O -c -ddump-simpl-iterations -dsuppress-uniques T22439k.hs | grep -c '\*#' || true
+
+T22439q:
+	'$(TEST_HC)' $(TEST_HC_OPTS) -O -c -ddump-simpl -dsuppress-all -dsuppress-uniques T22439q.hs | grep -c '7777\|8888' || true
