@@ -2233,9 +2233,11 @@ rebuildLam env bndrs@(bndr:_) body cont
         Nothing <- mb_rhs  -- See Note [Eta expanding lambdas]
       , seEtaExpand env
       , any isRuntimeVar bndrs  -- Only when there is at least one value lambda already
-      , Just body_arity <- exprEtaExpandArity (seArityOpts env) body
+      , let body_arity = exprEtaExpandArity (seArityOpts env) body
+      , Just (_, body') <- etaExpandAT in_scope body_arity body
+           -- Nothing <=> could not eta-expand; then do not tick, else we'd
+           -- keep trying, and the Simplifier would iterate to its limit
       = do { tick (EtaExpansion bndr)
-           ; let body' = etaExpandAT in_scope body_arity body
            ; traceSmpl "eta expand" (vcat [text "before" <+> ppr body
                                           , text "after" <+> ppr body'])
            -- NB: body' might have an outer Cast, but if so
@@ -2259,7 +2261,7 @@ rebuildLam env bndrs@(bndr:_) body cont
     mk_lams bndrs (Cast body co)
       | -- Note [Casts and lambdas]
         seCastSwizzle env
-      , not (any bad bndrs)
+      , not (any bad bndrs)  -- See (CLS2)
       = mkCast (mk_lams bndrs body) (mkPiCos Representational bndrs co)
       where
         co_vars  = tyCoVarsOfCo co
@@ -2329,7 +2331,7 @@ See also Note [Cast swizzling on rule LHSs]
 
 Wrinkles
 
-* Notice that it works regardless of 'e'.  Originally it worked only
+(CLS1) Notice that it works regardless of 'e'.  Originally it worked only
   if 'e' was itself a lambda, but in some cases that resulted in
   fruitless iteration in the simplifier.  A good example was when
   compiling Text.ParserCombinators.ReadPrec, where we had a definition
@@ -2338,7 +2340,7 @@ Wrinkles
   the Get, and the next iteration eta-reduced it, and then eta-expanded
   it again.
 
-* Note also the side condition for the case of coercion binders, namely
+(CLS2) Note also the side condition for the case of coercion binders, namely
   not (any bad bndrs).  It does not make sense to transform
           /\g. e `cast` g  ==>  (/\g.e) `cast` (/\g.g)
   because the latter is not well-kinded.
@@ -2365,8 +2367,16 @@ tryEtaExpandRhs env bind_cxt bndr rhs
     assertPpr( not (isJoinBC bind_cxt) ) (ppr bndr) $
        -- assert: this never happens for join points; see GHC.Core.Opt.Arity
        --         Note [Do not eta-expand join points]
-    do { tick (EtaExpansion bndr)
-       ; return (arity_type, etaExpandAT in_scope arity_type rhs) }
+    case etaExpandAT in_scope arity_type rhs of
+      Just (arity_type', rhs') -> do { tick (EtaExpansion bndr)
+                                     ; return (arity_type', rhs') }
+      Nothing -> return (trimArityType (exprArity (idType bndr) rhs) arity_type, rhs)
+        -- Nothing: we could not eta-expand at all, because of representation
+        -- polymorphism; see (AIB2) in Note [Arity invariants for bindings]
+        -- in GHC.Core.Opt.Arity. So:
+        --   * Don't tick, else the Simplifier would iterate to its limit
+        --   * Trim arity_type, else the binder's arity would exceed the
+        --     arity of its RHS
 
   | otherwise
   = return (arity_type, rhs)

@@ -48,7 +48,7 @@ import GHC.Core.Unfold
 import GHC.Core.FVs
 import GHC.Core.Tidy
 import GHC.Core.Seq         ( seqBinds )
-import GHC.Core.Opt.Arity   ( exprArity, typeArity, exprBotStrictness_maybe )
+import GHC.Core.Opt.Arity   ( exprArity, exprBotStrictness_maybe )
 import GHC.Core.InstEnv
 import GHC.Core.Type
 import GHC.Core.TyCon
@@ -1246,7 +1246,7 @@ tidyTopPair unfold_env boot_exports rhs_tidy_env (bndr, rhs)
     details  = idDetails cbv_bndr -- Preserve the IdDetails
     ty'      = tidyTopType (idType cbv_bndr)
     rhs1     = tidyExpr rhs_tidy_env rhs
-    idinfo'  = tidyTopIdInfo rhs_tidy_env name' ty'
+    idinfo'  = tidyTopIdInfo rhs_tidy_env name' (idType bndr)
                              rhs rhs1 (idInfo cbv_bndr) show_unfold
 
 -- tidyTopIdInfo creates the final IdInfo for top-level
@@ -1256,9 +1256,10 @@ tidyTopPair unfold_env boot_exports rhs_tidy_env (bndr, rhs)
 --      Indeed, CorePrep must eta expand where necessary to make
 --      the manifest arity equal to the claimed arity.
 --
-tidyTopIdInfo :: TidyEnv -> Name -> Type
+tidyTopIdInfo :: TidyEnv -> Name
+              -> Type       -- Type of orig_rhs
               -> CoreExpr -> CoreExpr -> IdInfo -> Bool -> IdInfo
-tidyTopIdInfo rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
+tidyTopIdInfo rhs_tidy_env name orig_ty orig_rhs tidy_rhs idinfo show_unfold
   | not is_external     -- For internal Ids (not externally visible)
   = vanillaIdInfo       -- we only need enough info for code generation
                         -- Arity and strictness info are enough;
@@ -1337,12 +1338,9 @@ tidyTopIdInfo rhs_tidy_env name rhs_ty orig_rhs tidy_rhs idinfo show_unfold
     -- did was to let-bind a non-atomic argument and then float
     -- it to the top level. So it seems more robust just to
     -- fix it here.
-    arity = exprArity orig_rhs `min` typeArity rhs_ty
+    arity = exprArity orig_ty orig_rhs
             -- orig_rhs: using tidy_rhs would make a black hole, since
             --           exprArity uses the arities of Ids inside the rhs
-            --
-            -- typeArity: see Note [Arity invariants for bindings]
-            --            in GHC.Core.Opt.Arity
 
 ------------ Unfolding  --------------
 tidyTopUnfolding :: TidyEnv -> CoreExpr -> Unfolding -> Unfolding

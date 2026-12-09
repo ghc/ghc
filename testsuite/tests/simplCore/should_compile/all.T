@@ -643,3 +643,7 @@ test('T27965a', normal, compile, ['-O'])
 test('T27965b', normal, compile, ['-O'])
 test('T28158', normal, compile, ['-O -dno-typeable-binds -dsuppress-all -dsuppress-uniques -ddump-simpl'])
 
+# Compiled with a DEBUG compiler this used to emit a mkEtaWW warning
+test('T28287', normal, compile, ['-O'])
+test('T28287a', normal, compile, ['-O'])
+test('T28287b', grep_errmsg(r'EtaExpansion'), compile, ['-O -ddump-simpl-stats'])
