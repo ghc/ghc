@@ -4819,7 +4819,7 @@ simplStableUnfolding :: SimplEnv -> BindContext
                      -> OutType
                      -> ArityType      -- Used to eta expand, but only for non-join-points
                      -> Unfolding
-                     ->SimplM Unfolding
+                     -> SimplM Unfolding
 -- Note [Setting the new unfolding]
 simplStableUnfolding env bind_cxt id rhs_ty id_arity unf
   = case unf of
@@ -4882,9 +4882,10 @@ simplStableUnfolding env bind_cxt id rhs_ty id_arity unf
     -- Use the arity from the main Id (in id_arity), rather than computing it from rhs
     -- Not used for join points
     eta_expand expr | seEtaExpand env
-                    , exprArity expr < arityTypeArity id_arity
+                    , exprArity rhs_ty expr < arityTypeArity id_arity
                     , wantEtaExpansion expr
-                    = etaExpandAT (getInScope env) id_arity expr
+                    , Just (_, expr') <- etaExpandAT (getInScope env) id_arity expr
+                    = expr'
                     | otherwise
                     = expr
 

@@ -216,15 +216,15 @@ There are yet more wrinkles
       it entirely.  But for now we want it.
 
       But having it is hard!  It is defined by a kind of stub in Unsafe.Coerce,
-      and overwritten by the desugarer.  See Note [Wiring in unsafeCoerce#]
-      in Desugar.  Here's the code for it
+      and given a compulsory unfolding by the desugarer.
+      See Note [Wiring in unsafeCoerce#] in GHC.HsToCore.  Here's the code for it
         unsafeCoerce# x = case unsafeEqualityProof @r1 @r2 of UnsafeRefl ->
                           case unsafeEqualityProof @a  @b  of UnsafeRefl ->
                           x
       Notice that we can define this kind-/heterogeneous/ function by calling
       the kind-/homogeneous/ unsafeEqualityProof twice.
 
-      See Note [Wiring in unsafeCoerce#] in Desugar.
+      See Note [Wiring in unsafeCoerce#] in GHC.HsToCore.
 
 (U11) But what stops the whole (case unsafeEqualityProof of ...) from
       being speculated out of a conditional? (E.g., strict float out.)
@@ -350,8 +350,8 @@ unsafeCoerce# :: forall (r1 :: RuntimeRep) (r2 :: RuntimeRep)
                  a -> b
 unsafeCoerce# = error "GHC internal error: unsafeCoerce# not unfolded"
 -- See (U10) of Note [Implementing unsafeCoerce]
--- The RHS is updated by Desugar.patchMagicDefns
--- See Desugar Note [Wiring in unsafeCoerce#]
+-- GHC.HsToCore.patchMagicDefns gives it a compulsory unfolding
+-- See Note [Wiring in unsafeCoerce#] in GHC.HsToCore
 
 {-# RULES
 -- See (U8) in Note [Implementing unsafeCoerce]

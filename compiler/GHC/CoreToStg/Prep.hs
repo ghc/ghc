@@ -675,13 +675,13 @@ cpePair top_lvl is_rec dmd lev env0 bndr rhs
        -- Make the arity match up
        ; (floats3, rhs3)
             <- if manifestArity rhs1 <= arity
-               then return (floats2, cpeEtaExpand arity rhs2)
+               then return (floats2, etaExpand arity rhs2)
                else warnPprTrace True "CorePrep: silly extra arguments:" (ppr bndr) $
                                -- Note [Silly extra arguments]
                     (do { v <- newVar env (idType bndr)
                         ; let (float, v') = mkNonRecFloat env Lifted v rhs2
                         ; return ( snocFloat floats2 float
-                                 , cpeEtaExpand arity (Var v')) })
+                                 , etaExpand arity (Var v')) })
 
         -- Wrap floating ticks
        ; let (floats4, rhs4) = wrapTicks floats3 rhs3
@@ -1024,6 +1024,18 @@ body of the eta-expansion lambda, resulting in
   \x -> scctick<foo> (tagToEnum# @Bool x)
 
 which is unproblematic.
+
+Wrinkle (TME1).  The ticks that `rebuild_app` moves out of the way may cover a
+partial application even though, once we include the arguments *outside* the
+tick, the call is saturated.  E.g. (from GHCi, #28287)
+    (break<..> maskAsyncExceptions# @r @a k) s
+Here we collect all of k and s (`val_args` counts both), find that the call is
+saturated, and so do no eta-expansion; `maybeSaturate` simply wraps the
+breakpoint tick around the saturated call:
+    break<..> (maskAsyncExceptions# @r @a k s)
+(Before #28287, `val_args` stopped counting at the tick, so we tried to
+eta-expand the saturated call; that only worked because `mkEtaWW` gave up
+gracefully.)
 -}
 
 cpeApp :: CorePrepEnv -> CoreExpr -> UniqSM (Floats, CpeBody)
@@ -1175,7 +1187,16 @@ cpeApp top_env expr
            ; massert (null unsat_ticks)
            ; return (floats, app) }
 
-    -- Count the number of value arguments *and* coercions (since we don't eliminate the later in STG)
+    -- Count the number of value arguments *and* coercions (since we don't eliminate
+    -- the later in STG).
+    --
+    -- We count right through any ticks: `collect_args` only collects arguments
+    -- past a tick if it is floatable or the head cannot be eta-reduced (see
+    -- `canCollectArgsThroughTick`), and in both cases `rebuild_app` applies all
+    -- of the arguments.  So the count must match what is in the rebuilt
+    -- application; otherwise `maybeSaturate` would try to eta-expand an
+    -- already-saturated call (#28287).
+    -- See Note [Ticks and mandatory eta expansion]
     val_args :: [ArgInfo] -> Int
     val_args args = go args 0
       where
@@ -1183,12 +1204,8 @@ cpeApp top_env expr
         go (info:infos) n =
           case info of
             AICast {} -> go infos n
-            AITick tickish
-              | tickishFloatable tickish                 -> go infos n
-              -- If we can't guarantee a tick will be floated out of the application
-              -- we can't guarantee the value args following it will be applied.
-              | otherwise                             -> n
-            AIApp e                                  -> go infos n'
+            AITick {} -> go infos n
+            AIApp e   -> go infos n'
               where
                 !n'
                   | isTypeArg e = n
@@ -1539,8 +1556,8 @@ cpeArg env dmd arg
          then return (floats2, arg2)
          else do { v <- (`setIdDemandInfo` dmd) <$> newVar env arg_ty
                        -- See Note [Pin demand info on floats]
-                 ; let arity = cpeArgArity env dec floats1 arg2
-                       arg3  = cpeEtaExpand arity arg2
+                 ; let arity = cpeArgArity env dec floats1 arg_ty arg2
+                       arg3  = etaExpand arity arg2
                        -- See Note [Eta expansion of arguments in CorePrep]
                  ; let (arg_float, v') = mkNonRecFloat env lev v arg3
 --                 ; pprTraceM "cpeArg" (vcat [ text "arg1" <+> ppr arg1
@@ -1552,10 +1569,11 @@ cpeArg env dmd arg
                  ; return (snocFloat floats2 arg_float, varToCoreExpr v') }
        }
 
-cpeArgArity :: CorePrepEnv -> FloatDecision -> Floats -> CoreArg -> Arity
+cpeArgArity :: CorePrepEnv -> FloatDecision -> Floats -> Type -> CoreArg -> Arity
 -- ^ See Note [Eta expansion of arguments in CorePrep]
--- Returning 0 means "no eta-expansion"; see cpeEtaExpand
-cpeArgArity env float_decision floats1 arg
+-- Returning 0 means "no eta-expansion"; see etaExpand
+-- The Type is the type of the CoreArg
+cpeArgArity env float_decision floats1 arg_ty arg
   | FloatNone <- float_decision
          -- If we did not float
   , not (isEmptyFloats floats1)
@@ -1568,12 +1586,10 @@ cpeArgArity env float_decision floats1 arg
   | Just ao <- cp_arityOpts (cpe_config env) -- Just <=> -O1 or -O2
   , not (eta_would_wreck_join arg)
             -- See Wrinkle (EA1) of Note [Eta expansion of arguments in CorePrep]
-  = case exprEtaExpandArity ao arg of
-      Nothing -> 0
-      Just at -> arityTypeArity at
+  = arityTypeArity (exprEtaExpandArity ao arg)
 
   | otherwise
-  = exprArity arg -- this is cheap enough for -O0
+  = exprArity arg_ty arg -- this is cheap enough for -O0
 
 eta_would_wreck_join :: CoreExpr -> Bool
 -- ^ Identify the cases where we'd generate invalid `CpeApp`s as described in
@@ -1599,11 +1615,15 @@ maybeSaturate fn expr n_args unsat_ticks
 
   | must_eta_expand || desirable_to_eta_expand
     -- n_args > 0: do not eta-expand a naked variable!
-  = wrapLamBody (mkTicks unsat_ticks) $
-    cpeEtaExpand excess_arity expr
+  = wrapLamBody add_ticks (etaExpand excess_arity expr)
 
   | otherwise
-  = expr
+  = add_ticks expr
+    -- unsat_ticks: ticks that `rebuild_app` moved out of the way because they
+    -- covered a partial application of a must-saturate head, e.g.
+    --    (break<..> maskAsyncExceptions# @r @a k) s
+    -- Now the call is saturated, so just widen their scope to the whole call.
+    -- See Note [Ticks and mandatory eta expansion]
 
   where
     must_eta_expand
@@ -1619,6 +1639,9 @@ maybeSaturate fn expr n_args unsat_ticks
     fn_arity     = idArity fn
     excess_arity = (max fn_arity mark_arity) - n_args
 
+    add_ticks e = foldr mkTickCpe e unsat_ticks
+    -- mkTickCpe, not mkTick: see Note [mkTick breaks ANF]
+
 {- Note [Eta expansion]
 ~~~~~~~~~~~~~~~~~~~~~~~
 Eta expand to match the arity claimed by the binder.
@@ -1627,7 +1650,7 @@ Remember, CorePrep must not change arity
 Eta expansion might not have happened already, because it is done by
 the simplifier only when there at least one lambda already.
 
-We do eta-expansion (via `cpeEtaExpand`) in three places:
+We do eta-expansion (via `GHC.Core.Opt.Arity.etaExpand`) in three places:
 
 * At let-bindings; in `cpePair`
 
@@ -1807,11 +1830,6 @@ There is a nasty Wrinkle:
          f (f (f (f (f  ...))))
       #24471 is a good example, where Prep took 25% of compile time!
 -}
-
-cpeEtaExpand :: Arity -> CpeBody -> CpeBody
-cpeEtaExpand arity expr
-  | arity == 0 = expr
-  | otherwise  = etaExpand arity expr
 
 {-
 ************************************************************************

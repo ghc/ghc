@@ -431,17 +431,15 @@ compareLength _      []     = GT
 
 leLength :: [a] -> [b] -> Bool
 -- ^ True if length xs <= length ys
-leLength xs ys = case compareLength xs ys of
-                   LT -> True
-                   EQ -> True
-                   GT -> False
+leLength []     _      = True
+leLength (_:_)  []     = False
+leLength (_:xs) (_:ys) = leLength xs ys
 
 ltLength :: [a] -> [b] -> Bool
 -- ^ True if length xs < length ys
-ltLength xs ys = case compareLength xs ys of
-                   LT -> True
-                   EQ -> False
-                   GT -> False
+ltLength _      []     = False
+ltLength []     (_:_)  = True
+ltLength (_:xs) (_:ys) = ltLength xs ys
 
 ----------------------------
 singleton :: a -> [a]
@@ -673,14 +671,14 @@ countWhile p = go 0
 list giving the break-off point:
 -}
 
-takeList :: [b] -> [a] -> [a]
--- (takeList as bs) trims bs to the be same length
--- as as, unless as is longer in which case it's a no-op
+takeList :: [a] -> [b] -> [b]
+-- (takeList as bs) trims `bs` to the be same length
+-- as `as`, unless `as` is longer in which case it's a no-op
 takeList [] _ = []
-takeList (_:xs) ls =
-   case ls of
-     [] -> []
-     (y:ys) -> y : takeList xs ys
+takeList (_:as) bs =
+   case bs of
+     []      -> []
+     (b:bs') -> b : takeList as bs'
 
 dropList :: [b] -> [a] -> [a]
 dropList [] xs    = xs
