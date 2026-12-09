@@ -338,11 +338,21 @@ Why is this important?  Because
 
 Note [Arity trimming]
 ~~~~~~~~~~~~~~~~~~~~~
-Invariant (1) of Note [Arity invariants for bindings] is upheld by findRhsArity,
-which calls trimArityType to trim the ArityType to match the Arity of the
+Invariant (1) of Note [Arity invariants for bindings] is upheld by `findRhsArity`,
+which calls `trimArityType` to trim the `ArityType` to match the `Arity` of the
 binding.  Failing to do so, and hence breaking invariant (1) led to #5441.
 
-How to trim?  If we end in topDiv, it's easy.  But we must take great care with
+`exprEtaExpandArity`, which is used to eta-expand lambdas that are not the RHS
+of a let-binding (e.g. f (\x.e)), trims in exactly the same way, to the
+`typeArity` of the expression's type.  Otherwise `rebuildLam` may ask
+`etaExpandAT` for more arity than the type exposes, and `mkEtaWW` must then give
+up (with a warning).  This happens a lot in Happy-generated parsers (#28287):
+     \x. case unsafeEqualityProof @(Int->Int->Int) @Any of UnsafeRefl co ->
+         (\y z. blah) |> (Sub (Sym co) :: (Int->Int->Int) ~R# Any)
+`arityType` looks through the case and the cast, and finds arity 2 for the
+body of the \x; but its type is `Any`, which has typeArity=0.
+
+How to trim?  If we end in `topDiv`, it's easy.  But we must take great care with
 dead ends (i.e. botDiv). Suppose the expression was (\x y. error "urk"),
 we'll get \??.⊥.  We absolutely must not trim that to \?.⊥, because that
 claims that ((\x y. error "urk") |> co) diverges when given one argument,
@@ -350,9 +360,9 @@ which it absolutely does not. And Bad Things happen if we think something
 returns bottom when it doesn't (#16066).
 
 So, if we need to trim a dead-ending arity type, switch (conservatively) to
-topDiv.
+`topDiv`.
 
-Historical note: long ago, we unconditionally switched to topDiv when we
+Historical note: long ago, we unconditionally switched to `topDiv` when we
 encountered a cast, but that is far too conservative: see #5475
 
 Note [Newtype classes and eta expansion]
@@ -852,6 +862,7 @@ trimArityType :: Arity -> ArityType -> ArityType
 -- Any excess 'OneShotInfo's are truncated to 'topDiv', even if
 -- they end in 'ABot'.  See Note [Arity trimming]
 trimArityType max_arity at@(AT lams _)
+  | null lams                     = at  -- Avoid forcing max_arity if poss
   | lams `lengthAtMost` max_arity = at
   | otherwise                     = AT (take max_arity lams) topDiv
 
@@ -866,13 +877,20 @@ exprEtaExpandArity :: HasDebugCallStack => ArityOpts -> CoreExpr -> Maybe SafeAr
 -- exprEtaExpandArity is used when eta expanding
 --      e  ==>  \xy -> e x y
 -- Nothing if the expression has arity 0
+-- The result is trimmed to (typeArity (exprType e)), just as findRhsArity
+-- trims to the typeArity of the binder; see Note [Arity trimming]
 exprEtaExpandArity opts e
   | AT [] _ <- arity_type
   = Nothing
   | otherwise
   = Just arity_type
   where
-    arity_type = safeArityType (arityType (findRhsArityEnv opts False) e)
+    arity_type = trimArityType (typeArity (exprType e)) $
+                 safeArityType (arityType (findRhsArityEnv opts False) e)
+      -- trimArityType: arityType looks through casts, so without trimming
+      -- we may get an arity greater than etaExpand can deliver (#28287)
+      -- E.g.  case unsafeEqualityProof of UnsafeRefl co -> (\x y. e) |> co
+      --       where co :: (a -> b -> c) ~R# Any
 
 
 {- *********************************************************************
@@ -2021,7 +2039,8 @@ see Note [The one-shot state monad trick] in GHC.Utils.Monad.
 
 etaExpand :: Arity -> CoreExpr -> CoreExpr
 etaExpand n orig_expr
-  = eta_expand in_scope (replicate n NoOneShotInfo) orig_expr
+  | n==0      = orig_expr
+  | otherwise = eta_expand in_scope (replicate n NoOneShotInfo) orig_expr
   where
     in_scope = {-#SCC "eta_expand:in-scopeX" #-}
                mkInScopeSet (exprFreeVars orig_expr)
@@ -2370,13 +2389,11 @@ mkEtaWW orig_oss ppr_orig_expr in_scope orig_ty
        | otherwise       -- We have an expression of arity > 0,
                          -- but its type isn't a function, or a binder
                          -- does not have a fixed runtime representation
-       = warnPprTrace True "mkEtaWW" ((ppr orig_oss <+> ppr orig_ty) $$ ppr_orig_expr)
-         (substInScopeSet subst, EI [] MRefl)
-        -- This *can* legitimately happen:
-        -- e.g.  coerce Int (\x. x) Essentially the programmer is
-        -- playing fast and loose with types (Happy does this a lot).
-        -- So we simply decline to eta-expand.  Otherwise we'd end up
-        -- with an explicit lambda having a non-function type
+       = pprPanic "mkEtaWW" ((ppr orig_oss <+> ppr orig_ty) $$ ppr_orig_expr)
+         -- This used to happen via
+         --     coerce Int (\x. x)
+         -- (see #28287; Happy does this a lot).  But now we use `trimArityType`
+         -- to avoid attempting to expand an expression beyond its `typeArity`
 
 mkEtaForAllMCo :: ForAllTyBinder -> Type -> MCoercion -> MCoercion
 mkEtaForAllMCo (Bndr tcv vis) ty mco

@@ -675,13 +675,13 @@ cpePair top_lvl is_rec dmd lev env0 bndr rhs
        -- Make the arity match up
        ; (floats3, rhs3)
             <- if manifestArity rhs1 <= arity
-               then return (floats2, cpeEtaExpand arity rhs2)
+               then return (floats2, etaExpand arity rhs2)
                else warnPprTrace True "CorePrep: silly extra arguments:" (ppr bndr) $
                                -- Note [Silly extra arguments]
                     (do { v <- newVar env (idType bndr)
                         ; let (float, v') = mkNonRecFloat env Lifted v rhs2
                         ; return ( snocFloat floats2 float
-                                 , cpeEtaExpand arity (Var v')) })
+                                 , etaExpand arity (Var v')) })
 
         -- Wrap floating ticks
        ; let (floats4, rhs4) = wrapTicks floats3 rhs3
@@ -1540,7 +1540,7 @@ cpeArg env dmd arg
          else do { v <- (`setIdDemandInfo` dmd) <$> newVar env arg_ty
                        -- See Note [Pin demand info on floats]
                  ; let arity = cpeArgArity env dec floats1 arg2
-                       arg3  = cpeEtaExpand arity arg2
+                       arg3  = etaExpand arity arg2
                        -- See Note [Eta expansion of arguments in CorePrep]
                  ; let (arg_float, v') = mkNonRecFloat env lev v arg3
 --                 ; pprTraceM "cpeArg" (vcat [ text "arg1" <+> ppr arg1
@@ -1554,7 +1554,7 @@ cpeArg env dmd arg
 
 cpeArgArity :: CorePrepEnv -> FloatDecision -> Floats -> CoreArg -> Arity
 -- ^ See Note [Eta expansion of arguments in CorePrep]
--- Returning 0 means "no eta-expansion"; see cpeEtaExpand
+-- Returning 0 means "no eta-expansion"; see etaExpand
 cpeArgArity env float_decision floats1 arg
   | FloatNone <- float_decision
          -- If we did not float
@@ -1600,7 +1600,7 @@ maybeSaturate fn expr n_args unsat_ticks
   | must_eta_expand || desirable_to_eta_expand
     -- n_args > 0: do not eta-expand a naked variable!
   = wrapLamBody (mkTicks unsat_ticks) $
-    cpeEtaExpand excess_arity expr
+    etaExpand excess_arity expr
 
   | otherwise
   = expr
@@ -1627,7 +1627,7 @@ Remember, CorePrep must not change arity
 Eta expansion might not have happened already, because it is done by
 the simplifier only when there at least one lambda already.
 
-We do eta-expansion (via `cpeEtaExpand`) in three places:
+We do eta-expansion (via `GHC.Core.Opt.Arity.etaExpand`) in three places:
 
 * At let-bindings; in `cpePair`
 
@@ -1807,11 +1807,6 @@ There is a nasty Wrinkle:
          f (f (f (f (f  ...))))
       #24471 is a good example, where Prep took 25% of compile time!
 -}
-
-cpeEtaExpand :: Arity -> CpeBody -> CpeBody
-cpeEtaExpand arity expr
-  | arity == 0 = expr
-  | otherwise  = etaExpand arity expr
 
 {-
 ************************************************************************
