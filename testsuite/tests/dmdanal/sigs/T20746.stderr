@@ -6,8 +6,8 @@ Foo.foogle: <L><L>
 
 
 ==================== Cpr signatures ====================
-Foo.f: 1
-Foo.foogle: 1
+Foo.f: \2.1
+Foo.foogle: \2.1
 
 
 
