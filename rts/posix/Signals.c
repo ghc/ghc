@@ -65,6 +65,9 @@
  * masks it (or the process ignores it). So masking SIGTTOU in the calling
  * thread is effective there. See resetTerminalSettings and
  * System.Posix.Internals.tcSetAttr.
+ * The mask and the call must be on the same OS thread. From Haskell, do both
+ * in one foreign call: a Haskell thread that is not bound can move to a
+ * different OS thread between two foreign calls.
  *
  * Closely related: always avoid sigprocmask, and prefer pthread_sigmask.
  * The older function is sigprocmask but its meaning in multi-threaded

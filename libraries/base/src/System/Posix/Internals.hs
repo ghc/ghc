@@ -1,3 +1,4 @@
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE Safe #-}
 {-# OPTIONS_HADDOCK not-home #-}
 
@@ -28,3 +29,6 @@ module System.Posix.Internals
   ) where
 
 import GHC.Internal.System.Posix.Internals
+#if !defined(mingw32_HOST_OS)
+    hiding (c_tcsetattr_mask_sigttou)
+#endif

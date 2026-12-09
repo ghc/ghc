@@ -205,3 +205,10 @@ test('T27971',
      , extra_hc_opts('-package process')
      ],
      compile_and_run, [''])
+
+# Reads the signal masks of the OS threads from /proc. With -C0 and one
+# capability, hSetEcho changes OS thread often.
+test('hSetEchoSigmask',
+     [unless(opsys('linux'), skip), only_ways(['threaded1']),
+      extra_run_opts('+RTS -C0 -RTS')],
+     compile_and_run, [''])

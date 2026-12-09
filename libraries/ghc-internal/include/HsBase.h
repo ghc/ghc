@@ -471,6 +471,29 @@ INLINE int __hscore_pthread_sigmask (int how, const sigset_t *set,
     }
     return 0;
 }
+
+#if HAVE_TERMIOS_H
+/* tcsetattr from a background process sends SIGTTOU, unless the calling
+ * thread masks it. The mask and the call must be in one foreign call: between
+ * two calls, a Haskell thread can move to a different OS thread. */
+INLINE int __hscore_tcsetattr_mask_sigttou (int fd, int actions,
+                                            const struct termios *ts)
+{
+    sigset_t sigttou, old;
+    sigemptyset(&sigttou);
+    sigaddset(&sigttou, SIGTTOU);
+    int r = pthread_sigmask(SIG_BLOCK, &sigttou, &old);
+    if (r != 0) {
+        errno = r;
+        return -1;
+    }
+    r = tcsetattr(fd, actions, ts);
+    int saved_errno = errno;
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    errno = saved_errno;
+    return r;
+}
+#endif
 #endif
 
 INLINE int
