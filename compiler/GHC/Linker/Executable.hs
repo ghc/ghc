@@ -328,9 +328,9 @@ linkExecutable logger tmpfs opts unit_env o_files dep_units = do
                  ++ pkg_lib_path_opts
                  ++ extraLinkObj
                  ++ noteLinkObjs
-                 -- See Note [RTS/ghc-internal interface]
-                 -- (-u<sym> must come before -lghc-internal...!)
-                 ++ (if ghcInternalUnitId `elem` map unitId pkgs
+                 -- See Note [RTS/ghc-internal interface]. The -u has to come
+                 -- before ghc-internal's library on the command line.
+                 ++ (if rtsUnitId `elem` map unitId pkgs
                      then [concat [ "-Wl,-u,"
                                   , ['_' | platformLeadingUnderscore platform]
                                   , "init_ghc_hs_iface" ]]
