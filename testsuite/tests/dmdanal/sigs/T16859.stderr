@@ -13,15 +13,15 @@ T16859.n_uniq: <1!P(A,A,L,A)>
 
 
 ==================== Cpr signatures ====================
-T16859.bar: 1
-T16859.baz: 1
-T16859.buz: 1
-T16859.foo: 1
-T16859.mkInternalName: 1(1, , ,)
+T16859.bar: \2.1
+T16859.baz: \3.1
+T16859.buz: \1.1
+T16859.foo: \2.1
+T16859.mkInternalName: \3.1(1, , ,)
 T16859.n_loc:
-T16859.n_occ: 1
+T16859.n_occ: \1.1
 T16859.n_sort:
-T16859.n_uniq: 1
+T16859.n_uniq: \1.1
 
 
 

@@ -67,7 +67,7 @@ bar [InlPrag=[2]]
 [GblId,
  Arity=4,
  Str=<S!P(L)><SP(A,SC(S,L),A)><1!P(1L)><L>,
- Cpr=1,
+ Cpr=\4.1,
  Unf=Unf{Src=StableSystem, TopLvl=True,
          Value=True, ConLike=True, WorkFree=True, Expandable=True,
          Guidance=ALWAYS_IF(arity=4,unsat_ok=True,boring_ok=False)

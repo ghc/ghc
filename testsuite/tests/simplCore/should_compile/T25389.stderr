@@ -8,7 +8,7 @@ expensive :: Int -> Int
 [GblId,
  Arity=1,
  Str=<1!P(L)>,
- Cpr=1,
+ Cpr=\1.1,
  Unf=Unf{Src=StableSystem, TopLvl=True,
          Value=True, ConLike=True, WorkFree=True, Expandable=True,
          Guidance=ALWAYS_IF(arity=1,unsat_ok=True,boring_ok=False)
@@ -36,7 +36,7 @@ T25389.op_$sop [InlPrag=INLINE (sat-args=1)]
 [GblId,
  Arity=1,
  Str=<1L>,
- Cpr=1,
+ Cpr=\1.1,
  Unf=Unf{Src=StableSystem, TopLvl=True,
          Value=True, ConLike=True, WorkFree=True, Expandable=True,
          Guidance=ALWAYS_IF(arity=1,unsat_ok=True,boring_ok=True)
@@ -51,7 +51,7 @@ op :: forall (b :: Bool). Example b -> Int
 [GblId,
  Arity=1,
  Str=<1L>,
- Cpr=1,
+ Cpr=\1.1,
  Unf=Unf{Src=StableSystem, TopLvl=True,
          Value=True, ConLike=True, WorkFree=True, Expandable=True,
          Guidance=ALWAYS_IF(arity=1,unsat_ok=True,boring_ok=False)

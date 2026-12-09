@@ -12,10 +12,10 @@ DmdAnalGADTs.hasStrSig: <1!P(L)>
 ==================== Cpr signatures ====================
 DmdAnalGADTs.diverges: b
 DmdAnalGADTs.f:
-DmdAnalGADTs.f': 1
+DmdAnalGADTs.f': \1.1
 DmdAnalGADTs.g:
 DmdAnalGADTs.hasCPR:
-DmdAnalGADTs.hasStrSig: 1
+DmdAnalGADTs.hasStrSig: \1.1
 
 
 
