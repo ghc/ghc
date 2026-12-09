@@ -240,9 +240,10 @@ instance Outputable CprType where
     | 0 <- arty = ppr res
     | otherwise = char '\\' <> ppr arty <> char '.' <> ppr res
 
--- | Only print the CPR result
+-- | Print the arity too, so that (say) @\\3.b@ (bottom after three
+-- arguments) is not confused with @b@ (bottom after none)
 instance Outputable CprSig where
-  ppr (CprSig ty) = ppr (ct_cpr ty)
+  ppr (CprSig ty) = ppr ty
 
 instance Binary Cpr where
   put_ bh TopCpr         = putByte bh 0
