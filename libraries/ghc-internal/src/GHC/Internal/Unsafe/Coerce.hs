@@ -350,7 +350,7 @@ unsafeCoerce# :: forall (r1 :: RuntimeRep) (r2 :: RuntimeRep)
                  a -> b
 unsafeCoerce# = error "GHC internal error: unsafeCoerce# not unfolded"
 -- See (U10) of Note [Implementing unsafeCoerce]
--- The RHS is updated by Desugar.patchMagicDefns
+-- Desugar.patchMagicDefns gives it a compulsory unfolding
 -- See Desugar Note [Wiring in unsafeCoerce#]
 
 {-# RULES

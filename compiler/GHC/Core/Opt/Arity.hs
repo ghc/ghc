@@ -24,13 +24,13 @@ module GHC.Core.Opt.Arity
 
    -- ** ArityType
    , ArityType, mkBotArityType
-   , arityTypeArity, idArityType
+   , arityTypeArity, idArityType, arityTypeHasLams, trimArityType
 
    -- ** Bottoming things
    , exprIsDeadEnd, exprBotStrictness_maybe, arityTypeBotSigs_maybe
 
    -- ** typeArity and the state hack
-   , typeArity, typeOneShots, typeOneShot
+   , typeArity, typeOneShot
    , isOneShotBndr
    , isStateHackType
 
@@ -186,16 +186,21 @@ When we come to an application we check that the arg is trivial.
 
 
 typeArity :: Type -> Arity
--- ^ (typeArity ty) says how many arrows GHC can expose in 'ty', after
--- looking through newtypes.  More generally, (typeOneShots ty) returns
--- ty's [OneShotInfo], based only on the type itself, using typeOneShot
--- on the argument type to access the "state hack".
+-- ^ (typeArity ty) says how many arrows GHC can expose in 'ty'
+-- See comments on `typeOneShots` for details
 typeArity = length . typeOneShots
 
 typeOneShots :: Type -> [OneShotInfo]
--- How many value arrows are visible in the type?
--- We look through foralls, and newtypes
--- See Note [Arity invariants for bindings]
+-- ^ How many eta-expandable value arrows are visible in the type?
+--     * We /do/ look through foralls, and newtypes
+--       because we can eta-expand through them
+--     * We /do/ look through arrows whose argument type does not have a
+--       syntactically-fixed runtime representation, even though `mkEtaWW`
+--       can't eta-expand over them;
+--       see (AIB2) in Note [Arity invariants for bindings]
+--
+-- The one-shot info is based solely on the type itself, using
+-- `typeOneShot` on the argument type to access the "state hack".
 typeOneShots ty
   = go initRecTc ty
   where
@@ -207,14 +212,13 @@ typeOneShots ty
 
       | Just (_,_,arg,res) <- splitFunTy_maybe ty
       = typeOneShot arg : go rec_nts res
+        -- NB: no typeHasFixedRuntimeRep check on `arg`;
+        --     see (AIB2) in Note [Arity invariants for bindings]
 
       | Just (tc,tys) <- splitTyConApp_maybe ty
       , Just (ty', _) <- instNewTyCon_maybe tc tys
       , Just rec_nts' <- checkRecTc rec_nts tc  -- See Note [Expanding newtypes and products]
                                                 -- in GHC.Core.TyCon
---   , not (isClassTyCon tc)    -- Do not eta-expand through newtype classes
---                              -- See Note [Newtype classes and eta expansion]
---                              (no longer required)
       = go rec_nts' ty'
         -- Important to look through non-recursive newtypes, so that, eg
         --      (f x)   where f has arity 2, f :: Int -> IO ()
@@ -281,27 +285,54 @@ isStateHackType ty
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 We have the following invariants for let-bindings
 
-  (1) In any binding f = e,
+(AIB1) In any binding f = e,
          idArity f <= typeArity (idType f)
-      We enforce this with trimArityType, called in findRhsArity;
-      see Note [Arity trimming].
+      We enforce this with trimArityType, called in `safeArityType`, called
+      by `findRhsArity`.  See Note [Arity trimming].
 
       Note that we enforce this only for /bindings/.  We do /not/ insist that
          arityTypeArity (arityType e) <= typeArity (exprType e)
       because that is quite a bit more expensive to guaranteed; it would
       mean checking at every Cast in the recursive arityType, for example.
 
-  (2) If typeArity (exprType e) = n,
+(AIB2) If typeArity (exprType e) = n,
       then manifestArity (etaExpand e n) = n
 
-      That is, etaExpand can always expand as much as typeArity says
+      That is, `etaExpand` can always expand as much as typeArity says
       (or less, of course). So the case analysis in etaExpand and in
       typeArity must match.
 
-      Consequence: because of (1), if we eta-expand to (idArity f), we will
-      end up with n manifest lambdas.
+      Exception: representation polymorphism.  `mkEtaWW` cannot make a
+      lambda binder whose type does not have a fixed runtime representation
+      (see Note [Representation polymorphism invariants] in GHC.Core).  E.g.
+          foo :: forall r (b :: TYPE r). G r -> b -> b
+      has typeArity 2, but `etaExpand` will only expand it to arity 1; when
+      `mkEtaWW` meets the arrow (b -> b) it quietly stops expanding.
 
-   (3) In any binding f = e,
+      Why not make `typeOneShots` stop at such an arrow, so that `foo` has
+      typeArity 1?  Because the check (`typeHasFixedRuntimeRep`) is syntactic,
+      and that would make typeArity far too conservative:
+
+      (P) A representation-polymorphic Id such as `raiseIO#` is instantiated
+          at a fixed representation at each call site; but `idArityType`
+          uses the typeArity of its (polymorphic) type (test T21119).
+
+      (F) The representation may be fixed only via a type family, or a cast.
+          For example, with a RuntimeRep-valued type family R, and R Int
+          reducing to LiftedRep, consider (e |> co), where
+             co :: ((a::Type) -> Int) ~R# ((b::TYPE (R Int)) -> Int)
+          We can perfectly well eta-expand it, by expanding `e`, but its
+          type would have typeArity 0 (test T26072b).
+
+      So callers of `etaExpand` must be prepared for it to return fewer
+      lambdas than they asked for.  Representation-polymorphic arrows
+      are rare, so this does not happen often.
+
+      Consequence: because of (AIB1), if we eta-expand to (idArity f), we
+      will end up with (idArity f) manifest lambdas; except for
+      representation-polymorphic arrows, as above.
+
+(AIB3) In any binding f = e,
          idArity f <= arityTypeArity (safeArityType (arityType e))
        That is, we call safeArityType before attributing e's arityType to f.
        See Note [SafeArityType].
@@ -323,8 +354,8 @@ eta-expanded binding
    g = (\a b. case x of ...) |> co
 because it can't make up `co` or the types of `a` and `b`.
 
-So invariant (1) ensures that every binding has an arity that is no greater
-than the typeArity of the RHS; and invariant (2) ensures that etaExpand
+So (AIB1) ensures that every binding has an arity that is no greater
+than the typeArity of the RHS; and (AIB2) ensures that etaExpand
 and handle what typeArity says.
 
 Why is this important?  Because
@@ -338,21 +369,29 @@ Why is this important?  Because
 
 Note [Arity trimming]
 ~~~~~~~~~~~~~~~~~~~~~
-Invariant (1) of Note [Arity invariants for bindings] is upheld by findRhsArity,
-which calls trimArityType to trim the ArityType to match the Arity of the
-binding.  Failing to do so, and hence breaking invariant (1) led to #5441.
+Invariant (AIB1) of Note [Arity invariants for bindings] is upheld by `findRhsArity`,
+which calls `trimArityType` to trim the `ArityType` to match the `Arity` of the
+binding.  Failing to do so, and hence breaking (AIB1) led to #5441.
 
-How to trim?  If we end in topDiv, it's easy.  But we must take great care with
-dead ends (i.e. botDiv). Suppose the expression was (\x y. error "urk"),
-we'll get \??.⊥.  We absolutely must not trim that to \?.⊥, because that
-claims that ((\x y. error "urk") |> co) diverges when given one argument,
-which it absolutely does not. And Bad Things happen if we think something
-returns bottom when it doesn't (#16066).
+`exprEtaExpandArity`, which is used to eta-expand lambdas that are not the RHS
+of a let-binding (e.g. f (\x.e)), trims in exactly the same way, to the
+`typeArity` of the expression's type.  Otherwise `rebuildLam` may ask
+`etaExpandAT` for more arity than the type exposes, and `mkEtaWW` would then
+panic.  (Before #28287 it gave up with a warning.)  This happens a lot in
+Happy-generated parsers:
+     \x. case unsafeEqualityProof @(Int->Int->Int) @Any of UnsafeRefl co ->
+         (\y z. blah) |> (Sub (Sym co) :: (Int->Int->Int) ~R# Any)
+`arityType` looks through the case and the cast, and finds arity 2 for the
+body of the \x; but its type is `Any`, which has typeArity=0.
 
-So, if we need to trim a dead-ending arity type, switch (conservatively) to
-topDiv.
+(AT1) How to trim?  If we end in `topDiv`, it's easy.  But we must take great care
+  with dead ends (i.e. botDiv). Suppose the expression was (\x y. error "urk"),
+  we'll get \??.⊥.  We absolutely must not trim that to \?.⊥, because that claims
+  that ((\x y. error "urk") |> co) diverges when given one argument, which it
+  absolutely does not. And Bad Things happen if we think something returns bottom
+  when it doesn't (#16066).  Hence the saturation test in `trimArityType`.
 
-Historical note: long ago, we unconditionally switched to topDiv when we
+Historical note: long ago, we unconditionally switched to `topDiv` when we
 encountered a cast, but that is far too conservative: see #5475
 
 Note [Newtype classes and eta expansion]
@@ -532,13 +571,13 @@ Suppose we have
 where f has arity 1.  Then: etaExpandArity e = 1;
 that is, etaExpandArity looks through the coerce.
 
-When we eta-expand e to arity 1: eta_expand 1 e T
+When we eta-expand e to arity 1: etaExpand 1 e T
 we want to get:                  coerce T (\x::[T] -> (coerce ([T]->Int) e) x)
 
-  HOWEVER, note that if you use coerce bogusly you can ge
+HOWEVER, note that if you use coerce bogusly you can get
         coerce Int negate
-  And since negate has arity 2, you might try to eta expand.  But you can't
-  decompose Int to a function type.   Hence the final case in eta_expand.
+And since negate has arity 2, you might try to eta expand.  But you can't
+decompose Int to a function type.   Hence Cast case in `doEtaExpansion`.
 
 Note [The state-transformer hack]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -709,22 +748,37 @@ Wrinkles
 Note [SafeArityType]
 ~~~~~~~~~~~~~~~~~~~~
 The function safeArityType trims an ArityType to return a "safe" ArityType,
-for which we use a type synonym SafeArityType.  It is "safe" in the sense
-that (arityTypeArity at) really reflects the arity of the expression, whereas
-a regular ArityType might have more lambdas in its [ATLamInfo] that the
-(cost-free) arity of the expression.
+for which we use a type synonym SafeArityType.  It is "safe" in two senses:
+  * Work-safe
+  * Type-safe
+and hence
 
-For example
-   \x.\y.let v = expensive in \z. blah
-has
-   arityType = AT [C?, C?, X?, C?] Top
-But the expression actually has arity 2, not 4, because of the X.
-So safeArityType will trim it to (AT [C?, C?] Top), whose [ATLamInfo]
-now reflects the (cost-free) arity of the expression
+  *** we can always eta-expand an expression to its SafeArityType ***
+
+(except for representation-polymorphic arrows: see (AIB2) in
+Note [Arity invariants for bindings]).
+
+(WorkSafe)  A SafeArity type reflects the arity of the expression, whereas
+   a regular ArityType might have more lambdas in its [ATLamInfo] that the
+   (cost-free) arity of the expression. See Note [Definition of arity]
+
+  For example
+     \x.\y.let v = expensive in \z. blah
+  has
+     arityType = AT [C?, C?, X?, C?] Top
+  But the expression actually has arity 2, not 4, because of the X.
+  So safeArityType will trim it to (AT [C?, C?] Top), whose [ATLamInfo]
+  now reflects the (cost-free) arity of the expression
+
+(TypeSafe) We use `trimArityType` to ensure that the type doesn't prevent
+  eta-expansion.   For example, we can't eta-expand
+      \a. (\b. blah) |> co
+  where co :: (Int -> Bool) ~ F Int      -- F is a type family
+  See Note [Arity trimming]
 
 Why do we ever need an "unsafe" ArityType, such as the example above?
-Because its (cost-free) arity may increased by combineWithCallCards
-in findRhsArity. See Note [Combining arity type with demand info].
+Because its (cost-free) arity may increased by `combineWithCallCards`
+in `findRhsArity`. See Note [Combining arity type with demand info].
 
 Thus the function `arityType` returns a regular "unsafe" ArityType, that
 goes deeply into the lambdas (including under IsExpensive). But that is
@@ -821,6 +875,9 @@ botArityType = mkBotArityType []
 topArityType :: ArityType
 topArityType = AT [] topDiv
 
+arityTypeHasLams :: ArityType -> Bool
+arityTypeHasLams (AT lams _) = not (null lams)
+
 -- | The number of value args for the arity type
 arityTypeArity :: SafeArityType -> Arity
 arityTypeArity (AT lams _) = length lams
@@ -829,12 +886,13 @@ arityTypeOneShots :: SafeArityType -> [OneShotInfo]
 -- Returns a list only as long as the arity should be
 arityTypeOneShots (AT lams _) = map snd lams
 
-safeArityType :: ArityType -> SafeArityType
+safeArityType :: Arity -> ArityType -> SafeArityType
 -- ^ Assuming this ArityType is all we know, find the arity of
 -- the function, and trim the argument info (and Divergence)
 -- to match that arity. See Note [SafeArityType]
-safeArityType at@(AT lams _)
-  = case go 0 IsCheap lams of
+safeArityType ty_arity at@(AT lams _)
+  = trimArityType ty_arity $
+    case go 0 IsCheap lams of
       Nothing -> at  -- No trimming needed
       Just ar -> AT (take ar lams) topDiv
  where
@@ -852,8 +910,9 @@ trimArityType :: Arity -> ArityType -> ArityType
 -- Any excess 'OneShotInfo's are truncated to 'topDiv', even if
 -- they end in 'ABot'.  See Note [Arity trimming]
 trimArityType max_arity at@(AT lams _)
+  | null lams                     = at  -- Avoid forcing max_arity if poss
   | lams `lengthAtMost` max_arity = at
-  | otherwise                     = AT (take max_arity lams) topDiv
+  | otherwise                     = AT (take max_arity lams) topDiv  -- (AT1)
 
 data ArityOpts = ArityOpts
   { ao_ped_bot :: !Bool -- See Note [Dealing with bottom]
@@ -862,18 +921,18 @@ data ArityOpts = ArityOpts
 
 -- | The Arity returned is the number of value args the
 -- expression can be applied to without doing much work
-exprEtaExpandArity :: HasDebugCallStack => ArityOpts -> CoreExpr -> Maybe SafeArityType
+exprEtaExpandArity :: HasDebugCallStack => ArityOpts -> CoreExpr -> SafeArityType
 -- exprEtaExpandArity is used when eta expanding
 --      e  ==>  \xy -> e x y
--- Nothing if the expression has arity 0
+-- The result is trimmed to (typeArity (exprType e)), just as findRhsArity
+-- trims to the typeArity of the binder; see Note [Arity trimming]
 exprEtaExpandArity opts e
-  | AT [] _ <- arity_type
-  = Nothing
-  | otherwise
-  = Just arity_type
-  where
-    arity_type = safeArityType (arityType (findRhsArityEnv opts False) e)
-
+  = safeArityType  (typeArity (exprType e)) $
+    arityType (findRhsArityEnv opts False) e
+      -- safeArityType: arityType looks through casts, so without trimming
+      -- we may get an arity greater than etaExpand can deliver (#28287)
+      -- E.g.  case unsafeEqualityProof of UnsafeRefl co -> (\x y. e) |> co
+      --       where co :: (a -> b -> c) ~R# Any
 
 {- *********************************************************************
 *                                                                      *
@@ -912,8 +971,12 @@ findRhsArity opts is_rec bndr rhs
     -- arity_increased: eta-expand if the analysis finds a greater arity
     -- than exprArity, which already takes account of PAPs
   where
-    old_arity = exprArity rhs   -- See Note [Do not eta-expand PAPs]
-                                -- in GHC.Core.Opt.Simplify.Utils
+    old_arity = untrimmedExprArity rhs
+      -- See Note [Do not eta-expand PAPs] in GHC.Core.Opt.Simplify.Utils
+      -- We need not trim old_arity to ty_arity (as exprArity would):
+      -- we use it only to compare with the arity of non_join_arity_type,
+      -- which is already trimmed to ty_arity.  If old_arity > ty_arity,
+      -- then arity_increased is False either way.
 
     init_env :: ArityEnv
     init_env = findRhsArityEnv opts (isJoinId bndr)
@@ -935,8 +998,7 @@ findRhsArity opts is_rec bndr rhs
     use_call_cards = useSiteCallCards bndr
 
     step :: ArityEnv -> SafeArityType
-    step env = trimArityType ty_arity $
-               safeArityType $ -- See Note [Arity invariants for bindings], item (3)
+    step env = safeArityType ty_arity $ -- See Note [Arity invariants for bindings]
                combineWithCallCards env (arityType env rhs) use_call_cards
        -- trimArityType: see Note [Trim arity inside the loop]
        -- combineWithCallCards: take account of the demand on the
@@ -1629,8 +1691,10 @@ arityType env (Let (NonRec b rhs) e)
   = -- See Note [arityType for non-recursive let-bindings]
     floatIn rhs_cost (arityType env' e)
   where
-    rhs_cost = exprCost env rhs (Just (idType b))
-    env'     = extendSigEnv env b (safeArityType (arityType env rhs))
+    id_ty    = idType b
+    rhs_cost = exprCost env rhs (Just id_ty)
+    arity_ty = safeArityType (typeArity id_ty) (arityType env rhs)
+    env'     = extendSigEnv env b arity_ty
 
 arityType env (Let (Rec prs) e)
   = -- See Note [arityType for recursive let-bindings]
@@ -1710,17 +1774,29 @@ cheapArityType e = go e
        | otherwise         = topArityType
 
 ---------------
-exprArity :: CoreExpr -> Arity
+exprArity :: Type -> CoreExpr -> Arity
 -- ^ An approximate, even faster, version of 'cheapArityType'
 -- Roughly   exprArity e = arityTypeArity (cheapArityType e)
 -- But it's a bit less clever about bottoms
 --
--- We do /not/ guarantee that exprArity e <= typeArity e
--- You may need to do arity trimming after calling exprArity
--- See Note [Arity trimming]
--- Reason: if we do arity trimming here we have take exprType
---         and that can be expensive if there is a large cast
-exprArity e = go e
+-- Precondition: the Type argument is (exprType e); we pass it in
+-- because the caller usually has it to hand
+--
+-- It returns an arity that is both work-safe and type-safe,
+-- in the sense of Note [SafeArityType]
+exprArity ty e
+  = case untrimmedExprArity e of
+      0 -> 0   -- Common case: avoid looking at the type at all
+      n -> length (take n (typeOneShots ty))
+           -- Trim to the typeArity of the expression, so that the result is
+           -- type-safe.  The `take n` stops typeOneShots after n arrows.
+           -- See Note [exprArity and casts]
+
+untrimmedExprArity :: CoreExpr -> Arity
+-- ^ Like `exprArity`, but looks straight through casts, and so returns an
+-- arity that is work-safe, but maybe not type-safe.
+-- See Note [exprArity and casts]
+untrimmedExprArity e = go e
   where
     go (Var v)                     = idArity v
     go (Lam x e) | isId x          = go e + 1
@@ -1733,6 +1809,30 @@ exprArity e = go e
         -- NB: coercions count as a value argument
 
     go _                           = 0
+
+{- Note [exprArity and casts]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Consider
+    (\x y. blah) |> co   where co :: (Int -> Int -> Int) ~R# (Int -> F Int)
+and F is a type family.  The lambdas suggest arity 2, but the typeArity of
+the expression's type is only 1, so arity 2 is not type-safe (in the sense
+of Note [SafeArityType]).  We must not give such an arity to a binding
+(see (AIB1) in Note [Arity invariants for bindings]), nor ask `etaExpand` to
+expand to it (see precondition (EE) on `doEtaExpansion`).
+
+So `exprArity` trims the arity computed by `untrimmedExprArity`, once, to the
+typeArity of the whole expression.  That is enough to make the result
+type-safe: type-safety is a property of the type of the whole expression,
+and work-safety is unaffected by casts.  Indeed it is better than trimming
+at each cast: in
+    ((\x y. blah) |> co1) |> co2
+where co1's right-hand type has typeArity 1 and co2's has typeArity 2, trimming
+at each cast would give 1, but the correct answer is 2.
+
+`untrimmedExprArity` is not exported; it is used by `findRhsArity` only to
+compare against a SafeArityType, where trimming makes no difference
+(see the comment on `old_arity` in `findRhsArity`).
+-}
 
 ---------------
 exprIsDeadEnd :: CoreExpr -> Bool
@@ -2019,81 +2119,130 @@ see Note [The one-shot state monad trick] in GHC.Utils.Monad.
 --
 -- > ty = exprType e = exprType e'
 
-etaExpand :: Arity -> CoreExpr -> CoreExpr
+etaExpand :: HasDebugCallStack => Arity -> CoreExpr -> CoreExpr
 etaExpand n orig_expr
-  = eta_expand in_scope (replicate n NoOneShotInfo) orig_expr
+  | n==0      = orig_expr
+  | otherwise = case doEtaExpansion in_scope (replicate n NoOneShotInfo) orig_expr of
+                  Just (_, expr') -> expr'
+                  Nothing         -> orig_expr
   where
     in_scope = {-#SCC "eta_expand:in-scopeX" #-}
                mkInScopeSet (exprFreeVars orig_expr)
 
-etaExpandAT :: InScopeSet -> SafeArityType -> CoreExpr -> CoreExpr
+etaExpandAT :: InScopeSet -> SafeArityType -> CoreExpr
+            -> Maybe (SafeArityType, CoreExpr)
+-- (etaExpandAT in_scope at e) eta-expands `e` to match `at`, returning
+--    Nothing       if it could not add any value lambdas
+--    Just (at',e') if it could; e' has as many value lambdas as at',
+--                  which is `at`, perhaps trimmed
+-- We may get less than we asked for because of representation polymorphism;
+-- see (AIB2) in Note [Arity invariants for bindings].
 -- See Note [Eta expansion with ArityType]
 --
 -- We pass in the InScopeSet from the simplifier to avoid recomputing
 -- it here, which can be jolly expensive if the casts are big
 -- In #18223 it took 10% of compile time just to do the exprFreeVars!
 etaExpandAT in_scope at orig_expr
-  = eta_expand in_scope (arityTypeOneShots at) orig_expr
+  = case doEtaExpansion in_scope (arityTypeOneShots at) orig_expr of
+      Just (n, expr') -> Just (trimArityType n at, expr')
+      Nothing         -> Nothing
 
--- etaExpand arity e = res
--- Then 'res' has at least 'arity' lambdas at the top
---    possibly with a cast wrapped around the outside
+doEtaExpansion :: HasDebugCallStack => InScopeSet -> [OneShotInfo] -> CoreExpr
+               -> Maybe (Arity, CoreExpr)
+-- This is the main workhorse eta-expansion function
+-- (doEtaExpansion in_scope oss expr) returns (Just (n, e)), where e
+-- is an expression
+--      (\a b c. expr') |> co
+-- with one manifest value lambda for each element of `oss`, all possibly
+-- wrapped in an outer cast; and n is the number of value lambdas.
+--
+-- But
+--  * It may return fewer value lambdas than `oss` asks for, because of
+--    representation polymorphism; see (AIB2) in
+--    Note [Arity invariants for bindings]
+--  * It returns Nothing if it adds no value lambdas at all; e.g. if
+--    `expr` already has enough lambdas
+--
+-- Why `one_shots` rather than just an arity?
 -- See Note [Eta expansion with ArityType]
 --
--- etaExpand deals with for-alls. For example:
---              etaExpand 1 E
--- where  E :: forall a. a -> a
+-- doEtaExpansion deals with for-alls. For example:
+--              doEtaExpansion [os] e
+-- where  e :: forall a. a -> a
 -- would return
---      (/\b. \y::a -> E b y)
+--      (/\b. \y::a -> e b y)
+--
+-- Requires precondition (EE): length oss <= typeArity (exprType expr)
+-- Reason: `oss` says how much we want to eta-expand, but we can't
+--         eta-expand beyond `typeArity` of the expression
 
-eta_expand :: InScopeSet -> [OneShotInfo] -> CoreExpr -> CoreExpr
-eta_expand in_scope one_shots (Cast expr co)
-  = mkCast (eta_expand in_scope one_shots expr) co
-    -- This mkCast is important, because eta_expand might return an
+doEtaExpansion in_scope one_shots (Cast expr co)
+  | one_shots `lengthAtMost` typeArity (coercionLKind co)
+    -- This `lengthAtMost` test ensures that precondition (EE) holds for
+    -- the recursive call.  Consider
+    --     doEtaExpansion [o1,o2,o3] ((\b s. blah) |> co)
+    --     where co :: (Bool -> F Int -> F Int) ~R# (Bool -> F Int -> N)
+    --           F is a type family, and N is a newtype for (Int -> Int)
+    -- Then we must not strip off `co` and try to expand (\b s. blah) to
+    -- arity 3; instead we fall through to the general case, which works
+    -- from the type of the whole expression (test T28287a)
+  = case doEtaExpansion in_scope one_shots expr of
+      Just (n, expr') -> Just (n, mkCast expr' co)
+      Nothing         -> Nothing
+    -- This mkCast is important, because doEtaExpansion might return an
     -- expression with a cast at the outside; and tryCastWorkerWrapper
     -- asssumes that we don't have nested casts. Makes a difference
     -- in compile-time for T18223
 
-eta_expand in_scope one_shots orig_expr
-  = go in_scope one_shots [] orig_expr
+-- The `collectBinders` strips off existing lambdas before handing off to mkEtaWW
+-- This is entirely to avoid spending time cloning binders and substituting
+-- when there is actually nothing to do.  We only look past a cast at
+-- the very top (see the doEtaExpansion equation above); we do not attempt to move
+-- casts in the middle of a group of lambdas.  If we find one, we just
+-- hand off to mkEtaWW.  The Simplifier's `rebuildLam` moves casts
+-- outwards anyway (controlled by `sm_cast_swizzle`), so we don't expect
+-- to see lambdas and casts interleaved; and swizzling is complicated
+-- see Note [Casts and lambdas] esp (CLS2) in GHC.Core.Opt.Simplify.Utils
+--
+-- We do nothing special for ticks at the moment:
+-- see Note [Eta expansion and SCCs]
+
+doEtaExpansion in_scope one_shots orig_expr
+  | null body_oss || not (any isId eta_bndrs)
+  = Nothing  -- No useful eta-expansion
+
+  | otherwise
+  = assertPpr (one_shots `lengthAtMost` typeArity (exprType orig_expr))
+        (vcat [ text "one_shots:" <+> ppr one_shots
+              , text "type:" <+> ppr (exprType orig_expr)
+              , text "expr:" <+> ppr orig_expr ]) $
+    Just (achieved_arity, eta_expanded_expr)
   where
-      -- Strip off existing lambdas and casts before handing off to mkEtaWW
-      -- This is mainly to avoid spending time cloning binders and substituting
-      -- when there is actually nothing to do.  It's slightly awkward to deal
-      -- with casts here, apart from the topmost one, and they are rare, so
-      -- if we find one we just hand off to mkEtaWW anyway
-      -- Note [Eta expansion and SCCs]
-    go _ [] _ _ = orig_expr  -- Already has the specified arity; no-op
+    (top_bndrs, body) = collectBinders orig_expr
+    body_oss          = drop (count isId top_bndrs) one_shots
+    body_ty           = exprType body
+    in_scope_body     = extendInScopeSetList in_scope top_bndrs
 
-    go in_scope oss@(_:oss1) vs (Lam v body)
-      | isTyVar v = go (in_scope `extendInScopeSet` v) oss  (v:vs) body
-      | otherwise = go (in_scope `extendInScopeSet` v) oss1 (v:vs) body
+    eta_expanded_expr = retick $
+                        etaInfoAbs top_eis $
+                        etaInfoApp in_scope' sbody eis
 
-    go in_scope oss rev_vs expr
-      = -- pprTrace "ee" (
-        --    vcat [ text "top_bndrs:" <+> ppr top_bndrs
-        --         , text "top-eis:" <+> ppr top_eis
-        --         , text "eis:" <+> ppr eis]) $
-        retick $
-        etaInfoAbs top_eis $
-        etaInfoApp in_scope' sexpr eis
-      where
-          (in_scope', eis@(EI eta_bndrs mco))
-                    = mkEtaWW oss (ppr orig_expr) in_scope (exprType expr)
-          top_bndrs = reverse rev_vs
-          top_eis   = EI (top_bndrs ++ eta_bndrs) (mkPiMCos top_bndrs mco)
+    (in_scope', eis@(EI eta_bndrs mco)) = mkEtaWW body_oss (ppr orig_expr) in_scope_body body_ty
+    all_bndrs      = top_bndrs ++ eta_bndrs
+    achieved_arity = count isId all_bndrs
+    top_eis        = EI all_bndrs (mkPiMCos top_bndrs mco)
 
-          -- Find ticks behind type apps.
-          -- See Note [Eta expansion and source notes]
-          -- I don't really understand this code SLPJ May 21
-          (expr', args) = collectArgs expr
-          (ticks, expr'') = stripTicksTop tickishFloatable expr'
-          sexpr = mkApps expr'' args
-          retick expr = foldr mkTickCpe expr ticks
-            -- Defensive programming: use 'mkTickCpe' instead of 'mkTick',
-            -- as this code can be called by Core Prep.
-            --
-            -- See Note [mkTick breaks ANF] in GHC.CoreToStg.Prep
+    -- Find ticks behind type apps.
+    -- See Note [Eta expansion and source notes]
+    -- I don't really understand this code SLPJ May 21
+    (body', args)   = collectArgs body
+    (ticks, body'') = stripTicksTop tickishFloatable body'
+    sbody           = mkApps body'' args
+    retick expr = foldr mkTickCpe expr ticks
+      -- Defensive programming: use 'mkTickCpe' instead of 'mkTick',
+      -- as this code can be called by Core Prep.
+      -- See Note [mkTick breaks ANF] in GHC.CoreToStg.Prep
+
 
 {- *********************************************************************
 *                                                                      *
@@ -2105,7 +2254,7 @@ eta_expand in_scope one_shots orig_expr
 {- Note [The EtaInfo mechanism]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 Suppose we have (e :: ty) and we want to eta-expand it to arity N.
-This what eta_expand does.  We do it in two steps:
+This what doEtaExpansion does.  We do it in two steps:
 
 1.  mkEtaWW: from 'ty' and 'N' build a EtaInfo which describes
     the shape of the expansion necessary to expand to arity N.
@@ -2299,9 +2448,11 @@ etaInfoAbs (EI bs mco) expr = (mkLams bs expr) `mkCastMCo` mkSymMCo mco
 --          of a core lambda (\b1...\bn. body)
 mkEtaWW
   :: [OneShotInfo]
-  -- ^ How many value arguments to eta-expand
+  -- ^ How many value arguments to eta-expand.  We may produce fewer,
+  -- if we meet a representation-polymorphic arrow; see the
+  -- "Function types" case of `go`
   -> SDoc
-  -- ^ The pretty-printed original expression, for warnings.
+  -- ^ The pretty-printed original expression, for the panic message
   -> InScopeSet
   -- ^ A super-set of the free vars of the expression to eta-expand.
   -> Type
@@ -2319,8 +2470,9 @@ mkEtaWW orig_oss ppr_orig_expr in_scope orig_ty
        -> [OneShotInfo]      -- Number of value args to expand to
        -> Subst -> Type   -- We are really looking at subst(ty)
        -> (InScopeSet, EtaInfo)
-    -- (go [o1,..,on] subst ty) = (in_scope, EI [b1,..,bn] co)
-    --    co :: subst(ty) ~ b1_ty -> ... -> bn_ty -> tr
+    -- (go [o1,..,on] subst ty) = (in_scope, EI [b1,..,bm] co)
+    --    co :: subst(ty) ~ b1_ty -> ... -> bm_ty -> tr
+    -- Usually m=n, but m<n if we meet a representation-polymorphic arrow
 
     go _ [] subst _
        ----------- Done!  No more expansion needed
@@ -2339,22 +2491,27 @@ mkEtaWW orig_oss ppr_orig_expr in_scope orig_ty
 
        ----------- Function types  (t1 -> t2)
        | Just (_af, mult, arg_ty, res_ty) <- splitFunTy_maybe ty
-       , typeHasFixedRuntimeRep arg_ty
-          -- See Note [Representation polymorphism invariants] in GHC.Core
-          -- See also test case typecheck/should_run/EtaExpandLevPoly
+       = if typeHasFixedRuntimeRep arg_ty
+            -- See Note [Representation polymorphism invariants] in GHC.Core
+            -- See also test case typecheck/should_run/EtaExpandLevPoly
 
-       , (subst', eta_id) <- freshEtaId n subst (Scaled mult arg_ty)
-          -- Avoid free vars of the original expression
+         then let (subst', eta_id) = freshEtaId n subst (Scaled mult arg_ty)
+                     -- freshEtaId: avoid free vars of the original expression
+                  eta_id' = eta_id `setIdOneShotInfo` one_shot
+                  !(in_scope, EI bs mco) = go (n+1) oss1 subst' res_ty
+              in  (in_scope, EI (eta_id' : bs) (mkFunResMCo eta_id' mco))
 
-       , let eta_id' = eta_id `setIdOneShotInfo` one_shot
-       , (in_scope, EI bs mco) <- go (n+1) oss1 subst' res_ty
-       = (in_scope, EI (eta_id' : bs) (mkFunResMCo eta_id' mco))
+         else -- Rare case: we cannot make a lambda binder whose type does
+              -- not have a fixed runtime representation, so stop expanding,
+              -- quietly. See (AIB2) in Note [Arity invariants for bindings]
+              -- Test case: typecheck/should_run/EtaExpandLevPoly
+              (substInScopeSet subst, EI [] MRefl)
 
        ----------- Newtypes
        -- Given this:
        --      newtype T = MkT ([T] -> Int)
        -- Consider eta-expanding this
-       --      eta_expand 1 e T
+       --      doEtaExpansion 1 e T
        -- We want to get
        --      coerce T (\x::[T] -> (coerce ([T]->Int) e) x)
        | Just (co, ty') <- topNormaliseNewType_maybe ty
@@ -2367,16 +2524,14 @@ mkEtaWW orig_oss ppr_orig_expr in_scope orig_ty
          -- mco :: subst(ty') ~ b1_ty -> ... -> bn_ty -> tr
        = (in_scope, EI bs (mkTransMCoR co' mco))
 
-       | otherwise       -- We have an expression of arity > 0,
-                         -- but its type isn't a function, or a binder
-                         -- does not have a fixed runtime representation
-       = warnPprTrace True "mkEtaWW" ((ppr orig_oss <+> ppr orig_ty) $$ ppr_orig_expr)
-         (substInScopeSet subst, EI [] MRefl)
-        -- This *can* legitimately happen:
-        -- e.g.  coerce Int (\x. x) Essentially the programmer is
-        -- playing fast and loose with types (Happy does this a lot).
-        -- So we simply decline to eta-expand.  Otherwise we'd end up
-        -- with an explicit lambda having a non-function type
+       | otherwise       -- We have been asked for more arity than the type exposes:
+                         -- its type isn't a function
+       = pprPanic "mkEtaWW" ((ppr orig_oss <+> ppr orig_ty) $$ ppr_orig_expr)
+         -- This used to happen (giving up with a warning) for a
+         -- non-function type, e.g.   coerce Int (\x. x)
+         -- Happy does this a lot (#28287).  But now callers trim to
+         -- `typeArity` (using `trimArityType`), so we should never get here.
+         -- See (AIB2) in Note [Arity invariants for bindings]
 
 mkEtaForAllMCo :: ForAllTyBinder -> Type -> MCoercion -> MCoercion
 mkEtaForAllMCo (Bndr tcv vis) ty mco

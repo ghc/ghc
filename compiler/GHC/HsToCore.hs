@@ -602,37 +602,39 @@ subsequent transformations could fire.
 
 Note [Patching magic definitions]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-We sometimes need to have access to defined Ids in pure contexts. Usually, we
-simply "wire in" these entities, as we do for types in GHC.Builtin.WiredIn.Types and for Ids
-in GHC.Types.Id.Make. See Note [Wired-in Ids] in GHC.Types.Id.Make.
+We sometimes need to have access to defined Ids in pure contexts. Usually, we simply
+"wire in" these entities, as we do for types in GHC.Builtin.WiredIn.Types and for
+Ids in GHC.Types.Id.Make. See Note [Wired-in Ids] in GHC.Types.Id.Make. However,
 
-However, it is sometimes *much* easier to define entities in Haskell,
-even if we need pure access; note that wiring-in an Id requires all
-entities used in its definition *also* to be wired in, transitively
-and recursively.  This can be a huge pain.  The little trick
-documented here allows us to have the best of both worlds.
-(This has been improved with the new known-occ/keys work.
- See Note [Overview of known entities] in GHC.Builtin.)
+  it is sometimes *much* easier to define entities in Haskell, even if we need
+  pure access; note that wiring-in an Id requires all entities used in its
+  definition *also* to be wired in, transitively and recursively.  This can be a
+  huge pain.
 
-Motivating example: unsafeCoerce#. See [Wiring in unsafeCoerce#] for the
-details.
-
-The trick is to
+So, for the Ids listed in `magicDefns` (currently only `unsafeCoerce#`),
+we do the following:
 
 * Define the known-key Id in a library module, with a stub definition,
      unsafeCoerce# :: ..a suitable type signature..
-     unsafeCoerce# = error "urk"
+     unsafeCoerce# = error "GHC internal error: unsafeCoerce# not unfolded"
 
-* Magically over-write its RHS here in the desugarer, in
-  patchMagicDefns.  This update can be done with full access to the
-  DsM monad, and hence, dsLookupGlobal. We thus do not have to wire in
-  all the entities used internally, a potentially big win.
+* Magically give the Id its real definition here in the desugarer, in
+  `patchMagicDefns`, as a /compulsory unfolding/.  This update can be done
+  with full access to the DsM monad, and hence, `dsLookupGlobal`. We thus
+  do not have to wire in all the entities used internally, a potentially
+  big win.
 
   This step should not change the Name or type of the Id.
 
+  We leave the stub RHS as the RHS of the binding: since the Id has a
+  compulsory unfolding, every occurrence is inlined, so the binding itself
+  is never used.
+
 Because an Id stores its unfolding directly (as opposed to in the second
-component of a (Id, CoreExpr) pair), the patchMagicDefns function returns
+component of a (Id, CoreExpr) pair), the `patchMagicDefns` function returns
 a new Id to use.
+
+See also Note [Overview of known entities] in GHC.Builtin.
 
 Here are the moving parts:
 
@@ -689,6 +691,16 @@ Wrinkle: see Note [Always expose compulsory unfoldings] in GHC.Iface.Tidy
 -}
 
 
+magicDefns :: [(KnownKey,    Id -> CoreExpr     -- old Id and RHS
+                          -> DsM (Id, CoreExpr) -- new Id and RHS
+               )]
+magicDefns = [ (unsafeCoercePrimIdKey, mkUnsafeCoercePrimPair) ]
+    -- Currently, `unsafeCoerce#` is the only defn in `magicDefns`.
+    -- See [Wiring in unsafeCoerce#] for the details.
+
+magicDefnsEnv :: UniqFM KnownKey (Id -> CoreExpr -> DsM (Id, CoreExpr))
+magicDefnsEnv = listToUFM magicDefns
+
 -- Postcondition: the returned Ids are in one-to-one correspondence as the
 -- input Ids; each returned Id has the same type as the passed-in Id.
 -- See Note [Patching magic definitions]
@@ -714,14 +726,6 @@ patchMagicDefn orig_pair@(orig_id, orig_rhs)
        ; return magic_pair }
   | otherwise
   = return orig_pair
-
-magicDefns :: [(KnownKey,    Id -> CoreExpr     -- old Id and RHS
-                      -> DsM (Id, CoreExpr) -- new Id and RHS
-               )]
-magicDefns = [ (unsafeCoercePrimIdKey, mkUnsafeCoercePrimPair) ]
-
-magicDefnsEnv :: UniqFM KnownKey (Id -> CoreExpr -> DsM (Id, CoreExpr))
-magicDefnsEnv = listToUFM magicDefns
 
 -- | Find if the current module defines any magic names
 moduleHasMagicDefn :: DsM Bool
@@ -798,14 +802,21 @@ mkUnsafeCoercePrimPair _old_id old_expr
 
 
              info = noCafIdInfo `setInlinePragInfo` alwaysInlinePragma
-                                `setUnfoldingInfo` mkCompulsoryUnfolding rhs
-                                `setArityInfo`     arity
+                                `setUnfoldingInfo`  mkCompulsoryUnfolding rhs
+                                `setArityInfo`      arity
 
              ty = mkSpecForAllTys [ runtimeRep1TyVar, runtimeRep2TyVar
                                   , openAlphaTyVar, openBetaTyVar ] $
                   mkVisFunTyMany openAlphaTy openBetaTy
 
-             arity = 1
+             -- Set arity to 0, because the RHS of the binding is the stub
+             -- (see Note [Patching magic definitions]), which has arity 0.
+             -- Also its argument is representation-polymorphic, so it cannot
+             -- be eta-expanded; see (AIB2) in Note [Arity invariants for
+             -- bindings] in GHC.Core.Opt.Arity.  It doesn't matter that
+             -- unsafeCoerce# has arity 0 because it is inlined compulsorily
+             -- in any case.
+             arity = 0
 
              concs = mkRepPolyIdConcreteTyVars
                      [((mkTyVarTy openAlphaTyVar, mkArgPos 1 Top), runtimeRep1TyVar)]

@@ -10,6 +10,10 @@ data G a where
 
 -- tests that we don't eta-expand functions that are representation-polymorphic
 -- see CoreArity.mkEtaWW
+--
+-- foo = /\(a::RuntimeRep) (b::TYPE a).
+--       \(g::G a). case g of { MkG (co :: a ~ TupleRep [..]) ->
+--                  (\(x::(b |> TYPE co)::TYPE (Tuple. x)
 foo :: forall a (b :: TYPE a). G a -> b -> b
 foo MkG = (\x -> x) :: forall (c :: TYPE (TupleRep [BoxedRep Lifted, IntRep])). c -> c
 
