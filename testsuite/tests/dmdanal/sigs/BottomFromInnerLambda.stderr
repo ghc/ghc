@@ -6,8 +6,8 @@ BottomFromInnerLambda.f: <1!P(S)><1!P(S)>b
 
 
 ==================== Cpr signatures ====================
-BottomFromInnerLambda.expensive: 1
-BottomFromInnerLambda.f: b
+BottomFromInnerLambda.expensive: \1.1
+BottomFromInnerLambda.f: \2.b
 
 
 

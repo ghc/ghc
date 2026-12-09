@@ -20,7 +20,7 @@ T24124.testFun1
      -> GHC.Internal.Prim.State# GHC.Internal.Prim.RealWorld
      -> (# GHC.Internal.Prim.State# GHC.Internal.Prim.RealWorld,
            T24124.StrictPair a b #)
-[GblId, Arity=3, Str=<L><L><L>, Cpr=1, Unf=OtherCon []] =
+[GblId, Arity=3, Str=<L><L><L>, Cpr=\3.1, Unf=OtherCon []] =
     {} \r [x y void]
         case x of testFun1_sat {
         __DEFAULT ->
@@ -38,7 +38,7 @@ T24124.testFun1
 T24124.testFun
   :: forall a b.
      a -> b -> GHC.Internal.Types.IO (T24124.StrictPair a b)
-[GblId, Arity=3, Str=<L><L><L>, Cpr=1, Unf=OtherCon []] =
+[GblId, Arity=3, Str=<L><L><L>, Cpr=\3.1, Unf=OtherCon []] =
     {} \r [eta eta void]
         T24124.testFun1 eta eta GHC.Internal.Prim.void#;
 

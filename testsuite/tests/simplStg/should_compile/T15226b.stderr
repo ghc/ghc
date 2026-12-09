@@ -14,7 +14,7 @@ T15226b.bar1
      -> GHC.Internal.Prim.State# GHC.Internal.Prim.RealWorld
      -> (# GHC.Internal.Prim.State# GHC.Internal.Prim.RealWorld,
            T15226b.Str (GHC.Internal.Maybe.Maybe a) #)
-[GblId, Arity=2, Str=<L><L>, Cpr=1(, 1), Unf=OtherCon []] =
+[GblId, Arity=2, Str=<L><L>, Cpr=\2.1(, 1), Unf=OtherCon []] =
     {} \r [x void]
         case x of bar1_sat {
         __DEFAULT ->
@@ -29,7 +29,7 @@ T15226b.bar
   :: forall a.
      GHC.Internal.Maybe.Maybe a
      -> GHC.Internal.Types.IO (T15226b.Str (GHC.Internal.Maybe.Maybe a))
-[GblId, Arity=2, Str=<L><L>, Cpr=1(, 1), Unf=OtherCon []] =
+[GblId, Arity=2, Str=<L><L>, Cpr=\2.1(, 1), Unf=OtherCon []] =
     {} \r [eta void] T15226b.bar1 eta GHC.Internal.Prim.void#;
 
 

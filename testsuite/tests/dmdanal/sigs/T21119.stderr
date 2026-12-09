@@ -13,9 +13,9 @@ T21119.throwIndexError: <MP(1C(1,L))><MA><L><L><L>x
 T21119.$fMyShowInt:
 T21119.$fMyShowTuple2:
 T21119.get:
-T21119.getIO: 1
-T21119.indexError: b
-T21119.throwIndexError: b
+T21119.getIO: \4.1
+T21119.indexError: \4.b
+T21119.throwIndexError: \5.b
 
 
 

@@ -110,7 +110,7 @@ f [InlPrag=[2]] :: X () -> Int -> Int
 [GblId,
  Arity=2,
  Str=<1L><1!P(L)>,
- Cpr=1,
+ Cpr=\2.1,
  Unf=Unf{Src=StableSystem, TopLvl=True,
          Value=True, ConLike=True, WorkFree=True, Expandable=True,
          Guidance=ALWAYS_IF(arity=2,unsat_ok=True,boring_ok=False)}]

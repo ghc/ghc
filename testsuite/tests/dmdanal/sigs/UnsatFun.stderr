@@ -11,13 +11,13 @@ UnsatFun.h3: <1C(1,A)>
 
 
 ==================== Cpr signatures ====================
-UnsatFun.f: b
+UnsatFun.f: \2.b
 UnsatFun.g:
 UnsatFun.g':
-UnsatFun.g3: 1
+UnsatFun.g3: \1.1
 UnsatFun.h:
 UnsatFun.h2:
-UnsatFun.h3: 1
+UnsatFun.h3: \1.1
 
 
 
