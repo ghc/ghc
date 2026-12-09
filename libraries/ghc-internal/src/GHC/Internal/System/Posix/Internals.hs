@@ -326,20 +326,10 @@ tcSetAttr fd fun =
         -- in its terminal flags (try it...).  This function provides a
         -- wrapper which temporarily blocks SIGTTOU around the call, making it
         -- transparent.
-        allocaBytes sizeof_sigset_t $ \ p_sigset ->
-          allocaBytes sizeof_sigset_t $ \ p_old_sigset -> do
-             throwErrnoIfMinus1_ "sigemptyset" $
-                 c_sigemptyset p_sigset
-             throwErrnoIfMinus1_ "sigaddset" $
-                 c_sigaddset   p_sigset const_sigttou
-             throwErrnoIfMinus1_ "sigprocmask" $
-                 c_sigprocmask const_sig_block p_sigset p_old_sigset
-             r <- fun p_tios  -- do the business
-             throwErrnoIfMinus1Retry_ "tcSetAttr" $
-                 c_tcsetattr fd const_tcsanow p_tios
-             throwErrnoIfMinus1_ "sigprocmask" $
-                 c_sigprocmask const_sig_setmask p_old_sigset nullPtr
-             return r
+        r <- fun p_tios  -- do the business
+        throwErrnoIfMinus1Retry_ "tcSetAttr" $
+            c_tcsetattr_mask_sigttou fd const_tcsanow p_tios
+        return r
 
 foreign import ccall unsafe "HsBase.h __hscore_get_saved_termios"
    get_saved_termios :: CInt -> IO (Ptr CTermios)
@@ -604,6 +594,8 @@ foreign import javascript unsafe "h$base_tcgetattr"
    c_tcgetattr :: CInt -> Ptr CTermios -> IO CInt
 foreign import javascript unsafe "h$base_tcsetattr"
    c_tcsetattr :: CInt -> CInt -> Ptr CTermios -> IO CInt
+foreign import javascript unsafe "h$base_tcsetattr"
+   c_tcsetattr_mask_sigttou :: CInt -> CInt -> Ptr CTermios -> IO CInt
 foreign import javascript interruptible "h$base_utime"
    c_utime :: CString -> Ptr CUtimbuf -> IO CInt
 foreign import javascript interruptible "h$base_waitpid"
@@ -882,8 +874,8 @@ foreign import capi unsafe "signal.h sigaddset"
 -- specified by Posix. pthread_sigmask() is specified to be per-thread.
 --
 -- Masking signals this way is generally not effective in a multi-threaded
--- process. 'tcSetAttr' is an exception: tcsetattr() checks the mask of the
--- calling thread for SIGTTOU.
+-- process. Also, unless the Haskell thread is bound, it can continue on a
+-- different OS thread after this call, with a different mask.
 -- See Note [pthread_sigmask and the ineffectiveness of masking signals]
 foreign import ccall unsafe "HsBase.h __hscore_pthread_sigmask"
    c_sigprocmask :: CInt -> Ptr CSigset -> Ptr CSigset -> IO CInt
@@ -897,6 +889,9 @@ c_tcgetattr _ _ = ioError (ioeSetLocation unsupportedOperation "tcgetattr")
 c_tcsetattr :: CInt -> CInt -> Ptr CTermios -> IO CInt
 c_tcsetattr _ _ _ = ioError (ioeSetLocation unsupportedOperation "tcsetattr")
 
+c_tcsetattr_mask_sigttou :: CInt -> CInt -> Ptr CTermios -> IO CInt
+c_tcsetattr_mask_sigttou = c_tcsetattr
+
 #else
 
 -- capi is required at least on Android
@@ -906,6 +901,9 @@ foreign import capi unsafe "HsBase.h tcgetattr"
 -- capi is required at least on Android
 foreign import capi unsafe "HsBase.h tcsetattr"
    c_tcsetattr :: CInt -> CInt -> Ptr CTermios -> IO CInt
+
+foreign import ccall unsafe "HsBase.h __hscore_tcsetattr_mask_sigttou"
+   c_tcsetattr_mask_sigttou :: CInt -> CInt -> Ptr CTermios -> IO CInt
 
 #endif
 
