@@ -92,22 +92,51 @@ static void  initMBlock(void *mblock, uint32_t node);
   coalesce in O(1) time.  Every free bgroup must have its head and tail
   bdescrs initialised, the rest don't matter.
 
-  We keep the free list in buckets, using a heap-sort strategy.
-  Bucket N contains blocks with sizes 2^N - 2^(N+1)-1.  The list of
-  blocks in each bucket is doubly-linked, so that if a block is
-  coalesced we can easily remove it from its current free list.
+  We keep the free list in buckets, one per group size (see Note [Free
+  list buckets]).  The list of blocks in each bucket is doubly-linked,
+  so that if a block is coalesced we can easily remove it from its
+  current free list.
 
-  To allocate a new block of size S, grab a block from bucket
-  log2ceiling(S) (i.e. log2() rounded up), in which all blocks are at
-  least as big as S, and split it if necessary.  If there are no
-  blocks in that bucket, look at bigger buckets until a block is found
-  Allocation is therefore O(logN) time.
+  To allocate a new block of size S, we find the first bucket of appropirate
+  size, and grab the first block group.
+  If the bucket has no entries we look at the next largest bucket. If no bucket
+  has one we create a new group from a new megablock, splitting the megablock.
 
   To free a block:
     - coalesce it with neighbours.
     - remove coalesced neighbour(s) from free list(s)
-    - add the new (coalesced) block to the front of the appropriate
-      bucket, given by log2(S) where S is the size of the block.
+    - add the new (coalesced) block to the front of the relevant bucket.
+
+  Note [Free list buckets]
+  ~~~~~~~~~~~~~~~~~~~~~~~~
+  How do we ensure we can quickly *insert* and *take* a free block of any
+  size? The simplest solution is one bucket of blocks for every possible size.
+  And this is exactly what we do for block groups smaller than one megablock.
+
+  The alternative would be to keep buckets of mixed size and use something clever
+  to make fast loopup possible. The most likely one being a skip list. But given
+  that we currently have less than 256 sizes it's easier to simple maintain
+  distinct lists for every size.
+
+  Block groups are per node and live in free_list[node][<bucket>].
+  The free_list only holds groups smaller than a megablock, so anything large goes
+  on the mblock list instead.
+
+  free_list_occupied[node] is a (multi word) bitmask with one bit per bucket to
+  avoid traversing the list of buckets in the case of only few being available.
+  Only initBlockAllocator(), free_list_insert() and free_list_remove()
+  change free_list, and they keep the bitmap in sync.
+
+  NB: We used to group block sizes into buckets. This meant if we were looking for
+  say 100 blocks we would look for the next bucket that guarantees blocks are
+  >= the required size, with buckets being sized by 2^i.
+  This meant if we allocated a block group from a fresh block group we would
+  first create a 100 block group for use. Once it was freed it would go onto the
+  >= 64 blocks bucket. And the next request would land in the >= 128 bucket again
+  potentially cascadind into a new megablock being carved up. Causing terrible
+  fragmentation in #24577.
+
+
 
   Free is O(1).
 
@@ -155,20 +184,21 @@ static void  initMBlock(void *mblock, uint32_t node);
 
   --------------------------------------------------------------------------- */
 
-// free_list[i] contains blocks that are at least size 2^i, and at
-// most size 2^(i+1) - 1.
-//
-// To find the free list in which to place a block, use log_2(size).
-// To find a free block of the right size, use log_2_ceil(size).
-//
-// The largest free list (free_list[NUM_FREE_LISTS-1]) needs to contain sizes
-// from half a megablock up to (but not including) a full megablock.
 
-#define NUM_FREE_LISTS (MBLOCK_SHIFT-BLOCK_SHIFT)
+//If block size/blocks per mblock increases we might need to reconsider the
+//approach in Note [Free list buckets], but for now one list per sub-mblock size.
+#define NUM_FREE_LISTS BLOCKS_PER_MBLOCK
+// We keep a bitmask marking which sizes are free.
+#define FREE_LIST_WORDS     ((NUM_FREE_LISTS / BITS_IN(StgWord)) + 1)
+#define FREE_LIST_WORD(n)   ((n) / BITS_IN(StgWord))
+#define FREE_LIST_BIT(n)    ((StgWord)1 << ((n) % BITS_IN(StgWord)))
+
+#define FREE_LIST_BUCKET(n) ((n)-1) // size 1 lives in bucket 0
 
 // In THREADED_RTS mode, the free list is protected by sm_mutex.
 
 static bdescr *free_list[MAX_NUMA_NODES][NUM_FREE_LISTS];
+static StgWord free_list_occupied[MAX_NUMA_NODES][FREE_LIST_WORDS];
 static bdescr *free_mblock_list[MAX_NUMA_NODES];
 
 // For avoiding quadratic runtime performance when freeing a large number of
@@ -198,6 +228,9 @@ void initBlockAllocator(void)
     for (node = 0; node < MAX_NUMA_NODES; node++) {
         for (i=0; i < NUM_FREE_LISTS; i++) {
             free_list[node][i] = NULL;
+        }
+        for (i=0; i < FREE_LIST_WORDS; i++) {
+            free_list_occupied[node][i] = 0;
         }
         free_mblock_list[node] = NULL;
         n_alloc_blocks_by_node[node] = 0;
@@ -264,39 +297,49 @@ initGroup(bdescr *head)
 }
 
 #if SIZEOF_VOID_P == SIZEOF_LONG
-#define CLZW(n) (__builtin_clzl(n))
+#define CTZW(n) (__builtin_ctzl(n))
 #else
-#define CLZW(n) (__builtin_clzll(n))
+#define CTZW(n) (__builtin_ctzll(n))
 #endif
 
-// log base 2 (floor), needs to support up to (2^NUM_FREE_LISTS)-1
-STATIC_INLINE uint32_t
-log_2(W_ n)
-{
-    ASSERT(n > 0 && n < (1<<NUM_FREE_LISTS));
-    return CLZW(n) ^ (sizeof(StgWord)*8 - 1);
-    // generates good code on x86.  __builtin_clz() compiles to bsr+xor, but
-    // we want just bsr, so the xor here cancels out gcc's xor.
-}
-
-// log base 2 (ceiling), needs to support up to (2^NUM_FREE_LISTS)-1
-STATIC_INLINE uint32_t
-log_2_ceil(W_ n)
-{
-    ASSERT(n > 0 && n < (1<<NUM_FREE_LISTS));
-    uint32_t r = log_2(n);
-    return (n & (n-1)) ? r+1 : r;
-}
-
+// See Note [Free list buckets].
 STATIC_INLINE void
 free_list_insert (uint32_t node, bdescr *bd)
 {
-    uint32_t ln;
+    W_ n = bd->blocks;
 
-    ASSERT(bd->blocks < BLOCKS_PER_MBLOCK);
-    ln = log_2(bd->blocks);
+    ASSERT(n > 0 && n < NUM_FREE_LISTS);
+    dbl_link_onto(bd, &free_list[node][FREE_LIST_BUCKET(n)]);
+    free_list_occupied[node][FREE_LIST_WORD(n)] |= FREE_LIST_BIT(n);
+}
 
-    dbl_link_onto(bd, &free_list[node][ln]);
+// See Note [Free list buckets].
+STATIC_INLINE void
+free_list_remove (uint32_t node, bdescr *bd)
+{
+    W_ n = bd->blocks;
+
+    ASSERT(n > 0 && n < NUM_FREE_LISTS);
+    dbl_link_remove(bd, &free_list[node][FREE_LIST_BUCKET(n)]);
+    if (free_list[node][FREE_LIST_BUCKET(n)] == NULL) {
+        free_list_occupied[node][FREE_LIST_WORD(n)] &= ~FREE_LIST_BIT(n);
+    }
+}
+
+// The smallest bucket size >= n that has free groups, or NUM_FREE_LISTS if there is none.
+STATIC_INLINE W_
+free_list_find (uint32_t node, W_ n)
+{
+    W_ w = FREE_LIST_WORD(n);
+    StgWord bits = free_list_occupied[node][w] & ~(FREE_LIST_BIT(n) - 1);
+
+    while (bits == 0) {
+        if (++w == FREE_LIST_WORDS) {
+            return NUM_FREE_LISTS;
+        }
+        bits = free_list_occupied[node][w];
+    }
+    return w * BITS_IN(StgWord) + CTZW(bits);
 }
 
 // After splitting a group, the last block of each group must have a
@@ -318,18 +361,17 @@ setup_tail (bdescr *bd)
 // Take a free block group bd, and split off a group of size n from
 // it.  Adjust the free list as necessary, and return the new group.
 static bdescr *
-split_free_block (bdescr *bd, uint32_t node, W_ n, uint32_t ln /* log_2_ceil(n) */)
+split_free_block (bdescr *bd, uint32_t node, W_ n)
 {
     bdescr *fg; // free group
 
     ASSERT(bd->blocks > n);
-    dbl_link_remove(bd, &free_list[node][ln]);
+    free_list_remove(node, bd);
     fg = bd + bd->blocks - n; // take n blocks off the end
     fg->blocks = n;
     bd->blocks -= n;
     setup_tail(bd);
-    ln = log_2(bd->blocks);
-    dbl_link_onto(bd, &free_list[node][ln]);
+    free_list_insert(node, bd);
     return fg;
 }
 
@@ -543,11 +585,7 @@ allocGroupOnNode (uint32_t node, W_ n)
 
     recordAllocatedBlocks(node, n);
 
-    ln = log_2_ceil(n);
-
-    while (ln < NUM_FREE_LISTS && free_list[node][ln] == NULL) {
-        ln++;
-    }
+    ln = free_list_find(node, n);
 
     // If no free blocks exist then allocate a new megablock and keep just a
     // chunk of it.
@@ -572,16 +610,16 @@ allocGroupOnNode (uint32_t node, W_ n)
         goto finish;
     }
 
-    bd = free_list[node][ln];
+    bd = free_list[node][FREE_LIST_BUCKET(ln)];
 
     if (bd->blocks == n)                // exactly the right size!
     {
-        dbl_link_remove(bd, &free_list[node][ln]);
+        free_list_remove(node, bd);
         initGroup(bd);
     }
     else if (bd->blocks >  n)            // block too big...
     {
-        bd = split_free_block(bd, node, n, ln);
+        bd = split_free_block(bd, node, n);
         ASSERT(bd->blocks == n);
         initGroup(bd);
     }
@@ -737,34 +775,21 @@ bdescr* allocGroup (W_ n)
 bdescr* allocLargeChunkOnNode (uint32_t node, W_ min, W_ max)
 {
     bdescr *bd;
-    StgWord ln, lnmax;
+    StgWord ln;
 
     if (min >= BLOCKS_PER_MBLOCK) {
         return allocGroupOnNode(node,max);
     }
 
-    ln = log_2_ceil(min);
-    lnmax = log_2_ceil(max);
-
-    while (ln < NUM_FREE_LISTS && ln < lnmax && free_list[node][ln] == NULL) {
-        ln++;
-    }
-    if (ln == NUM_FREE_LISTS || ln == lnmax) {
+    // Take the smallest free group of between min and max blocks, whole.  If
+    // there is none, allocGroupOnNode splits a larger group or a new megablock.
+    ln = free_list_find(node, min);
+    if (ln == NUM_FREE_LISTS || ln > max) {
         return allocGroupOnNode(node,max);
     }
-    bd = free_list[node][ln];
-
-    if (bd->blocks <= max)              // exactly the right size!
-    {
-        dbl_link_remove(bd, &free_list[node][ln]);
-        initGroup(bd);
-    }
-    else   // block too big...
-    {
-        bd = split_free_block(bd, node, max, ln);
-        ASSERT(bd->blocks == max);
-        initGroup(bd);
-    }
+    bd = free_list[node][FREE_LIST_BUCKET(ln)];
+    free_list_remove(node, bd);
+    initGroup(bd);
 
     recordAllocatedBlocks(node, bd->blocks);
 
@@ -959,7 +984,6 @@ free_deferred_mega_groups (uint32_t node)
 void
 freeGroup(bdescr *p)
 {
-  StgWord ln;
   uint32_t node;
 
   // not true in multithreaded GC:
@@ -1010,8 +1034,7 @@ freeGroup(bdescr *p)
           && RELAXED_LOAD(&next->free) == (P_)-1)
       {
           p->blocks += next->blocks;
-          ln = log_2(next->blocks);
-          dbl_link_remove(next, &free_list[node][ln]);
+          free_list_remove(node, next);
           if (p->blocks == BLOCKS_PER_MBLOCK)
           {
               free_mega_group(p);
@@ -1035,8 +1058,7 @@ freeGroup(bdescr *p)
       TSAN_ANNOTATE_BENIGN_RACE(&prev->free, "freeGroup");
       if (RELAXED_LOAD(&prev->free) == (P_)-1)
       {
-          ln = log_2(prev->blocks);
-          dbl_link_remove(prev, &free_list[node][ln]);
+          free_list_remove(node, prev);
           prev->blocks += p->blocks;
           if (prev->blocks >= BLOCKS_PER_MBLOCK)
           {
@@ -1308,24 +1330,27 @@ void
 checkFreeListSanity(void)
 {
     bdescr *bd, *prev;
-    StgWord ln, min;
+    StgWord ln;
     uint32_t node;
 
     for (node = 0; node < n_numa_nodes; node++) {
-        min = 1;
-        for (ln = 0; ln < NUM_FREE_LISTS; ln++) {
+        for (ln = 1; ln < NUM_FREE_LISTS; ln++) {
             IF_DEBUG(block_alloc,
                      debugBelch("free block list [%" FMT_Word "]:\n", ln));
 
+            ASSERT(((free_list_occupied[node][FREE_LIST_WORD(ln)]
+                     & FREE_LIST_BIT(ln)) != 0)
+                   == (free_list[node][FREE_LIST_BUCKET(ln)] != NULL));
+
             prev = NULL;
-            for (bd = free_list[node][ln]; bd != NULL; prev = bd, bd = bd->link)
+            for (bd = free_list[node][FREE_LIST_BUCKET(ln)]; bd != NULL; prev = bd, bd = bd->link)
             {
                 IF_DEBUG(block_alloc,
                          debugBelch("group at %p, length %ld blocks\n",
                                     bd->start, (long)bd->blocks));
                 ASSERT(bd->free == (P_)-1);
                 ASSERT(bd->blocks > 0 && bd->blocks < BLOCKS_PER_MBLOCK);
-                ASSERT(bd->blocks >= min && bd->blocks <= (min*2 - 1));
+                ASSERT(bd->blocks == ln);
                 ASSERT(bd->link != bd); // catch easy loops
                 ASSERT(bd->node == node);
 
@@ -1345,7 +1370,6 @@ checkFreeListSanity(void)
                     }
                 }
             }
-            min = min << 1;
         }
 
         prev = NULL;
@@ -1444,7 +1468,7 @@ void clear_free_list(void) {
             clear_blocks(bd);
         }
 
-        for (int ln = 0; ln < NUM_FREE_LISTS; ++ln) {
+        for (uint32_t ln = 0; ln < NUM_FREE_LISTS; ++ln) {
             for (bdescr *bd = free_list[node][ln]; bd != NULL; bd = bd->link) {
                 clear_blocks(bd);
             }
