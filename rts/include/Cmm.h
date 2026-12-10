@@ -748,7 +748,13 @@
 #define TICK_SLOW_CALL_PAP_TOO_MANY()   TICK_BUMP(SLOW_CALL_PAP_TOO_MANY_ctr)
 
 #define TICK_SLOW_CALL_fast_v16()       TICK_BUMP(SLOW_CALL_fast_v16_ctr)
+#define TICK_SLOW_CALL_fast_v32()       TICK_BUMP(SLOW_CALL_fast_v32_ctr)
+#define TICK_SLOW_CALL_fast_v64()       TICK_BUMP(SLOW_CALL_fast_v64_ctr)
 #define TICK_SLOW_CALL_fast_v()         TICK_BUMP(SLOW_CALL_fast_v_ctr)
+#define TICK_SLOW_CALL_fast_f()         TICK_BUMP(SLOW_CALL_fast_f_ctr)
+#define TICK_SLOW_CALL_fast_d()         TICK_BUMP(SLOW_CALL_fast_d_ctr)
+#define TICK_SLOW_CALL_fast_l()         TICK_BUMP(SLOW_CALL_fast_l_ctr)
+#define TICK_SLOW_CALL_fast_n()         TICK_BUMP(SLOW_CALL_fast_n_ctr)
 #define TICK_SLOW_CALL_fast_p()         TICK_BUMP(SLOW_CALL_fast_p_ctr)
 #define TICK_SLOW_CALL_fast_pv()        TICK_BUMP(SLOW_CALL_fast_pv_ctr)
 #define TICK_SLOW_CALL_fast_pp()        TICK_BUMP(SLOW_CALL_fast_pp_ctr)

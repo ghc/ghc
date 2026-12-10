@@ -344,6 +344,8 @@ extern char **environ;
       SymI_HasProto(ENT_LNE_ctr)                        \
       SymI_HasProto(UNKNOWN_CALL_ctr)                   \
       SymI_HasProto(SLOW_CALL_fast_v16_ctr)                  \
+      SymI_HasProto(SLOW_CALL_fast_v32_ctr)                  \
+      SymI_HasProto(SLOW_CALL_fast_v64_ctr)                  \
       SymI_HasProto(SLOW_CALL_fast_v_ctr)                    \
       SymI_HasProto(SLOW_CALL_fast_f_ctr)                    \
       SymI_HasProto(SLOW_CALL_fast_d_ctr)                    \

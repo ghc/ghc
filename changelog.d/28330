@@ -1,0 +1,10 @@
+section: rts
+synopsis: Ticky counters for the slow calls with 256-bit and 512-bit vector arguments
+description:
+  A program compiled with ``-ticky`` that calls an unknown function with a
+  ``DoubleX4#`` or ``DoubleX8#`` argument (or another 256-bit or 512-bit
+  vector type) did not link: the RTS did not define the counters
+  ``SLOW_CALL_fast_v32_ctr`` and ``SLOW_CALL_fast_v64_ctr``. The RTS now
+  defines them, and ``+RTS -r`` prints them.
+mrs: !17204
+issues: #28330

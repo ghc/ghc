@@ -177,6 +177,13 @@ test('T25062_V64'
     , compile_and_run if have_cpu_feature('avx512f') else compile
     , [''])
 
+test('T28330'
+    , [ only_V32_plus_compilation_support
+      , extra_files(['T28330_A.hs'])
+      ]
+    , multimod_compile_and_run
+    , ['T28330', '-O -ticky'])
+
 test('T25169', [when(arch('i386'), expect_broken_for(25498, ['optllvm']))], compile_and_run, [''])
 test('T25455', [], compile_and_run, [''])
 test('T25486', [], compile_and_run, [''])
