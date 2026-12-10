@@ -65,6 +65,8 @@ EXTERN StgInt ENT_LNE_ctr INIT(0);
 EXTERN StgInt UNKNOWN_CALL_ctr INIT(0);
 
 EXTERN StgInt SLOW_CALL_fast_v16_ctr INIT(0);
+EXTERN StgInt SLOW_CALL_fast_v32_ctr INIT(0);
+EXTERN StgInt SLOW_CALL_fast_v64_ctr INIT(0);
 EXTERN StgInt SLOW_CALL_fast_v_ctr INIT(0);
 EXTERN StgInt SLOW_CALL_fast_f_ctr INIT(0);
 EXTERN StgInt SLOW_CALL_fast_d_ctr INIT(0);

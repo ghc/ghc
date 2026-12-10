@@ -303,6 +303,8 @@ PrintTickyInfo(void)
   PR_CTR(UPD_CAF_BH_SINGLE_ENTRY_ctr);
 
   PR_CTR(SLOW_CALL_fast_v16_ctr);
+  PR_CTR(SLOW_CALL_fast_v32_ctr);
+  PR_CTR(SLOW_CALL_fast_v64_ctr);
   PR_CTR(SLOW_CALL_fast_v_ctr);
   PR_CTR(SLOW_CALL_fast_f_ctr);
   PR_CTR(SLOW_CALL_fast_d_ctr);
