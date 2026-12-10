@@ -247,6 +247,23 @@ function h$unlinkat(dirfd, path, path_off, flag) {
   return h$unsupported(-1);
 }
 
+function h$fchmodat(dirfd, path, path_off, mode, flag) {
+#ifndef GHCJS_BROWSER
+  if(h$isNode() && !(flag & h$base_at_symlink_nofollow)) {
+    var fp = h$calculate_at(dirfd, path, path_off);
+    try {
+      h$fs.chmodSync(fp, mode);
+      return 0;
+    } catch(e) {
+      h$setErrno(e);
+      return -1;
+    }
+  }
+#endif
+
+  return h$unsupported(-1);
+}
+
 function h$dup(fd) {
 #ifndef GHCJS_BROWSER
   if(h$isNode()) {
