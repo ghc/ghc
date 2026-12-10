@@ -970,6 +970,8 @@ readParseDatabase verbosity mb_user_conf mode use_cache path
                      else do
                        whenReportCacheErrors $ do
                            warn ("WARNING: cache is out of date: " ++ showOsPath cache)
+                           mapM_ warn $ cacheDifferences (fingerprints cachedDb)
+                                                         current_fingerprints
                            warn ("ghc will see an old view of this " ++
                                  "package db. " ++ recacheAdvice)
                        -- Reading the cache has already locked the database
@@ -1004,6 +1006,16 @@ readParseDatabase verbosity mb_user_conf mode use_cache path
             if isDoesNotExistError e
                then return Nothing
                else Exception.throwIO e
+
+    -- Lists how the database's current .conf files differ from those that
+    -- the cache was made from, one line for each file that was added,
+    -- removed or changed since then.
+    cacheDifferences :: Fingerprints -> Fingerprints -> [String]
+    cacheDifferences cached current =
+         [ "  added: " ++ f | f <- Map.keys (current `Map.difference` cached) ]
+      ++ [ "  removed: " ++ f | f <- Map.keys (cached `Map.difference` current) ]
+      ++ [ "  changed: " ++ f
+         | (f, True) <- Map.toList (Map.intersectionWith (/=) cached current) ]
 
     cache = path </> cachefilename
 

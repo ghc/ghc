@@ -21,11 +21,13 @@ ghcpkg_cache.package.db
 
 == A changed .conf file makes it out of date, even if the file is older
 WARNING: cache is out of date: ghcpkg_cache.package.db/package.cache
+  changed: testpkg-1.2.3.4-XXX.conf
 ghc will see an old view of this package db. Use 'ghc-pkg recache' to fix.
 ghcpkg_cache.package.db
     testpkg-1.2.3.4
 
 WARNING: cache is out of date: ghcpkg_cache.package.db/package.cache
+  changed: testpkg-1.2.3.4-XXX.conf
 ghc will see an old view of this package db. Use 'ghc-pkg recache' to fix.
 stability: experimental
 == A change to the database works when the cache is out of date
@@ -36,6 +38,7 @@ ghcpkg_cache.package.db
 stability: experimental
 == A removed .conf file makes it out of date
 WARNING: cache is out of date: ghcpkg_cache.package.db/package.cache
+  removed: testpkg-2.0-XXX.conf
 ghc will see an old view of this package db. Use 'ghc-pkg recache' to fix.
 ghcpkg_cache.package.db
     testpkg-1.2.3.4
@@ -47,6 +50,7 @@ ghcpkg_cache.package.db
 
 == An added .conf file makes it out of date, even if the file is older
 WARNING: cache is out of date: ghcpkg_cache.package.db/package.cache
+  added: testpkg-2.0-XXX.conf
 ghc will see an old view of this package db. Use 'ghc-pkg recache' to fix.
 ghcpkg_cache.package.db
     testpkg-1.2.3.4
