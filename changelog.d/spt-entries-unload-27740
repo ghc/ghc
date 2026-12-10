@@ -1,4 +1,0 @@
-section: ghci
-synopsis: GHCi no longer leaks static pointer table entries across unloads
-issues: #27740
-mrs: !16583

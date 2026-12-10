@@ -702,6 +702,18 @@ Compiler
 - Fix missing top-level procedure labels in some intermediate Cmm pass dumps
   (:ghc-ticket:`27553`).
 
+- Fix a regression in type inference for injective open type families
+  (:ghc-ticket:`28082`).
+
+- Fix a forall-visibility bug in eta expansion (:ghc-ticket:`28123`).
+
+- Fix a bug in kind inference in data constructors (:ghc-ticket:`28135`).
+
+- Record selector functions as evidence for ``HasField`` constraints during
+  .hie file generation. The type reported at ``.foo`` is now the type of the
+  selector function, e.g. ``Foo -> Int``, instead of the type of the whole
+  expression ``f.foo`` (:ghc-ticket:`25418`).
+
 GHCi
 ~~~~
 
@@ -753,6 +765,14 @@ GHCi
 - Fix a segfault caused by reusing interface files generated with
   :ghc-flag:`-fbyte-code-and-object-code` for interpreter sessions using
   :ghc-flag:`-fprefer-byte-code` (:ghc-ticket:`27842`).
+
+- GHCi no longer leaks static pointer table entries across unloads
+  (:ghc-ticket:`27740`).
+
+- Add :ghc-flag:`-funload-strategy=⟨strategy⟩` to choose between purging and
+  unloading object code. By default GHC no longer unloads object code on
+  Windows, macOS, FreeBSD, 32-bit ARM Linux and other non-Linux platforms, but
+  purges it instead (:ghc-ticket:`27741`).
 
 JavaScript backend
 ~~~~~~~~~~~~~~~~~~
@@ -949,6 +969,15 @@ Runtime system
 - Fix a crash in the non-moving GC caused by racing weak pointer evacuation
   (:ghc-ticket:`23160`).
 
+- Fix DWARF unwinding information for ``StgRun`` on x86-64
+  (:ghc-ticket:`27637`).
+
+- Fix AArch64 veneer target for relocations with an addend
+  (:ghc-ticket:`27807`).
+
+- Fix heap corruption under the nonmoving GC when copying boxed arrays
+  (:ghc-ticket:`27376`).
+
 
 Cmm
 ~~~
@@ -1088,6 +1117,9 @@ Cmm
   Windows in ``openFile``, ``openFileBlocking`` and ``openBinaryFile`` (`CLC
   proposal #447 <https://github.com/haskell/core-libraries-committee/issues/447>`_).
 
+- Updated to `Unicode 18.0.0
+  <https://www.unicode.org/versions/Unicode18.0.0>`_.
+
 ``ghc-prim`` library
 ~~~~~~~~~~~~~~~~~~~~
 
@@ -1160,6 +1192,9 @@ Cmm
 - Removed ``withTcPlugins``, ``withHoleFitPlugins`` and
   ``withDefaultingPlugins`` in favour of a single ``withTcMPlugins``
   (:ghc-ticket:`26839`).
+
+- Automatically reload stale linkables. Also introduce ``unloadModules`` to
+  explicitly unload modules in API clients (:ghc-ticket:`27606`).
 
 ``ghc-heap`` library
 ~~~~~~~~~~~~~~~~~~~~
