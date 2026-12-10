@@ -119,9 +119,10 @@ generateGeneralCategoryCode mkModuleHeader moduleName char_length cats =
     , "(generalCategory)"
     , "where"
     , ""
-    , "import GHC.Internal.Base (Char, Int, Ord(..), ord)"
+    , "import GHC.Internal.Base"
     , "import GHC.Internal.Unicode.Bits (lookupIntN)"
     , "import GHC.Internal.Num ((-))"
+    , "import GHC.Internal.Num as Rebindable( fromInteger ) -- For known-key names"
     , ""
     , generateHaskellCode char_length cats
     , ""
