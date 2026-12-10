@@ -97,7 +97,7 @@ It also contains functions for working with objects:
 * ``jsNull :: JSVal`` - the JavaScript ``null``
 * ``isNull :: JSVal -> Bool`` - test for the JavaScript ``null``
 * ``isUndefined :: JSVal -> Bool`` - test for the JavaScript ``undefined``
-* ``getProp :: JSVal -> String -> JSVal`` - object field access
+* ``getProp :: JSVal -> String -> IO JSVal`` - object field access
 
 
 JavaScript Callbacks
