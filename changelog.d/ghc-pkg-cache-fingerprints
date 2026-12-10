@@ -1,0 +1,13 @@
+section: ghc-pkg
+synopsis:
+  ``ghc-pkg`` now decides whether ``package.cache`` is up to date by
+  comparing fingerprints of the ``.conf`` files instead of modification times
+mrs: !17143
+issues: #28285
+description:
+  ``ghc-pkg`` used to treat a package database's ``package.cache`` as
+  out of date if it was older than any of its ``.conf`` files. Using
+  modification times for this purpose is unreliable, so now the cache
+  records a fingerprint of each ``.conf`` file, and ``ghc-pkg``
+  compares these with the database's current files to determine
+  whether ``package.cache`` is up-to-date.
