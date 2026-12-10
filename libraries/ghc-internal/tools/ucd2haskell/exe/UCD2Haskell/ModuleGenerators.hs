@@ -145,6 +145,8 @@ genUnicodeVersion outdir = do
       , "(unicodeVersion)"
       , "where"
       , ""
+      , "import GHC.Internal.Base as Rebindable                 -- For known-key names"
+      , "import GHC.Internal.Num  as Rebindable( fromInteger )  -- For known-key names"
       , "import GHC.Internal.Data.Version"
       , ""
       , "-- | Version of Unicode standard used by @base@:"
@@ -235,7 +237,7 @@ genSimpleCaseMappingModule moduleName funcName field =
         , "(" <> funcName <> ")"
         , "where"
         , ""
-        , "import GHC.Internal.Types (Char)"
+        , "import GHC.Internal.Base"
         , ""
         ]
     genSign =
@@ -314,10 +316,9 @@ genCorePropertiesModule moduleName isProp = Fold step initial done
         , "(" <> unwordsBB (intersperse "," (map prop2FuncName exports)) <> ")"
         , "where"
         , ""
-        , "import GHC.Internal.Base (ord)"
-        , "import GHC.Internal.Classes (Ord(..), (&&))"
+        , "import GHC.Internal.Base"
         , "import GHC.Internal.Unicode.Bits (lookupBit64)"
-        , "import GHC.Internal.Types (Bool, Char)"
+        , "import GHC.Internal.Num as Rebindable( fromInteger ) -- For known-key names"
         , ""
         ]
 
