@@ -1,0 +1,4 @@
+section: base
+synopsis: Updated to `Unicode 18.0.0 <https://www.unicode.org/versions/Unicode18.0.0>`_.
+issues: #26992
+mrs: !16972
