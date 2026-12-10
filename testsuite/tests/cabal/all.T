@@ -35,6 +35,7 @@ test('ghcpkg05',
 test('ghcpkg06', [extra_files(['test.pkg', 'testdup.pkg'])], makefile_test, [])
 
 test('ghcpkg07', [extra_files(['test.pkg', 'test7a.pkg', 'test7b.pkg'])], makefile_test, [])
+test('ghcpkg_cache', [extra_files(['test.pkg', 'test2.pkg'])], makefile_test, [])
 
 test('pkg_bytecode', [extra_files(['bytecode.pkg', 'Bytecode.hs', "bytecode.script"])
                      , normalise_errmsg_fun(normaliseDynlibNames)

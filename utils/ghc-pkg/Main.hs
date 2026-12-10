@@ -23,6 +23,7 @@
 
 module Main (main) where
 
+import GHC.Fingerprint (Fingerprint, getFileHash, fingerprintData)
 import qualified GHC.Unit.Database as GhcPkg
 import GHC.Unit.Database hiding (mkMungePathUrl)
 import GHC.HandleEncoding
@@ -86,8 +87,11 @@ import Control.Concurrent
 import qualified Data.Foldable as F
 import qualified Data.Traversable as F
 import qualified Data.Set as Set
+import Data.Map (Map)
 import qualified Data.Map as Map
 import qualified Data.ByteString as BS
+import qualified Data.ByteString.Unsafe as BS
+import Foreign.Ptr (castPtr)
 
 #if defined(mingw32_HOST_OS)
 import GHC.ConsoleHandler
@@ -555,8 +559,19 @@ data PackageDB (mode :: GhcPkg.DbMode)
       -- If package db is open in read write mode, we keep its lock around for
       -- transactional updates.
 
-      packages :: [InstalledPackageInfo]
+      packages :: [InstalledPackageInfo],
+
+      fingerprints :: Fingerprints
     }
+
+-- | Maps "pkg.conf" -> Fingerprint, for every pkg.conf in the
+-- DB. This is used to determine whether package.cache is
+-- up to date with respect to the DB contents.  OsString would
+-- be nicer than String, but it has no Binary instance.
+type Fingerprints = Map String Fingerprint
+
+-- | The type that we serialise into package.cache
+type PackageDBCache = (Fingerprints, [InstalledPackageInfo])
 
 type PackageDBStack = [PackageDB 'GhcPkg.DbReadOnly]
         -- A stack of package databases.  Convention: head is the topmost
@@ -894,7 +909,7 @@ readParseDatabase verbosity mb_user_conf mode use_cache path
   = do lock <- F.forM mode $ \_ -> do
          createDirectoryIfMissing True path
          GhcPkg.lockPackageDb cache
-       mkPackageDB [] lock
+       mkPackageDB (mempty, []) lock
   | otherwise
   = do e <- tryIO $ getDirectoryContents path
        case e of
@@ -913,70 +928,83 @@ readParseDatabase verbosity mb_user_conf mode use_cache path
 
            | otherwise -> ioError err
          Right fs
-           | not use_cache -> ignore_cache (const $ return ())
+           | not use_cache -> do
+               -- If we're opening for modification, we need to acquire a
+               -- lock even if we don't open the cache now, because we are
+               -- going to modify it later.
+               lock <- acquire_lock
+               current_fingerprints <- getFingerprints confs
+               parse_confs current_fingerprints lock
            | otherwise -> do
-              e_tcache <- tryIO $ getModificationTime cache
-              case e_tcache of
-                Left ex -> do
-                  whenReportCacheErrors $
-                    if isDoesNotExistError ex
-                      then
-                        -- It's fine if the cache is not there as long as the
-                        -- database is empty.
-                        when (not $ null confs) $ do
-                            warn ("WARNING: cache does not exist: " ++ showOsPath cache)
-                            warn ("ghc will fail to read this package db. " ++
-                                  recacheAdvice)
-                      else do
-                        warn ("WARNING: cache cannot be read: " ++ show ex)
-                        warn "ghc will fail to read this package db."
-                  ignore_cache (const $ return ())
-                Right tcache -> do
-                  when (verbosity >= Verbose) $ do
-                      warn ("Timestamp " ++ show tcache ++ " for " ++ showOsPath cache)
-                  -- If any of the .conf files is newer than package.cache, we
-                  -- assume that cache is out of date.
-                  cache_outdated <- (`anyM` confs) $ \conf ->
-                    (tcache <) <$> getModificationTime conf
-                  if not cache_outdated
-                      then do
-                          when (verbosity > Normal) $
-                             infoLn ("using cache: " ++ showOsPath cache)
-                          GhcPkg.readPackageDbForGhcPkg cache mode
-                            >>= uncurry mkPackageDB
-                      else do
-                          whenReportCacheErrors $ do
-                              warn ("WARNING: cache is out of date: " ++ showOsPath cache)
-                              warn ("ghc will see an old view of this " ++
-                                    "package db. " ++ recacheAdvice)
-                          ignore_cache $ \file -> do
-                            when (verbosity >= Verbose) $ do
-                              tFile <- getModificationTime file
-                              let rel = case tcache `compare` tFile of
-                                    LT -> " (NEWER than cache)"
-                                    GT -> " (older than cache)"
-                                    EQ -> " (same as cache)"
-                              warn ("Timestamp " ++ show tFile
-                                ++ " for " ++ showOsPath file ++ rel)
+               e_cache <- tryIO $
+                   GhcPkg.readPackageDbForGhcPkg cache mode
+                        >>= uncurry mkPackageDB
+               case e_cache of
+                 Left ex -> do
+                   whenReportCacheErrors $
+                     if isDoesNotExistError ex
+                       then
+                         -- It's fine if the cache is not there as long as the
+                         -- database is empty.
+                         when (not $ null confs) $ do
+                             warn ("WARNING: cache does not exist: " ++ showOsPath cache)
+                             warn ("ghc will fail to read this package db. " ++
+                                   recacheAdvice)
+                       else do
+                         -- corrupt or wrong cache version ends up here too
+                         warn ("WARNING: cache cannot be read: " ++ show ex)
+                         warn "ghc will fail to read this package db."
+                   lock <- acquire_lock
+                   current_fingerprints <- getFingerprints confs
+                   parse_confs current_fingerprints lock
+                 Right cachedDb -> do
+                   -- The cache is out of date if the .conf files that it
+                   -- was made from aren't the database's current .conf
+                   -- files, with the same contents.
+                   current_fingerprints <- getFingerprints confs
+                   if fingerprints cachedDb == current_fingerprints
+                     then do
+                       when (verbosity > Normal) $
+                          infoLn ("using cache: " ++ showOsPath cache)
+                       return cachedDb
+                     else do
+                       whenReportCacheErrors $ do
+                           warn ("WARNING: cache is out of date: " ++ showOsPath cache)
+                           warn ("ghc will see an old view of this " ++
+                                 "package db. " ++ recacheAdvice)
+                       -- Reading the cache has already locked the database
+                       -- if it is open for modification, so the database is
+                       -- parsed under that lock.
+                       parse_confs current_fingerprints (packageDbLock cachedDb)
             where
-                 confs = map (path </>) $ filter (os ".conf" `OsPath.isExtensionOf`) fs
+                 confs = filter (os ".conf" `OsPath.isExtensionOf`) fs
 
-                 ignore_cache :: (OsPath -> IO ()) -> IO (PackageDB mode)
-                 ignore_cache checkTime = do
-                     -- If we're opening for modification, we need to acquire a
-                     -- lock even if we don't open the cache now, because we are
-                     -- going to modify it later.
-                     lock <- F.mapM (const $ GhcPkg.lockPackageDb cache) mode
-                     let doFile f = do checkTime f
-                                       parseSingletonPackageConf verbosity f
+                 acquire_lock = F.mapM (const $ GhcPkg.lockPackageDb cache) mode
+
+                 parse_confs :: Fingerprints
+                             -> GhcPkg.DbOpenMode mode GhcPkg.PackageDbLock
+                             -> IO (PackageDB mode)
+                 parse_confs current_fingerprints lock = do
+                     let doFile f = parseSingletonPackageConf verbosity (path </> f)
                      pkgs <- mapM doFile confs
-                     mkPackageDB pkgs lock
+                     mkPackageDB (current_fingerprints, pkgs) lock
 
                  -- We normally report cache errors for read-only commands,
                  -- since modify commands will usually fix the cache.
                  whenReportCacheErrors = when $ verbosity > Normal
                    || verbosity >= Normal && GhcPkg.isDbOpenReadMode mode
   where
+    getFingerprints :: [OsPath] -> IO Fingerprints
+    getFingerprints confs =
+      fmap (Map.fromList . catMaybes) $ forM confs $ \conf -> do
+        name <- decodeUtf conf
+        confpath <- decodeUtf (path </> conf)
+        (Just . (name, ) <$> getFileHash confpath)
+          `Exception.catch` \e ->
+            if isDoesNotExistError e
+               then return Nothing
+               else Exception.throwIO e
+
     cache = path </> cachefilename
 
     recacheAdvice
@@ -985,16 +1013,17 @@ readParseDatabase verbosity mb_user_conf mode use_cache path
       | otherwise
       = "Use 'ghc-pkg recache' to fix."
 
-    mkPackageDB :: [InstalledPackageInfo]
+    mkPackageDB :: PackageDBCache
                 -> GhcPkg.DbOpenMode mode GhcPkg.PackageDbLock
                 -> IO (PackageDB mode)
-    mkPackageDB pkgs lock = do
+    mkPackageDB (fingerprints, pkgs) lock = do
       path_abs <- absolutePath path
       return $ PackageDB {
           location = path,
           locationAbsolute = path_abs,
           packageDbLock = lock,
-          packages = pkgs
+          packages = pkgs,
+          fingerprints = fingerprints
         }
 
 parseSingletonPackageConf :: Verbosity -> OsPath -> IO InstalledPackageInfo
@@ -1115,7 +1144,8 @@ tryReadParseOldFileStyleDatabase verbosity mb_user_conf
                location         = path,
                locationAbsolute = path_abs,
                packageDbLock    = lock,
-               packages         = []
+               packages         = [],
+               fingerprints     = mempty
              }
 
     -- if the path is not a file, or is not an empty db then we fail
@@ -1158,7 +1188,8 @@ initPackageDB filename verbosity _flags = do
       location = filename,
       locationAbsolute = filename_abs,
       packageDbLock = GhcPkg.DbOpenReadWrite lock,
-      packages = []
+      packages = [],
+      fingerprints = mempty
     }
     -- We can get away with passing an empty stack here, because the new DB is
     -- going to be initially empty, so no dependencies are going to be actually
@@ -1287,19 +1318,29 @@ changeDBDir :: Verbosity
             -> PackageDBStack
             -> IO ()
 changeDBDir verbosity cmds db db_stack = do
-  mapM_ do_cmd cmds
-  updateDBCache verbosity db db_stack
+  -- The cache records the fingerprints of the .conf files that it is made
+  -- from, so they are updated for the files that change here.
+  fps <- foldM do_cmd (fingerprints db) cmds
+  updateDBCache verbosity db{ fingerprints = fps } db_stack
  where
-  do_cmd (RemovePackage p) = do
-    let file = location db </> unsafeEncodeUtf (display (installedUnitId p)) <.> os "conf"
+  do_cmd fps (RemovePackage p) = do
+    let file = confFile p
     when (verbosity > Normal) $ infoLn ("removing " ++ showOsPath file)
     removeFileSafe file
-  do_cmd (AddPackage p) = do
-    let file = location db </> unsafeEncodeUtf (display (installedUnitId p)) <.> os "conf"
+    return (Map.delete (confName p) fps)
+  do_cmd fps (AddPackage p) = do
+    let file = confFile p
     when (verbosity > Normal) $ infoLn ("writing " ++ showOsPath file)
-    writeUtf8File file (showInstalledPackageInfo p)
-  do_cmd (ModifyPackage p) =
-    do_cmd (AddPackage p)
+    let content = toUTF8BS (showInstalledPackageInfo p)
+    writeFileAtomic file (BS.fromStrict content)
+    fp <- BS.unsafeUseAsCStringLen content $ \(ptr,len) ->
+      fingerprintData (castPtr ptr) len
+    return (Map.insert (confName p) fp fps)
+  do_cmd fps (ModifyPackage p) =
+    do_cmd fps (AddPackage p)
+
+  confName p = display (installedUnitId p) ++ ".conf"
+  confFile p = location db </> unsafeEncodeUtf (confName p)
 
 updateDBCache :: Verbosity
               -> PackageDB 'GhcPkg.DbReadWrite
@@ -1357,8 +1398,10 @@ updateDBCache verbosity db db_stack = do
   when (verbosity > Normal) $
       infoLn ("writing cache " ++ showOsPath filename)
 
-  let d = fmap (fromPackageCacheFormat . fst) pkgsGhcCacheFormat
-  GhcPkg.writePackageDb filename d pkgsCabalFormat
+  let ghcPart = fmap (fromPackageCacheFormat . fst) pkgsGhcCacheFormat
+      ghcPkgPart = (fingerprints db, pkgsCabalFormat)
+
+  GhcPkg.writePackageDb filename ghcPart ghcPkgPart
     `catchIO` \e ->
       if isPermissionError e
       then die $ showOsPath filename ++ ": you don't have permission to modify this file"
@@ -2321,13 +2364,6 @@ removeFileSafe :: OsPath -> IO ()
 removeFileSafe fn =
   removeFile fn `catchIO` \ e ->
     when (not $ isDoesNotExistError e) $ ioError e
-
--- | Read a file using UTF-8 encoding
---
--- Taken from https://github.com/haskell/cabal/blob/cea1d8ff1a80df3c3b3148d1556bd3edf656da93/Cabal-syntax/src/Distribution/Utils/Generic.hs#L326
--- and adapted to 'OsPath'.
-writeUtf8File :: OsPath -> String -> IO ()
-writeUtf8File file contents = writeFileAtomic file (toUTF8LBS contents)
 
 -- | Read a file and interpret its content to be UTF-8 encoded.
 --

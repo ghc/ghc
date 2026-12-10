@@ -307,6 +307,68 @@ recache_reexport:
 	@rm -rf recache_reexport_db/package.cache
 	'$(GHC_PKG)' --no-user-package-db --global-package-db=recache_reexport_db recache
 
+PKGCONF_CACHE=ghcpkg_cache.package.db
+LOCAL_GHC_PKG_CACHE = '$(GHC_PKG)' --no-user-package-db --package-db $(PKGCONF_CACHE)
+CONF_CACHE1=$(PKGCONF_CACHE)/testpkg-1.2.3.4-XXX.conf
+CONF_CACHE2=$(PKGCONF_CACHE)/testpkg-2.0-XXX.conf
+
+# Tests for package.cache handling in ghc-pkg
+#
+# package.cache tracks the set of pkg.conf files in the DB and their
+# fingerprints. If any of the pkg.conf files have been modified, or if
+# there are any new or missing pkg.conf files, then package.cache
+# should be considered out of date and ignored by ghc-pkg.
+ghcpkg_cache :
+	@rm -rf $(PKGCONF_CACHE) ghcpkg_cache.saved.conf ghcpkg_cache.tmp
+	$(LOCAL_GHC_PKG_CACHE) init $(PKGCONF_CACHE)
+
+	@echo "== The cache is up to date after ghc-pkg changes the database"
+	$(LOCAL_GHC_PKG_CACHE) register --force test.pkg >/dev/null 2>&1
+	$(LOCAL_GHC_PKG_CACHE) list 2>&1
+	$(LOCAL_GHC_PKG_CACHE) register --force test2.pkg >/dev/null 2>&1
+	$(LOCAL_GHC_PKG_CACHE) hide testpkg-2.0 2>&1
+	$(LOCAL_GHC_PKG_CACHE) list 2>&1
+	$(LOCAL_GHC_PKG_CACHE) unregister testpkg-2.0 2>&1
+	$(LOCAL_GHC_PKG_CACHE) list 2>&1
+
+	@echo "== Touching a .conf file doesn't invalidate the cache"
+	touch $(CONF_CACHE1)
+	$(LOCAL_GHC_PKG_CACHE) list 2>&1
+
+	@echo "== Should warn about a corrupt cache"
+	truncate -s 0 $(PKGCONF_CACHE)/package.cache
+	$(LOCAL_GHC_PKG_CACHE) list 2>&1
+	$(LOCAL_GHC_PKG_CACHE) recache 2>&1
+
+	@echo "== A changed .conf file makes it out of date, even if the file is older"
+	sed 's/^stability:.*/stability: experimental/' $(CONF_CACHE1) > ghcpkg_cache.tmp
+	mv ghcpkg_cache.tmp $(CONF_CACHE1)
+	touch -t 200001010000 $(CONF_CACHE1)
+	$(LOCAL_GHC_PKG_CACHE) list 2>&1
+	$(LOCAL_GHC_PKG_CACHE) field testpkg stability 2>&1
+
+	@echo "== A change to the database works when the cache is out of date"
+	$(LOCAL_GHC_PKG_CACHE) register --force test2.pkg >/dev/null 2>&1
+	$(LOCAL_GHC_PKG_CACHE) list 2>&1
+	$(LOCAL_GHC_PKG_CACHE) field testpkg-1.2.3.4 stability 2>&1
+
+	@echo "== A removed .conf file makes it out of date"
+	mv $(CONF_CACHE2) ghcpkg_cache.saved.conf
+	$(LOCAL_GHC_PKG_CACHE) list 2>&1
+
+	@echo "== Putting the file back makes it up to date again"
+	mv ghcpkg_cache.saved.conf $(CONF_CACHE2)
+	$(LOCAL_GHC_PKG_CACHE) list 2>&1
+
+	@echo "== An added .conf file makes it out of date, even if the file is older"
+	mv $(CONF_CACHE2) ghcpkg_cache.saved.conf
+	$(LOCAL_GHC_PKG_CACHE) recache 2>&1
+	mv ghcpkg_cache.saved.conf $(CONF_CACHE2)
+	touch -t 200001010000 $(CONF_CACHE2)
+	$(LOCAL_GHC_PKG_CACHE) list 2>&1
+	$(LOCAL_GHC_PKG_CACHE) recache 2>&1
+	$(LOCAL_GHC_PKG_CACHE) list 2>&1
+
 T13703:
 	@rm -rf T13703.package.conf
 	'$(GHC_PKG)' init T13703.package.conf

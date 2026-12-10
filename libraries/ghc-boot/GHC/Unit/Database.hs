@@ -459,6 +459,13 @@ addFileMode file m = do
   setFileMode (getOsString file) (m .|. o)
 #endif
 
+currentMajorVersion :: Word32
+currentMajorVersion = 2
+  -- version 2 added .conf fingerprints in the ghc-pkg part
+
+currentMinorVersion :: Word32
+currentMinorVersion = 0
+
 getHeader :: Get (Word32, Word32)
 getHeader = do
     magic <- getByteString (BS.length headerMagic)
@@ -471,7 +478,7 @@ getHeader = do
     minorVersion <- get :: Get Word32
     -- The minor version is for compatible extensions
 
-    when (majorVersion /= 1) $
+    when (majorVersion /= currentMajorVersion) $
       fail "unsupported ghc-pkg db format version"
     -- If we ever support multiple major versions then we'll have to change
     -- this code
@@ -486,12 +493,10 @@ getHeader = do
 putHeader :: Put
 putHeader = do
     putByteString headerMagic
-    put majorVersion
-    put minorVersion
+    put currentMajorVersion
+    put currentMinorVersion
     put headerExtraLen
   where
-    majorVersion   = 1 :: Word32
-    minorVersion   = 0 :: Word32
     headerExtraLen = 0 :: Word32
 
 headerMagic :: BS.ByteString

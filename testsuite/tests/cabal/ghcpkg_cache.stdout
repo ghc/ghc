@@ -1,0 +1,58 @@
+== The cache is up to date after ghc-pkg changes the database
+ghcpkg_cache.package.db
+    testpkg-1.2.3.4
+
+ghcpkg_cache.package.db
+    testpkg-1.2.3.4
+    (testpkg-2.0)
+
+ghcpkg_cache.package.db
+    testpkg-1.2.3.4
+
+== Touching a .conf file doesn't invalidate the cache
+ghcpkg_cache.package.db
+    testpkg-1.2.3.4
+
+== Should warn about a corrupt cache
+WARNING: cache cannot be read: ghcpkg_cache.package.db/package.cache: GHC.Unit.Database.readPackageDb: inappropriate type (not enough bytes)
+ghc will fail to read this package db.
+ghcpkg_cache.package.db
+    testpkg-1.2.3.4
+
+== A changed .conf file makes it out of date, even if the file is older
+WARNING: cache is out of date: ghcpkg_cache.package.db/package.cache
+ghc will see an old view of this package db. Use 'ghc-pkg recache' to fix.
+ghcpkg_cache.package.db
+    testpkg-1.2.3.4
+
+WARNING: cache is out of date: ghcpkg_cache.package.db/package.cache
+ghc will see an old view of this package db. Use 'ghc-pkg recache' to fix.
+stability: experimental
+== A change to the database works when the cache is out of date
+ghcpkg_cache.package.db
+    testpkg-1.2.3.4
+    (testpkg-2.0)
+
+stability: experimental
+== A removed .conf file makes it out of date
+WARNING: cache is out of date: ghcpkg_cache.package.db/package.cache
+ghc will see an old view of this package db. Use 'ghc-pkg recache' to fix.
+ghcpkg_cache.package.db
+    testpkg-1.2.3.4
+
+== Putting the file back makes it up to date again
+ghcpkg_cache.package.db
+    testpkg-1.2.3.4
+    (testpkg-2.0)
+
+== An added .conf file makes it out of date, even if the file is older
+WARNING: cache is out of date: ghcpkg_cache.package.db/package.cache
+ghc will see an old view of this package db. Use 'ghc-pkg recache' to fix.
+ghcpkg_cache.package.db
+    testpkg-1.2.3.4
+    (testpkg-2.0)
+
+ghcpkg_cache.package.db
+    testpkg-1.2.3.4
+    (testpkg-2.0)
+
