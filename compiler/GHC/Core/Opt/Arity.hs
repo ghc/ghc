@@ -713,6 +713,28 @@ Thus the function `arityType` returns a regular "unsafe" ArityType, that
 goes deeply into the lambdas (including under IsExpensive). But that is
 very local; most ArityTypes are indeed "safe".  We use the type synonym
 SafeArityType to indicate where we believe the ArityType is safe.
+
+(SAT1) Dead ends.  If the ArityType ends in a dead-end divergence, e.g.
+      g = \d. f (expensive d)      -- f :: AT [C?,C?,C?] Bot
+   so that  arityType = AT [C?, X?, C?] Bot
+   we do /not/ trim it.  Instead we accept arity 3, and eta-expand g to
+      g = \d x s. f (expensive d) x s
+   This may duplicate the work of (expensive d), if (g d) is shared and
+   called many times. But every such call is certain to diverge (or throw),
+   so the duplicated work is bounded by the number of exceptions raised;
+   and we get a much better arity, in which the divergence is visible.
+
+   Moreover, this arity matches what exprBotStrictness_maybe sees, which
+   takes no account of work.  If we trim, DmdAnal and CprAnal (which trim
+   their signatures to idArity) see no divergence, while
+   exprBotStrictness_maybe does, which leads to inconsistencies; e.g. the
+   warning in GHC.Iface.Tidy.tidyTopIdInfo.  Example (from
+   Control.Monad.Catch):
+      f :: Exception e => e -> STM a      -- Bottoms after 3 args
+      g :: Exception e => ExceptionWithContext e -> STM a
+      g = f        -- Same as  g = \d. f ($fExceptionExceptionWithContext d)
+   Here the dictionary application ($fExceptionExceptionWithContext d) is
+   not cheap, so without (SAT1) g gets arity 1 and no divergence.
 -}
 
 -- | The analysis lattice of arity analysis. It is isomorphic to
@@ -816,7 +838,10 @@ safeArityType :: ArityType -> SafeArityType
 -- ^ Assuming this ArityType is all we know, find the arity of
 -- the function, and trim the argument info (and Divergence)
 -- to match that arity. See Note [SafeArityType]
-safeArityType at@(AT lams _)
+safeArityType at@(AT lams div)
+  | isDeadEndDiv div = at  -- No trimming for dead ends; see (SAT1) in
+                           -- Note [SafeArityType]
+  | otherwise
   = case go 0 IsCheap lams of
       Nothing -> at  -- No trimming needed
       Just ar -> AT (take ar lams) topDiv
