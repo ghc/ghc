@@ -76,6 +76,11 @@ function h$initInterp() {
             // remove listeners
             process.stdin.removeListener('end',      stdin_end);
             process.stdin.removeListener('readable', stdin_readable);
+            // When the interpreter exits (e.g. on an uncaught exception), node
+            // waits for the `drainPipe` thread, which is blocked on a `read`
+            // of the <read> end file descriptor given as an argument (argv[2]).
+            // So, on exit, close the pipe explicitly to unblock the thread to finish.
+            process.on('exit', () => h$THfs.closeSync(Number(process.argv[2])));
             // run the server
             h$debug_log("Run server");
             h$main(root);
