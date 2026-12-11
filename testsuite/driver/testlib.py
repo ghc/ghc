@@ -266,7 +266,7 @@ def req_dynamic_ghc( name, opts ):
         skip(name,opts)
 
 def req_interp( name, opts ):
-    if not config.have_interp:
+    if not config.have_interp and not config.have_ext_interp:
         opts.expect = 'fail'
 
 def req_bco( name, opts ):
