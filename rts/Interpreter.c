@@ -1160,25 +1160,26 @@ do_return_pointer:
         ASSERT(get_itbl(obj)->type == BCO);
 
         // Heap check
-        if (doYouWantToGC(cap) && !tryGrabNewNursery(cap)) {
-            Sp_subW(2);
-            SpW(1) = (W_)tagged_obj;
-            SpW(0) = (W_)&stg_ret_p_info;
-            RETURN_TO_SCHEDULER(ThreadInterpret, HeapOverflow);
+        if (doYouWantToGC(cap)) {
+            StgThreadReturnCode ret = threadNurseryChunkExhausted(cap);
+            if (ret) {
+                Sp_subW(2);
+                SpW(1) = (W_)tagged_obj;
+                SpW(0) = (W_)&stg_ret_p_info;
+                RETURN_TO_SCHEDULER(ThreadInterpret, ret);
+            }
         }
-        else {
 
-          // Stack checks aren't necessary at return points, the stack use
-          // is aggregated into the enclosing function entry point.
+        // Stack checks aren't necessary at return points, the stack use
+        // is aggregated into the enclosing function entry point.
 
-          // Make sure stack is headed by a ctoi R1p frame when returning a pointer
-          ASSERT(ReadSpW(0) == (W_)&stg_ctoi_R1p_info);
+        // Make sure stack is headed by a ctoi R1p frame when returning a pointer
+        ASSERT(ReadSpW(0) == (W_)&stg_ctoi_R1p_info);
 
-          // Add the return frame on top of the args
-          Sp_subW(2);
-          SpW(1) = (W_)tagged_obj;
-          SpW(0) = (W_)&stg_ret_p_info;
-        }
+        // Add the return frame on top of the args
+        Sp_subW(2);
+        SpW(1) = (W_)tagged_obj;
+        SpW(0) = (W_)&stg_ret_p_info;
 
         /* Keep the ret frame and the ctoi frame for run_BCO.
          * See Note [Stack layout when entering run_BCO] */
@@ -1265,74 +1266,76 @@ do_return_nonpointer:
             ASSERT(get_itbl(obj)->type == BCO);
 
             // Heap check
-            if (doYouWantToGC(cap) && !tryGrabNewNursery(cap)) {
-                RETURN_TO_SCHEDULER(ThreadInterpret, HeapOverflow);
+            if (doYouWantToGC(cap)) {
+                StgThreadReturnCode ret = threadNurseryChunkExhausted(cap);
+                if (ret) {
+                    RETURN_TO_SCHEDULER(ThreadInterpret, ret);
+                }
             }
-            else {
-              // Stack checks aren't necessary at return points, the stack use
-              // is aggregated into the enclosing function entry point.
+
+            // Stack checks aren't necessary at return points, the stack use
+            // is aggregated into the enclosing function entry point.
 
 #if defined(PROFILING)
-              /*
-                 Restore the current cost centre stack if a tuple is being returned.
+            /*
+               Restore the current cost centre stack if a tuple is being returned.
 
-                 When a "simple" unlifted value is returned, the cccs is restored with
-                 an stg_restore_cccs frame on the stack, for example:
+               When a "simple" unlifted value is returned, the cccs is restored with
+               an stg_restore_cccs frame on the stack, for example:
 
-                     ...
-                     stg_ctoi_D1
-                     <CCCS>
-                     stg_restore_cccs
+                   ...
+                   stg_ctoi_D1
+                   <CCCS>
+                   stg_restore_cccs
 
-                 But stg_restore_cccs cannot deal with tuples, which may have more
-                 things on the stack. Therefore we store the CCCS inside the
-                 stg_ctoi_t frame.
+               But stg_restore_cccs cannot deal with tuples, which may have more
+               things on the stack. Therefore we store the CCCS inside the
+               stg_ctoi_t frame.
 
-                 If we have a tuple being returned, the stack looks like this
-                 for the generic stg_ctoi_t frame:
+               If we have a tuple being returned, the stack looks like this
+               for the generic stg_ctoi_t frame:
 
-                     ...
-                     <CCCS>           <- to restore, Sp offset <next frame + 5 words>
-                     old_spill
-                     tuple_BCO
-                     tuple_info
-                     cont_BCO
-                     stg_ctoi_t       <- next frame
-                     tuple_data_1
-                     ...
-                     tuple_data_n
-                     tuple_info
-                     tuple_BCO
-                     stg_ret_t        <- Sp
+                   ...
+                   <CCCS>           <- to restore, Sp offset <next frame + 5 words>
+                   old_spill
+                   tuple_BCO
+                   tuple_info
+                   cont_BCO
+                   stg_ctoi_t       <- next frame
+                   tuple_data_1
+                   ...
+                   tuple_data_n
+                   tuple_info
+                   tuple_BCO
+                   stg_ret_t        <- Sp
 
-                 Small frames (stg_ctoi_tN) omit the old_spill slot,
-                 so CCCS is at offset <next frame + 4 words>.
-               */
+               Small frames (stg_ctoi_tN) omit the old_spill slot,
+               so CCCS is at offset <next frame + 4 words>.
+             */
 
-              if(SpW(0) == (W_)&stg_ret_t_info) {
-                  StgWord cccs_offset =
-                      (ReadSpW(offset) == (W_)&stg_ctoi_t_info) ? 5 : 4;
-                  cap->r.rCCCS = (CostCentreStack*)ReadSpW(offset + cccs_offset);
-              }
+            if(SpW(0) == (W_)&stg_ret_t_info) {
+                StgWord cccs_offset =
+                    (ReadSpW(offset) == (W_)&stg_ctoi_t_info) ? 5 : 4;
+                cap->r.rCCCS = (CostCentreStack*)ReadSpW(offset + cccs_offset);
+            }
 #endif
 
-              /* When returning a tuple to a generic stg_ctoi_t frame
-                 (as opposed to a small stg_ctoi_tN frame), restore
-                 tso->ctoi_tuple_spill_words from the frame's old_spill
-                 slot.
+            /* When returning a tuple to a generic stg_ctoi_t frame
+               (as opposed to a small stg_ctoi_tN frame), restore
+               tso->ctoi_tuple_spill_words from the frame's old_spill
+               slot.
 
-                 See Note [GHCi unboxed tuples stack spills] in
-                 StgMiscClosures.cmm. */
-              if(SpW(0) == (W_)&stg_ret_t_info
-                 && ReadSpW(offset) == (W_)&stg_ctoi_t_info) {
-                  cap->r.rCurrentTSO->ctoi_tuple_spill_words =
-                      ReadSpW(offset + CTOI_OLD_TUPLE_SPILL_WORDS_OFFSET);
-              }
-
-              /* Keep the ret frame and the ctoi frame for run_BCO.
-               * See Note [Stack layout when entering run_BCO] */
-              goto run_BCO;
+               See Note [GHCi unboxed tuples stack spills] in
+               StgMiscClosures.cmm. */
+            if(SpW(0) == (W_)&stg_ret_t_info
+               && ReadSpW(offset) == (W_)&stg_ctoi_t_info) {
+                cap->r.rCurrentTSO->ctoi_tuple_spill_words =
+                    ReadSpW(offset + CTOI_OLD_TUPLE_SPILL_WORDS_OFFSET);
             }
+
+            /* Keep the ret frame and the ctoi frame for run_BCO.
+             * See Note [Stack layout when entering run_BCO] */
+            goto run_BCO;
 
         default:
         {
@@ -1589,11 +1592,14 @@ run_BCO_fun:
         );
 
     // Heap check
-    if (doYouWantToGC(cap) && !tryGrabNewNursery(cap)) {
-        Sp_subW(2);
-        SpW(1) = (W_)obj;
-        SpW(0) = (W_)&stg_apply_interp_info; // placeholder, really
-        RETURN_TO_SCHEDULER(ThreadInterpret, HeapOverflow);
+    if (doYouWantToGC(cap)) {
+        StgThreadReturnCode ret = threadNurseryChunkExhausted(cap);
+        if (ret) {
+            Sp_subW(2);
+            SpW(1) = (W_)obj;
+            SpW(0) = (W_)&stg_apply_interp_info; // placeholder, really
+            RETURN_TO_SCHEDULER(ThreadInterpret, ret);
+        }
     }
 
     // Stack check
