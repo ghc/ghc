@@ -640,6 +640,44 @@ threadHeapOverflowLargeAlloc (Capability *cap, StgWord rHpAlloc)
     // The caller should now use OPEN_NURSERY to use the new block.
 }
 
+/* -----------------------------------------------------------------------------
+   Nursery chunk empty, and related checks.
+
+   Each time a thread finds that the current nursery chunk is empty, it ends
+   up here. We try to allocate a new nursery chunk, and we take the opportunity
+   to check for various conditions:
+    * missed context switch
+    * missed inter-capability interrupt
+    * per-thread allocation limit reached
+
+   Doing these checks here is a balance between doing the checks very
+   frequently (and thus costing more) versus very infrequently (and thus not
+   noticing the conditions for a relatively long time).
+
+   A "missed" interrupt or context switch is when setting the HpLim to 0
+   (for the purpose of a context switch or interrupt) races with setting the
+   HpLim when assigning a new block to the nursery. This means we will not
+   promptly notice, and so have to occasionally check the context_switch and
+   interrupt flags too.
+   -------------------------------------------------------------------------- */
+
+StgThreadReturnCode threadNurseryChunkExhausted (Capability *cap)
+{
+    if (!tryGrabNewNursery(cap))
+        return HeapOverflow;
+
+    if (RELAXED_LOAD_ALWAYS(&cap->interrupt))
+        return ThreadYielding;
+
+    if (RELAXED_LOAD_ALWAYS(&cap->context_switch))
+        return ThreadYielding;
+
+    StgTSO *tso = cap->r.rCurrentTSO;
+    if ((tso->flags & TSO_ALLOC_LIMIT) && tso->alloc_limit < 0)
+        return ThreadYielding;
+
+    return 0;
+}
 
 /* -----------------------------------------------------------------------------
    Stack overflow

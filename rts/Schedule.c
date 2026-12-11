@@ -538,19 +538,7 @@ schedule (Capability *initialCapability, Task *task)
       switch (ret) {
       case HeapOverflow:
           ASSERT(doYouWantToGC(cap) || cap->r.rNursery->n_blocks == 1);
-
-          if (RELAXED_LOAD_ALWAYS(&cap->r.rHpLim) == NULL ||
-                  RELAXED_LOAD_ALWAYS(&cap->context_switch)) {
-              // Sometimes we miss a context switch, e.g. when calling
-              // primitives in a tight loop, MAYBE_GC() doesn't check the
-              // context switch flag, and we end up waiting for a GC.
-              // See #1984, and concurrent/should_run/1984
-              RELAXED_STORE_ALWAYS(&cap->context_switch, 0);
-              appendToRunQueue(cap,t);
-          } else {
-              pushOnRunQueue(cap,t);
-          }
-
+          pushOnRunQueue(cap,t);
           ready_to_gc = true;
           break;
 

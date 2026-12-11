@@ -41,6 +41,10 @@ StgBool isThreadBound (StgTSO* tso);
 // Large heap allocation requests from generated code
 bool threadHeapOverflowLargeAlloc (Capability *cap, StgWord rHpAlloc);
 
+// New nursery chunk requests from generated code
+// Returns 0 for continue or a thread return code
+StgThreadReturnCode threadNurseryChunkExhausted (Capability *cap);
+
 // Overflow/underflow
 void threadStackOverflow  (Capability *cap, StgTSO *tso);
 W_   threadStackUnderflow (Capability *cap, StgTSO *tso);
