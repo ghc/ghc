@@ -1592,10 +1592,8 @@ checkCaseAlts :: CoreExpr -> CoreExpr -> Type -> [CoreAlt] -> LintM ()
 -- d) Check that the scrutinee is not a floating-point type
 --    if there are any literal alternatives
 -- e) Check if the scrutinee type has no constructors
---
--- We used to try to check whether a case expression with no
--- alternatives was legitimate, but this didn't work.
--- See Note [No alternatives lint check] for details.
+-- f) Check whether a case expression with no alternatives is legitimate
+--    See Note [No alternatives lint check] for details.
 --
 -- NB: Algebraic cases are not necessarily exhaustive, because
 --     the simplifier correctly eliminates case that can't
