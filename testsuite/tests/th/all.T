@@ -12,7 +12,7 @@ setTestOpts(req_th)
 # TH should work with -fexternal-interpreter too
 if config.have_ext_interp :
      setTestOpts(extra_ways(['ext-interp']))
-     setTestOpts(only_ways(['normal','ext-interp'] + ghci_ways))
+     setTestOpts(only_ways((['normal'] if config.have_interp else []) + ['ext-interp'] + ghci_ways))
 
      if llvm_build():
          setTestOpts(fragile_for(16087, ['ext-interp']))
