@@ -380,10 +380,23 @@ AS_IF([test "x$with_libcharset" != xno],
 
 fi
 
+dnl The test programs below include md5.h by its path in the source
+dnl directory, because configure may run in a different directory. Cabal,
+dnl for example, runs it in the package's build directory. On Windows,
+dnl configure runs in MSYS2's shell, and $srcdir is an MSYS path such as
+dnl /C/ghc/libraries/ghc-internal. The C compiler is a native Windows
+dnl program that doesn't understand MSYS paths, so cygpath converts the
+dnl path to the form C:/ghc/libraries/ghc-internal.
+md5_h="$srcdir/include/md5.h"
+if (cygpath --version) >/dev/null 2>&1
+then
+    md5_h=`cygpath -m "$md5_h"`
+fi
+
 dnl Calling AC_CHECK_TYPE(T) makes AC_CHECK_SIZEOF(T) abort on failure
 dnl instead of considering sizeof(T) as 0.
-AC_CHECK_TYPE([struct MD5Context], [], [AC_MSG_ERROR([internal error])], [#include "include/md5.h"])
-AC_CHECK_SIZEOF([struct MD5Context], [], [#include "include/md5.h"])
+AC_CHECK_TYPE([struct MD5Context], [], [AC_MSG_ERROR([internal error])], [#include "$md5_h"])
+AC_CHECK_SIZEOF([struct MD5Context], [], [#include "$md5_h"])
 
 AC_SUBST(EXTRA_LIBS)
 AC_CONFIG_FILES([ghc-internal.buildinfo include/HsIntegerGmp.h])
