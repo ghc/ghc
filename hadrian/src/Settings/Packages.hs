@@ -334,20 +334,14 @@ rtsPackageArgs = package rts ? do
           , inputs ["**/Jumps_V64.cmm"] ? pure [ "-mavx512f" | x86 ]
           ]
 
+    -- The C flags that every RTS way needs, such as -O2, -DCOMPILING_RTS and
+    -- the RTS's warnings, are in the cc-options of rts.cabal. Hadrian passes
+    -- a package's cc-options after the target's C flags, so a build
+    -- configured with -O0 still compiles the RTS with -O2. It passes them
+    -- before these arguments, so the flags here take precedence. For
+    -- example, the debug way's -Og overrides the -O2.
     let cArgs = mconcat
-          [ rtsWarnings
-          , wayCcArgs
-          , arg "-fomit-frame-pointer"
-          -- RTS *must* be compiled with optimisations. The INLINE_HEADER macro
-          -- requires that functions are inlined to work as expected. Inlining
-          -- only happens for optimised builds. Otherwise we can assume that
-          -- there is a non-inlined variant to use instead. But RTS does not
-          -- provide non-inlined alternatives and hence needs the function to
-          -- be inlined. See https://github.com/snowleopard/hadrian/issues/90.
-          , arg "-O2"
-
-          , arg "-Irts"
-          , arg $ "-I" ++ path
+          [ wayCcArgs
 
           , notM (targetSupportsSMP stage)          ? arg "-DNOSMP"
 
@@ -355,10 +349,6 @@ rtsPackageArgs = package rts ? do
                                                     , "-fno-omit-frame-pointer"
                                                     , "-g3"
                                                     , "-Og" ]
-          -- Set the namespace for the rts fs functions
-          , arg $ "-DFS_NAMESPACE=rts"
-
-          , arg $ "-DCOMPILING_RTS"
 
           , inputs ["**/RtsMessages.c", "**/Trace.c"] ?
             pure
@@ -435,21 +425,6 @@ rtsPackageArgs = package rts ? do
           [ "-DTOP="             ++ show top ]
 
         , builder HsCpp ? useLibdw stage ? arg "-DUSE_LIBDW" ]
-
--- See @rts/ghc.mk@.
-rtsWarnings :: Args
-rtsWarnings = mconcat
-    [ arg "-Wall"
-    , arg "-Wextra"
-    , arg "-Wstrict-prototypes"
-    , arg "-Wmissing-prototypes"
-    , arg "-Wmissing-declarations"
-    , arg "-Wpointer-arith"
-    , arg "-Wmissing-noreturn"
-    , arg "-Wnested-externs"
-    , arg "-Wredundant-decls"
-    , arg "-Wundef"
-    , arg "-fno-strict-aliasing" ]
 
 -- | Expands to Cabal `--extra-lib-dirs` and `--extra-include-dirs` flags if
 -- the respective paths are not null.
