@@ -12,7 +12,7 @@ LinkableUsage01_Prep:
 	mkdir outdir
 	cd outdir && ../genLinkables.sh $(MAIN_MOD01) ../$(TEMPLATE_MOD01).hs
 	mv outdir/$(MAIN_MOD01).hs $(MAIN_MOD01).hs
-	cd outdir && '$(TEST_HC)' $(TEST_HC_OPTS) $(ghcThWayFlags) \
+	cd outdir && '$(TEST_HC)' $(TEST_HC_OPTS) $(WAY_FLAGS) $(ghcThWayFlags) \
 	  	-bytecodelib -hisuf=$(ghciWayExt) $(ghciWayFlags) \
 		  -o testpkg-1.2.3.4-XXX.bytecodelib -fbyte-code -fwrite-interface -fwrite-byte-code \
 			-this-unit-id=testpkg-1.2.3.4-XXX \
@@ -35,7 +35,7 @@ linkable-space_Prep:
 	mkdir outdir
 	cd outdir && ../genLinkables.sh $(MAIN_MOD03) ../$(TEMPLATE_MOD03).hs
 	mv outdir/$(MAIN_MOD03).hs $(MAIN_MOD03).hs
-	cd outdir && '$(TEST_HC)' $(TEST_HC_OPTS) $(ghcThWayFlags) \
+	cd outdir && '$(TEST_HC)' $(TEST_HC_OPTS) $(WAY_FLAGS) $(ghcThWayFlags) \
 	  	-bytecodelib -hisuf=$(ghciWayExt) $(ghciWayFlags) \
 		  -o testpkg-1.2.3.4-XXX.bytecodelib -fbyte-code -fwrite-interface -fwrite-byte-code \
 			-this-unit-id=testpkg-1.2.3.4-XXX \

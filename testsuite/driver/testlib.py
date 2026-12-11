@@ -268,8 +268,8 @@ def req_dynamic_ghc( name, opts ):
 def req_interp( name, opts ):
     if not config.have_interp and not config.have_ext_interp:
         opts.expect = 'fail'
-    if config.have_interp:
-       _omit_ways(name, opts, ['normal'])
+    if not config.have_interp:
+       omit_ways(['normal', 'optasm'])(name, opts)
     if config.have_ext_interp:
        extra_ways(['ext-interp'])(name, opts)
 
@@ -345,7 +345,6 @@ def req_th( name, opts ):
         return normal;
 
     req_interp(name, opts);
-
 
     if ghc_dynamic():
         return _omit_ways(name, opts, [WayName('profasm'), WayName('profthreaded')])
