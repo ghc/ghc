@@ -396,8 +396,7 @@ isDbOpenReadMode = \case
 --
 readPackageDbForGhc :: OsPath -> IO [DbUnitInfo]
 readPackageDbForGhc file =
-  decodeFromFile file DbOpenReadOnly getDbForGhc >>= \case
-    (pkgs, DbOpenReadOnly) -> return pkgs
+  decodeFromFile file DbOpenReadOnly getDbForGhc
   where
     getDbForGhc = do
       _version    <- getHeader
@@ -412,12 +411,13 @@ readPackageDbForGhc file =
 -- is not defined in this package. This is because ghc-pkg uses Cabal types
 -- (and Binary instances for these) which this package does not depend on.
 --
--- If we open the package db in read only mode, we get its contents. Otherwise
--- we additionally receive a PackageDbLock that represents a lock on the
--- database, so that we can safely update it later.
+-- In read-write mode, the caller must already hold the database's lock (see
+-- 'lockPackageDb'), and this function doesn't take it again. The caller has
+-- to take the lock before it reads anything at all from the database,
+-- including the directory.
 --
-readPackageDbForGhcPkg :: Binary pkgs => OsPath -> DbOpenMode mode t ->
-                          IO (pkgs, DbOpenMode mode PackageDbLock)
+readPackageDbForGhcPkg :: Binary pkgs => OsPath -> DbOpenMode mode PackageDbLock ->
+                          IO pkgs
 readPackageDbForGhcPkg file mode =
     decodeFromFile file mode getDbForGhcPkg
   where
@@ -508,8 +508,9 @@ headerMagic = BS.Char8.pack "\0ghcpkg\0"
 
 -- | Feed a 'Get' decoder with data chunks from a file.
 --
-decodeFromFile :: OsPath -> DbOpenMode mode t -> Get pkgs ->
-                  IO (pkgs, DbOpenMode mode PackageDbLock)
+-- In read-write mode, the caller holds the database's lock already.
+decodeFromFile :: OsPath -> DbOpenMode mode PackageDbLock -> Get pkgs ->
+                  IO pkgs
 decodeFromFile file mode decoder = case mode of
   DbOpenReadOnly -> do
   -- Note [Locking package database on Windows]
@@ -521,13 +522,8 @@ decodeFromFile file mode decoder = case mode of
 #if defined(mingw32_HOST_OS)
     bracket (lockPackageDbWith SharedLock file) unlockPackageDb $ \_ -> do
 #endif
-      (, DbOpenReadOnly) <$> decodeFileContents
-  DbOpenReadWrite{} -> do
-    -- When we open the package db in read/write mode, acquire an exclusive lock
-    -- on the database and return it so we can keep it for the duration of the
-    -- update.
-    bracketOnError (lockPackageDb file) unlockPackageDb $ \lock -> do
-      (, DbOpenReadWrite lock) <$> decodeFileContents
+      decodeFileContents
+  DbOpenReadWrite{} -> decodeFileContents
   where
     decodeFileContents = FileIO.withBinaryFile file ReadMode $ \hnd ->
       feed hnd (runGetIncremental decoder)

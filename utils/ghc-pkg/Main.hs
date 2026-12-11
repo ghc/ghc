@@ -23,7 +23,7 @@
 
 module Main (main) where
 
-import GHC.Fingerprint (Fingerprint, getFileHash, fingerprintData)
+import GHC.Fingerprint (Fingerprint, fingerprintData)
 import qualified GHC.Unit.Database as GhcPkg
 import GHC.Unit.Database hiding (mkMungePathUrl)
 import GHC.HandleEncoding
@@ -563,17 +563,21 @@ data PackageDB (mode :: GhcPkg.DbMode)
       -- If package db is open in read write mode, we keep its lock around for
       -- transactional updates.
 
-      packages :: [InstalledPackageInfo],
-
-      fingerprints :: Fingerprints
+      confFiles :: ConfFiles
+      -- The database's .conf files and their contents; also the contents
+      -- of package.cache.
     }
 
--- | Maps <unit-id>.conf -> Fingerprint, for every <unit-id>.conf in
--- the DB. This is used to determine whether package.cache is up to
--- date with respect to the DB contents.
-type Fingerprints = Map ConfFileName Fingerprint
+-- | The packages in a database
+packages :: PackageDB mode -> [InstalledPackageInfo]
+packages = map snd . Map.elems . confFiles
 
--- | A <unit-id>.conf file name
+-- | The @.conf@ files of a package database. We record the fingerprint
+-- of each file, so that we can test quickly that the cache is
+-- consistent with the files on disk.
+type ConfFiles = Map ConfFileName (Fingerprint, InstalledPackageInfo)
+
+-- | A @<unit-id>.conf@ file name
 newtype ConfFileName = ConfFileName { unConfFileName :: OsString }
   deriving (Eq, Ord)
 
@@ -593,8 +597,13 @@ confFileNameSBS = coerce . unConfFileName
 sbsToConfFileName :: ShortByteString -> ConfFileName
 sbsToConfFileName = ConfFileName . coerce
 
--- | The type that we serialise into package.cache
-type PackageDBCache = (Fingerprints, [InstalledPackageInfo])
+isConfFileName :: OsPath -> Bool
+isConfFileName = (os ".conf" `OsPath.isExtensionOf`)
+
+fingerprintByteString :: BS.ByteString -> IO Fingerprint
+fingerprintByteString content =
+  BS.unsafeUseAsCStringLen content $ \(ptr, len) ->
+    fingerprintData (castPtr ptr) len
 
 type PackageDBStack = [PackageDB 'GhcPkg.DbReadOnly]
         -- A stack of package databases.  Convention: head is the topmost
@@ -932,7 +941,7 @@ readParseDatabase verbosity mb_user_conf mode use_cache path
   = do lock <- F.forM mode $ \_ -> do
          createDirectoryIfMissing True path
          GhcPkg.lockPackageDb cache
-       mkPackageDB (mempty, []) lock
+       mkPackageDB Map.empty lock
   | otherwise
   = do e <- tryIO $ getDirectoryContents path
        case e of
@@ -950,94 +959,69 @@ readParseDatabase verbosity mb_user_conf mode use_cache path
                      ++ "to create the database with the correct format."
 
            | otherwise -> ioError err
-         Right fs
-           | not use_cache -> do
-               -- If we're opening for modification, we need to acquire a
-               -- lock even if we don't open the cache now, because we are
-               -- going to modify it later.
-               lock <- acquire_lock
-               current_fingerprints <- getFingerprints confs
-               parse_confs current_fingerprints lock
-           | otherwise -> do
-               e_cache <- tryIO $
-                   GhcPkg.readPackageDbForGhcPkg cache mode
-                        >>= uncurry mkPackageDB
+         Right _ ->
+           -- In read-write mode, the lock is taken before anything in
+           -- the database is read, including the list of its .conf
+           -- files. This protects against races with other concurrent
+           -- DB modifications.
+           withDbLock $ \lock -> do
+               confs <- map ConfFileName . filter isConfFileName
+                          <$> getDirectoryContents path
+               e_cache <- if use_cache
+                 then Just <$> tryIO (GhcPkg.readPackageDbForGhcPkg cache lock)
+                 else return Nothing
+               let cached = case e_cache of
+                     Just (Right conf_files) -> conf_files
+                     _ -> Map.empty
+               conf_files <- readConfFiles verbosity path cached confs
                case e_cache of
-                 Left ex -> do
+                 Nothing -> return ()
+                 Just (Left ex) ->
                    whenReportCacheErrors $
                      if isDoesNotExistError ex
                        then
                          -- It's fine if the cache is not there as long as the
                          -- database is empty.
-                         when (not $ null confs) $ do
+                         when (not $ Map.null conf_files) $ do
                              warn ("WARNING: cache does not exist: " ++ showOsPath cache)
                              warn ("ghc will fail to read this package db. " ++
                                    recacheAdvice)
                        else do
-                         -- corrupt or wrong cache version ends up here too
+                         -- A corrupt cache, or one in an older format,
+                         -- ends up here too.
                          warn ("WARNING: cache cannot be read: " ++ show ex)
                          warn "ghc will fail to read this package db."
-                   lock <- acquire_lock
-                   current_fingerprints <- getFingerprints confs
-                   parse_confs current_fingerprints lock
-                 Right cachedDb -> do
-                   -- The cache is out of date if the .conf files that it
-                   -- was made from aren't the database's current .conf
-                   -- files, with the same contents.
-                   current_fingerprints <- getFingerprints confs
-                   if fingerprints cachedDb == current_fingerprints
-                     then do
+                 Just (Right _)
+                   | fmap fst cached == fmap fst conf_files ->
                        when (verbosity > Normal) $
                           infoLn ("using cache: " ++ showOsPath cache)
-                       return cachedDb
-                     else do
+                   | otherwise ->
                        whenReportCacheErrors $ do
                            warn ("WARNING: cache is out of date: " ++ showOsPath cache)
-                           mapM_ warn $ cacheDifferences (fingerprints cachedDb)
-                                                         current_fingerprints
+                           mapM_ warn $ cacheDifferences cached conf_files
                            warn ("ghc will see an old view of this " ++
                                  "package db. " ++ recacheAdvice)
-                       -- Reading the cache has already locked the database
-                       -- if it is open for modification, so the database is
-                       -- parsed under that lock.
-                       parse_confs current_fingerprints (packageDbLock cachedDb)
-            where
-                 confs = filter (os ".conf" `OsPath.isExtensionOf`) fs
-
-                 acquire_lock = F.mapM (const $ GhcPkg.lockPackageDb cache) mode
-
-                 parse_confs :: Fingerprints
-                             -> GhcPkg.DbOpenMode mode GhcPkg.PackageDbLock
-                             -> IO (PackageDB mode)
-                 parse_confs current_fingerprints lock = do
-                     let doFile f = parseSingletonPackageConf verbosity (path </> f)
-                     pkgs <- mapM doFile confs
-                     mkPackageDB (current_fingerprints, pkgs) lock
-
-                 -- We normally report cache errors for read-only commands,
-                 -- since modify commands will usually fix the cache.
-                 whenReportCacheErrors = when $ verbosity > Normal
-                   || verbosity >= Normal && GhcPkg.isDbOpenReadMode mode
+               mkPackageDB conf_files lock
   where
-    getFingerprints :: [OsPath] -> IO Fingerprints
-    getFingerprints confs =
-      fmap (Map.fromList . catMaybes) $ forM confs $ \conf -> do
-        confpath <- decodeUtf (path </> conf)
-        (Just . (ConfFileName conf, ) <$> getFileHash confpath)
-          `Exception.catch` \e ->
-            if isDoesNotExistError e
-               then return Nothing
-               else Exception.throwIO e
+    withDbLock =
+      Exception.bracketOnError
+        (F.forM mode $ \_ -> GhcPkg.lockPackageDb cache)
+        (F.mapM_ GhcPkg.unlockPackageDb)
+
+    -- We normally report cache errors for read-only commands,
+    -- since modify commands will usually fix the cache.
+    whenReportCacheErrors = when $ verbosity > Normal
+      || verbosity >= Normal && GhcPkg.isDbOpenReadMode mode
 
     -- Lists how the database's current .conf files differ from those that
     -- the cache was made from, one line for each file that was added,
     -- removed or changed since then.
-    cacheDifferences :: Fingerprints -> Fingerprints -> [String]
+    cacheDifferences :: ConfFiles -> ConfFiles -> [String]
     cacheDifferences cached current =
          [ "  added: " ++ displayConfFileName f | f <- Map.keys (current `Map.difference` cached) ]
       ++ [ "  removed: " ++ displayConfFileName f | f <- Map.keys (cached `Map.difference` current) ]
       ++ [ "  changed: " ++ displayConfFileName f
-         | (f, True) <- Map.toList (Map.intersectionWith (/=) cached current) ]
+         | (f, True) <- Map.toList (Map.intersectionWith (/=) (fmap fst cached) (fmap fst current)) ]
 
     cache = path </> cachefilename
 
@@ -1047,31 +1031,58 @@ readParseDatabase verbosity mb_user_conf mode use_cache path
       | otherwise
       = "Use 'ghc-pkg recache' to fix."
 
-    mkPackageDB :: PackageDBCache
+    mkPackageDB :: ConfFiles
                 -> GhcPkg.DbOpenMode mode GhcPkg.PackageDbLock
                 -> IO (PackageDB mode)
-    mkPackageDB (fingerprints, pkgs) lock = do
+    mkPackageDB conf_files lock = do
       path_abs <- absolutePath path
       return $ PackageDB {
           location = path,
           locationAbsolute = path_abs,
           packageDbLock = lock,
-          packages = pkgs,
-          fingerprints = fingerprints
+          confFiles = conf_files
         }
 
-parseSingletonPackageConf :: Verbosity -> OsPath -> IO InstalledPackageInfo
-parseSingletonPackageConf verbosity file = do
-  when (verbosity > Normal) $ infoLn ("reading package config: " ++ showOsPath file)
-  FileIO.readFile file >>= fmap fst . parsePackageInfo . BS.toStrict
 
+-- | Reads the given .conf files of the database in the given
+-- directory, using the cache if the file's fingerprint matches the
+-- one in the cache.
+--
+-- A file that has disappeared since we listed it is ignored.
+readConfFiles :: Verbosity -> OsPath -> ConfFiles -> [ConfFileName]
+              -> IO ConfFiles
+readConfFiles verbosity path cached confs =
+  Map.fromList . catMaybes <$> mapM readConfFile confs
+  where
+    readConfFile name = do
+      let file = path </> unConfFileName name
+      r <- tryIO (FileIO.readFile' file)
+      case r of
+        Left e
+          | isDoesNotExistError e -> return Nothing
+          | otherwise -> ioError e
+        Right content -> do
+          fp <- fingerprintByteString content
+          case Map.lookup name cached of
+            Just entry@(cached_fp, _) | cached_fp == fp ->
+              return (Just (name, entry))
+            _ -> do
+              when (verbosity > Normal) $
+                infoLn ("reading package config: " ++ showOsPath file)
+              (pkg, _) <- parsePackageInfo content
+              return (Just (name, (fp, pkg)))
 
 cachefilename :: OsPath
 cachefilename = os "package.cache"
 
-mungePackageDBPaths :: FilePath -> PackageDB mode -> PackageDB mode
-mungePackageDBPaths top_dir db@PackageDB { packages = pkgs } =
-    db { packages = map (mungePackagePaths top_dir (unsafeDecodeUtf pkgroot)) pkgs }
+-- | Expands the paths in a database's packages. The packages then differ
+-- from the contents of their .conf files, so this is only allowed for a
+-- database opened read-only, which is never written back.
+mungePackageDBPaths :: FilePath -> PackageDB 'GhcPkg.DbReadOnly
+                    -> PackageDB 'GhcPkg.DbReadOnly
+mungePackageDBPaths top_dir db =
+    db { confFiles = Map.map (second (mungePackagePaths top_dir (unsafeDecodeUtf pkgroot)))
+                             (confFiles db) }
   where
     pkgroot = takeDirectory $ dropTrailingPathSeparator (locationAbsolute db)
     -- It so happens that for both styles of package db ("package.conf"
@@ -1178,8 +1189,7 @@ tryReadParseOldFileStyleDatabase verbosity mb_user_conf
                location         = path,
                locationAbsolute = path_abs,
                packageDbLock    = lock,
-               packages         = [],
-               fingerprints     = mempty
+               confFiles        = Map.empty
              }
 
     -- if the path is not a file, or is not an empty db then we fail
@@ -1222,8 +1232,7 @@ initPackageDB filename verbosity _flags = do
       location = filename,
       locationAbsolute = filename_abs,
       packageDbLock = GhcPkg.DbOpenReadWrite lock,
-      packages = [],
-      fingerprints = mempty
+      confFiles = Map.empty
     }
     -- We can get away with passing an empty stack here, because the new DB is
     -- going to be initially empty, so no dependencies are going to be actually
@@ -1330,14 +1339,14 @@ changeDB :: Verbosity
          -> PackageDBStack
          -> IO ()
 changeDB verbosity cmds db db_stack = do
-  let db' = updateInternalDB db cmds
-  db'' <- adjustOldFileStylePackageDB db'
-  createDirectoryIfMissing True (location db'')
-  changeDBDir verbosity cmds db'' db_stack
+  db' <- adjustOldFileStylePackageDB db
+  createDirectoryIfMissing True (location db')
+  changeDBDir verbosity cmds db' db_stack
 
-updateInternalDB :: PackageDB 'GhcPkg.DbReadWrite
-                 -> [DBOp] -> PackageDB 'GhcPkg.DbReadWrite
-updateInternalDB db cmds = db{ packages = foldl do_cmd (packages db) cmds }
+-- | The packages that a list of packages would become after the given
+-- changes. This doesn't change any database.
+updatePackages :: [DBOp] -> [InstalledPackageInfo] -> [InstalledPackageInfo]
+updatePackages cmds pkgs0 = foldl do_cmd pkgs0 cmds
  where
   do_cmd pkgs (RemovePackage p) =
     filter ((/= installedUnitId p) . installedUnitId) pkgs
@@ -1352,26 +1361,26 @@ changeDBDir :: Verbosity
             -> PackageDBStack
             -> IO ()
 changeDBDir verbosity cmds db db_stack = do
-  -- The cache records the fingerprints of the .conf files that it is made
-  -- from, so they are updated for the files that change here.
-  fps <- foldM do_cmd (fingerprints db) cmds
-  updateDBCache verbosity db{ fingerprints = fps } db_stack
+  -- The cache records each .conf file with its fingerprint and package,
+  -- so the record is updated for the files that change here.
+  conf_files <- foldM do_cmd (confFiles db) cmds
+  updateDBCache verbosity db{ confFiles = conf_files } db_stack
  where
-  do_cmd fps (RemovePackage p) = do
+  -- A package's .conf file is assumed to be named after its unit id.
+  do_cmd conf_files (RemovePackage p) = do
     let file = confFile p
     when (verbosity > Normal) $ infoLn ("removing " ++ showOsPath file)
     removeFileSafe file
-    return (Map.delete (ConfFileName (confName p)) fps)
-  do_cmd fps (AddPackage p) = do
+    return (Map.delete (ConfFileName (confName p)) conf_files)
+  do_cmd conf_files (AddPackage p) = do
     let file = confFile p
     when (verbosity > Normal) $ infoLn ("writing " ++ showOsPath file)
     let content = toUTF8BS (showInstalledPackageInfo p)
     writeFileAtomic file (BS.fromStrict content)
-    fp <- BS.unsafeUseAsCStringLen content $ \(ptr,len) ->
-      fingerprintData (castPtr ptr) len
-    return (Map.insert (ConfFileName (confName p)) fp fps)
-  do_cmd fps (ModifyPackage p) =
-    do_cmd fps (AddPackage p)
+    fp <- fingerprintByteString content
+    return (Map.insert (ConfFileName (confName p)) (fp, p) conf_files)
+  do_cmd conf_files (ModifyPackage p) =
+    do_cmd conf_files (AddPackage p)
 
   confName p = unsafeEncodeUtf $ display (installedUnitId p) ++ ".conf"
   confFile p = location db </> confName p
@@ -1433,7 +1442,7 @@ updateDBCache verbosity db db_stack = do
       infoLn ("writing cache " ++ showOsPath filename)
 
   let ghcPart = fmap (fromPackageCacheFormat . fst) pkgsGhcCacheFormat
-      ghcPkgPart = (fingerprints db, pkgsCabalFormat)
+      ghcPkgPart = confFiles db
 
   GhcPkg.writePackageDb filename ghcPart ghcPkgPart
     `catchIO` \e ->
@@ -1604,14 +1613,12 @@ modifyPackage fn pkgarg verbosity my_flags force = do
   let pks = map installedUnitId ps
 
       cmds = [ fn pkg | pkg <- pkgs, installedUnitId pkg `elem` pks ]
-      new_db = updateInternalDB db cmds
-      new_db_ro = new_db { packageDbLock = GhcPkg.DbOpenReadOnly }
+      new_pkgs = updatePackages cmds pkgs
 
       -- ...but do consistency checks with regards to the full stack
       old_broken = brokenPackages (allPackagesInStack db_stack)
       rest_of_stack = filter ((/= db_name) . location) db_stack
-      new_stack = new_db_ro : rest_of_stack
-      new_broken = brokenPackages (allPackagesInStack new_stack)
+      new_broken = brokenPackages (new_pkgs ++ allPackagesInStack rest_of_stack)
       newly_broken = filter ((`notElem` map installedUnitId old_broken)
                             . installedUnitId) new_broken
   --
@@ -1646,18 +1653,16 @@ listPackages verbosity my_flags mPackageName mModuleName = do
     getPkgDatabases verbosity GhcPkg.DbOpenReadOnly
       False{-use user-} True{-use cache-} False{-expand vars-} my_flags
 
-  let db_stack_filtered -- if a package is given, filter out all other packages
-        | Just this <- mPackageName =
-            [ db{ packages = filter (this `matchesPkg`) (packages db) }
-            | db <- flag_db_stack ]
+  let filter_pkgs -- if a package is given, filter out all other packages
+        | Just this <- mPackageName = filter (this `matchesPkg`)
         | Just match <- mModuleName = -- packages which expose mModuleName
-            [ db{ packages = filter (match `exposedInPkg`) (packages db) }
-            | db <- flag_db_stack ]
-        | otherwise = flag_db_stack
+            filter (match `exposedInPkg`)
+        | otherwise = id
 
+      -- Each database to show, with its name and the packages to show.
       db_stack_sorted
-          = [ db{ packages = sort_pkgs (packages db) }
-            | db <- db_stack_filtered ]
+          = [ (location db, sort_pkgs (filter_pkgs (packages db)))
+            | db <- flag_db_stack ]
           where sort_pkgs = sortBy cmpPkgIds
                 cmpPkgIds pkg1 pkg2 =
                    case mungedName p1 `compare` mungedName p2 of
@@ -1676,7 +1681,7 @@ listPackages verbosity my_flags mPackageName mModuleName = do
       pkg_map = allPackagesInStack db_stack
       broken = map installedUnitId (brokenPackages pkg_map)
 
-      show_normal PackageDB{ location = db_name, packages = pkg_confs } =
+      show_normal (db_name, pkg_confs) =
           do hPutStrLn stdout (showOsPath db_name)
              if null pkg_confs
                  then hPutStrLn stdout "    (no packages)"
@@ -1691,7 +1696,7 @@ listPackages verbosity my_flags mPackageName mModuleName = do
                           where
                           pkg = display (mungedId p)
 
-      show_simple = simplePackageList my_flags . allPackagesInStack
+      show_simple = simplePackageList my_flags . concatMap snd
 
   when (not (null broken) && not simple_output && verbosity /= Silent) $ do
      prog <- getProgramName
@@ -1703,7 +1708,7 @@ listPackages verbosity my_flags mPackageName mModuleName = do
     mapM_ show_normal stack
 #else
     let
-      show_colour PackageDB{ location = db_name, packages = pkg_confs } =
+      show_colour (db_name, pkg_confs) =
           do hPutStrLn stdout (showOsPath db_name)
              if null pkg_confs
                  then hPutStrLn stdout "    (no packages)"
