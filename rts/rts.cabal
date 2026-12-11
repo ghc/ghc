@@ -14,6 +14,8 @@ build-type: Configure
 extra-source-files:
     configure
     configure.ac
+    gen_event_types.py
+    **/*.h
 
 extra-tmp-files:
     autom4te.cache
@@ -271,7 +273,14 @@ library
       if !flag(smp)
          cpp-options: -DNOSMP
 
-      include-dirs: include
+      include-dirs: include .
+      -- The RTS must be compiled with optimisation, because INLINE_HEADER
+      -- functions have no definitions and must be inlined.
+      cc-options: -DCOMPILING_RTS -DFS_NAMESPACE=rts -O2 -fomit-frame-pointer
+                  -Wall -Wextra -Wstrict-prototypes -Wmissing-prototypes
+                  -Wmissing-declarations -Wpointer-arith -Wmissing-noreturn
+                  -Wnested-externs -Wredundant-decls -Wundef
+                  -fno-strict-aliasing
       includes: Rts.h
       autogen-includes: ghcautoconf.h ghcplatform.h
       install-includes: Cmm.h HsFFI.h MachDeps.h Jumps.h Rts.h RtsPublic.h RtsAPI.h RtsSymbols.h Stg.h
