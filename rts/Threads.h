@@ -42,6 +42,11 @@ StgBool isThreadBound (StgTSO* tso);
 bdescr * threadHeapOverflowLargeAlloc (Capability *cap, StgWord rHpAlloc);
 void assignThreadNurseryBlock(Capability *cap, bdescr *bd);
 
+// New nursery chunk requests from generated code
+// Returns 0 for continue or a thread return code
+StgThreadReturnCode threadNurseryChunkExhausted (Capability *cap);
+StgThreadReturnCode threadNurseryChunkExhaustedChecks(Capability *cap);
+
 // Overflow/underflow
 void threadStackOverflow  (Capability *cap, StgTSO *tso);
 W_   threadStackUnderflow (Capability *cap, StgTSO *tso);
