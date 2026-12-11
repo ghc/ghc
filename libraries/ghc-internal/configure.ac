@@ -206,6 +206,12 @@ dnl--------------------------------------------------------------------
    then
        AC_MSG_RESULT([no])
        AC_CHECK_HEADER([gmp.h], , [AC_MSG_ERROR([Cannot find gmp.h])])
+       dnl The package's C code includes ghc-gmp.h rather than gmp.h. With
+       dnl the system's GMP, ghc-gmp.h just includes the system's gmp.h, so
+       dnl configure can make it. With the in-tree GMP, ghc-gmp.h is a copy of
+       dnl the gmp.h of the GMP that the build system builds, so the build
+       dnl system has to provide it.
+       AC_CONFIG_FILES([include/ghc-gmp.h:gmp/ghc-gmp.h])
    else
        AC_MSG_RESULT([yes])
        HaveSecurePowm=1
