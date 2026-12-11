@@ -1375,9 +1375,7 @@ changeDBDir verbosity cmds db db_stack = do
   do_cmd conf_files (AddPackage p) = do
     let file = confFile p
     when (verbosity > Normal) $ infoLn ("writing " ++ showOsPath file)
-    let content = toUTF8BS (showInstalledPackageInfo p)
-    writeFileAtomic file (BS.fromStrict content)
-    fp <- fingerprintByteString content
+    fp <- writeUtf8File file (showInstalledPackageInfo p)
     return (Map.insert (ConfFileName (confName p)) (fp, p) conf_files)
   do_cmd conf_files (ModifyPackage p) =
     do_cmd conf_files (AddPackage p)
@@ -2410,3 +2408,10 @@ removeFileSafe fn =
 -- and adapted to 'OsPath'.
 readUtf8File :: OsPath -> IO String
 readUtf8File file = (ignoreBOM . fromUTF8LBS) <$> FileIO.readFile file
+
+-- | Write a UTF-8 encoded file and return its Fingerprint
+writeUtf8File :: OsPath -> String -> IO Fingerprint
+writeUtf8File file contents = do
+  let bs = toUTF8BS contents
+  writeFileAtomic file (BS.fromStrict bs)
+  fingerprintByteString bs
