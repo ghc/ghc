@@ -7,8 +7,10 @@ ccBuilderArgs :: Args
 ccBuilderArgs = do
     way <- getWay
     builder Cc ? mconcat
-        [ getContextData ccOpts
-        , getStagedCCFlags
+        -- The package's cc-options come after the target's C flags, so that
+        -- the more specific options take precedence.
+        [ getStagedCCFlags
+        , getContextData ccOpts
 
         , builder (Cc CompileC) ? mconcat
             [ arg "-Wall"

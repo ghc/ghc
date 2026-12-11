@@ -67,8 +67,10 @@ compileAndLinkHs = (builder (Ghc CompileHs) ||^ builder (Ghc LinkHs)) ? do
 compileC :: Args
 compileC = builder (Ghc CompileCWithGhc) ? do
     way <- getWay
-    let ccArgs = [ getContextData ccOpts
-                 , getStagedCCFlags
+    -- The package's cc-options come after the target's C flags, so that
+    -- the more specific options take precedence.
+    let ccArgs = [ getStagedCCFlags
+                 , getContextData ccOpts
                  , cIncludeArgs
                  , Dynamic `wayUnit` way ? pure [ "-fPIC", "-DDYNAMIC" ] ]
     mconcat [ arg "-Wall"
@@ -83,8 +85,10 @@ compileC = builder (Ghc CompileCWithGhc) ? do
 compileCxx :: Args
 compileCxx = builder (Ghc CompileCppWithGhc) ? do
     way <- getWay
-    let ccArgs = [ getContextData cxxOpts
-                 , getStagedCCFlags
+    -- The package's cxx-options come after the target's C flags, so that
+    -- the more specific options take precedence.
+    let ccArgs = [ getStagedCCFlags
+                 , getContextData cxxOpts
                  , cIncludeArgs
                  , Dynamic `wayUnit` way ? pure [ "-fPIC", "-DDYNAMIC" ] ]
     mconcat [ arg "-Wall"
