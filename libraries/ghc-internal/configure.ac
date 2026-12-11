@@ -142,6 +142,16 @@ AC_ARG_WITH([gmp],
     [GMP_ENABLED=YES],
     [GMP_ENABLED=NO])
 
+dnl The package's bignum-gmp flag also enables the GMP backend, so that a
+dnl build of the package that sets the flag doesn't also have to pass
+dnl --with-gmp. Cabal gives a configure script the value of each of the
+dnl package's flags in an environment variable. For the bignum-gmp flag,
+dnl the variable is CABAL_FLAG_bignum_gmp, and it is 1 when the flag is set.
+if test "$CABAL_FLAG_bignum_gmp" = 1
+then
+    GMP_ENABLED=YES
+fi
+
 AC_ARG_WITH([gmp-includes],
   [AS_HELP_STRING([--with-gmp-includes],
     [directory containing gmp.h])],
