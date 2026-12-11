@@ -48,14 +48,14 @@ import Distribution.Types.UnqualComponentName
 import Distribution.Types.LibraryName
 import Distribution.Types.MungedPackageName
 import Distribution.Types.MungedPackageId
-import Distribution.Simple.Utils (ignoreBOM, toUTF8BS, toUTF8LBS, fromUTF8LBS)
+import Distribution.Simple.Utils (ignoreBOM, toUTF8BS, fromUTF8LBS)
 import qualified Data.Version as Version
 import System.OsPath as OsPath
 import qualified System.FilePath as FilePath
 import qualified System.FilePath.Posix as FilePath.Posix
 import System.Directory.OsPath
   ( getXdgDirectory, createDirectoryIfMissing, getAppUserDataDirectory,
-    getModificationTime, XdgDirectory ( XdgData ),
+    XdgDirectory ( XdgData ),
     doesDirectoryExist, getDirectoryContents,
     doesFileExist, removeFile,
     getCurrentDirectory )
