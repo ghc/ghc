@@ -71,12 +71,16 @@ import qualified Control.Exception as Exception
 import Data.Maybe
 import Data.Bifunctor
 
+import Data.Binary
 import Data.Char ( toLower )
+import Data.Coerce
 import Control.Monad
 import System.Exit ( exitWith, ExitCode(..) )
 import System.Environment ( getArgs, getProgName, getEnv )
 import System.IO
 import System.IO.Error
+import System.OsString.Data.ByteString.Short (ShortByteString)
+import System.OsString.Internal.Types
 import GHC.IO           ( catchException, unsafePerformIO )
 import GHC.IO.Exception (IOErrorType(InappropriateType))
 import GHC.Stack.Types (HasCallStack)
@@ -564,11 +568,30 @@ data PackageDB (mode :: GhcPkg.DbMode)
       fingerprints :: Fingerprints
     }
 
--- | Maps "pkg.conf" -> Fingerprint, for every pkg.conf in the
--- DB. This is used to determine whether package.cache is
--- up to date with respect to the DB contents.  OsString would
--- be nicer than String, but it has no Binary instance.
-type Fingerprints = Map String Fingerprint
+-- | Maps <unit-id>.conf -> Fingerprint, for every <unit-id>.conf in
+-- the DB. This is used to determine whether package.cache is up to
+-- date with respect to the DB contents.
+type Fingerprints = Map ConfFileName Fingerprint
+
+-- | A <unit-id>.conf file name
+newtype ConfFileName = ConfFileName { unConfFileName :: OsString }
+  deriving (Eq, Ord)
+
+displayConfFileName :: ConfFileName -> String
+displayConfFileName (ConfFileName s) =
+  fromMaybe "<decoding-error>" (decodeUtf s)
+
+-- OsString doesn't have a Binary instance, so we have to get at the
+-- underlying ShortByteString via coercions.
+instance Binary ConfFileName where
+  get = sbsToConfFileName <$> get
+  put = put . confFileNameSBS
+
+confFileNameSBS :: ConfFileName -> ShortByteString
+confFileNameSBS = coerce . unConfFileName
+
+sbsToConfFileName :: ShortByteString -> ConfFileName
+sbsToConfFileName = ConfFileName . coerce
 
 -- | The type that we serialise into package.cache
 type PackageDBCache = (Fingerprints, [InstalledPackageInfo])
@@ -999,9 +1022,8 @@ readParseDatabase verbosity mb_user_conf mode use_cache path
     getFingerprints :: [OsPath] -> IO Fingerprints
     getFingerprints confs =
       fmap (Map.fromList . catMaybes) $ forM confs $ \conf -> do
-        name <- decodeUtf conf
         confpath <- decodeUtf (path </> conf)
-        (Just . (name, ) <$> getFileHash confpath)
+        (Just . (ConfFileName conf, ) <$> getFileHash confpath)
           `Exception.catch` \e ->
             if isDoesNotExistError e
                then return Nothing
@@ -1012,9 +1034,9 @@ readParseDatabase verbosity mb_user_conf mode use_cache path
     -- removed or changed since then.
     cacheDifferences :: Fingerprints -> Fingerprints -> [String]
     cacheDifferences cached current =
-         [ "  added: " ++ f | f <- Map.keys (current `Map.difference` cached) ]
-      ++ [ "  removed: " ++ f | f <- Map.keys (cached `Map.difference` current) ]
-      ++ [ "  changed: " ++ f
+         [ "  added: " ++ displayConfFileName f | f <- Map.keys (current `Map.difference` cached) ]
+      ++ [ "  removed: " ++ displayConfFileName f | f <- Map.keys (cached `Map.difference` current) ]
+      ++ [ "  changed: " ++ displayConfFileName f
          | (f, True) <- Map.toList (Map.intersectionWith (/=) cached current) ]
 
     cache = path </> cachefilename
@@ -1339,7 +1361,7 @@ changeDBDir verbosity cmds db db_stack = do
     let file = confFile p
     when (verbosity > Normal) $ infoLn ("removing " ++ showOsPath file)
     removeFileSafe file
-    return (Map.delete (confName p) fps)
+    return (Map.delete (ConfFileName (confName p)) fps)
   do_cmd fps (AddPackage p) = do
     let file = confFile p
     when (verbosity > Normal) $ infoLn ("writing " ++ showOsPath file)
@@ -1347,12 +1369,12 @@ changeDBDir verbosity cmds db db_stack = do
     writeFileAtomic file (BS.fromStrict content)
     fp <- BS.unsafeUseAsCStringLen content $ \(ptr,len) ->
       fingerprintData (castPtr ptr) len
-    return (Map.insert (confName p) fp fps)
+    return (Map.insert (ConfFileName (confName p)) fp fps)
   do_cmd fps (ModifyPackage p) =
     do_cmd fps (AddPackage p)
 
-  confName p = display (installedUnitId p) ++ ".conf"
-  confFile p = location db </> unsafeEncodeUtf (confName p)
+  confName p = unsafeEncodeUtf $ display (installedUnitId p) ++ ".conf"
+  confFile p = location db </> confName p
 
 updateDBCache :: Verbosity
               -> PackageDB 'GhcPkg.DbReadWrite
