@@ -986,7 +986,7 @@ livenessCyclic
         -> (BlockMap Regs, [LiveBasicBlock instr])
 
 livenessCyclic inst platform succs blockmap0 blocks
- = go (seedCyclic blockmap0 blocks) mapEmpty everyPos
+ = go (seedCyclic blockmap0 blocks) mapEmpty everyPos [0 .. n - 1] []
  where
         ids     = map blockId blocks
         n       = length blocks
@@ -999,22 +999,28 @@ livenessCyclic inst platform succs blockmap0 blocks
                     , dest <- mapFindWithDefault [] i succs ]
         get m i = expectJust (mapLookup i m)
 
-        -- the positions of the blocks to walk, the highest taken first: live
-        -- sets flow backwards, and the SCC's order is a depth-first preorder
-        -- along the jumps, a block before the blocks below it
-        go !bm !out !queued = case IntSet.maxView queued of
-          Nothing -> (bm, map (get out) ids)
-          Just (p, queued1)
-           -> let b@(BasicBlock i _) = byPos ! p
-                  (bm', block')      = case mapLookup i out of
-                    Nothing   -> livenessBlock inst platform bm b
-                    Just prev -> livenessBlockAgain bm prev
-                  queued'
-                    | get bm i /= get bm' i
-                    = IntSet.union queued1 (mapFindWithDefault mempty i preds)
-                    | otherwise
-                    = queued1
-              in  go bm' (mapInsert i block' out) queued'
+        -- the positions of the blocks to walk, taken in the order queued:
+        -- front ++ reverse back, queued the set of them; a changed block's
+        -- predecessors are queued highest position first, as the first form
+        -- of this loop queued them
+        go !bm !out _ [] [] = (bm, map (get out) ids)
+        go !bm !out !queued [] back = go bm out queued (reverse back) []
+        go !bm !out !queued (p : front) back
+           = let b@(BasicBlock i _) = byPos ! p
+                 (bm', block')      = case mapLookup i out of
+                   Nothing   -> livenessBlock inst platform bm b
+                   Just prev -> livenessBlockAgain bm prev
+                 queued1            = IntSet.delete p queued
+                 push (q, bk) p'
+                   | p' `IntSet.member` q = (q, bk)
+                   | otherwise            = (IntSet.insert p' q, p' : bk)
+                 (queued', back')
+                   | get bm i /= get bm' i
+                   = foldl' push (queued1, back)
+                       (IntSet.toDescList (mapFindWithDefault mempty i preds))
+                   | otherwise
+                   = (queued1, back)
+             in  go bm' (mapInsert i block' out) queued' front back'
 
 
 
