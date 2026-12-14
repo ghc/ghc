@@ -41,8 +41,8 @@ typedef StgWord32 StgThreadWhyBlocked;
 
 /*
  * Type returned after running a thread.  Values of this type
- * include HeapOverflow, StackOverflow etc.  See Constants.h for the
- * full list.
+ * include ThreadHeapExhausted, ThreadStackExhausted etc.
+ * See Constants.h for the full list.
  */
 typedef unsigned int StgThreadReturnCode;
 
