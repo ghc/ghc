@@ -273,7 +273,8 @@ ghcInternalArgs = package ghcInternal ? do
 -- libffi and rts have to have the same flavour configuration
 libffiPackageArgs :: Args
 libffiPackageArgs = package libffi ? do
-    rtsWays <- getRtsWays
+    stage <- getStage
+    rtsWays <- expr (getRtsWays stage)
     -- noise when compiling libffi sources
     let cArgs = mconcat [ arg "-Wno-deprecated-declarations" ]
     mconcat
@@ -293,7 +294,7 @@ rtsPackageArgs = package rts ? do
     stage          <- getStage
     ghcUnreg       <- queryTarget stage tgtUnregisterised
     ghcEnableTNC   <- queryTarget stage tgtTablesNextToCode
-    rtsWays        <- getRtsWays
+    rtsWays        <- expr (getRtsWays stage)
     way            <- getWay
     path           <- getBuildPath
     top            <- expr topDirectory

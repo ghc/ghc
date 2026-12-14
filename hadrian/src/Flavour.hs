@@ -35,6 +35,7 @@ import Expression
 import Data.Either
 import Data.Map (Map)
 import qualified Data.Map as M
+import Data.Set (Set)
 import qualified Data.Set as Set
 import GHC.Toolchain.Target
 import Oracles.Flag
@@ -335,38 +336,42 @@ disableDynamicGhcPrograms flavour = flavour { dynamicGhcPrograms = const (pure F
 -- | Don't build libraries in dynamic 'Way's.
 disableDynamicLibs :: Flavour -> Flavour
 disableDynamicLibs flavour =
-  flavour { libraryWays = prune $ libraryWays flavour,
-            rtsWays = prune $ rtsWays flavour,
+  flavour { libraryWays = prune (libraryWays flavour),
+            rtsWays     = prune (rtsWays flavour),
             dynamicGhcPrograms = const (pure False)
           }
   where
-    prune :: Ways -> Ways
-    prune = fmap $ Set.filter (not . wayUnit Dynamic)
+    prune :: (Stage -> Action (Set Way))
+          -> Stage -> Action (Set Way)
+    prune fn stage = Set.filter (not . wayUnit Dynamic) <$> fn stage
 
 -- | Build libraries and the RTS in profiled ways (opposite of
 -- 'disableProfiledLibs').
 enableProfiledLibs :: Flavour -> Flavour
 enableProfiledLibs flavour =
   flavour
-    { libraryWays = addProfilingWays $ libraryWays flavour,
-      rtsWays = addProfilingWays $ rtsWays flavour
+    { libraryWays = addProfilingWays (libraryWays flavour),
+      rtsWays     = addProfilingWays (rtsWays flavour)
     }
   where
-    addProfilingWays :: Ways -> Ways
-    addProfilingWays ways = do
-      ws <- ways
-      buildProfiled <- notStage0
-      pure $ if buildProfiled then ws <> Set.map (<> profiling) ws else ws
+    addProfilingWays :: (Stage -> Action (Set Way))
+                     -> Stage -> Action (Set Way)
+    addProfilingWays fn stage = do
+      ways <- fn stage
+      return $ case stage of
+        Stage0{} -> ways
+        _ -> ways <> Set.map (<> profiling) ways
 
 -- | Don't build libraries in profiled 'Way's.
 disableProfiledLibs :: Flavour -> Flavour
 disableProfiledLibs flavour =
-    flavour { libraryWays = prune $ libraryWays flavour
-            , rtsWays     = prune $ rtsWays flavour
+    flavour { libraryWays = prune (libraryWays flavour)
+            , rtsWays     = prune (rtsWays flavour)
             }
   where
-    prune :: Ways -> Ways
-    prune = fmap $ Set.filter (not . wayUnit Profiling)
+    prune :: (Stage -> Action (Set Way))
+          -> Stage -> Action (Set Way)
+    prune fn stage = Set.filter (not . wayUnit Profiling) <$> fn stage
 
 useNativeBignum :: Flavour -> Flavour
 useNativeBignum flavour =
@@ -485,21 +490,17 @@ hostFullyStatic flavour =
     noDynamicRts :: Flavour -> Flavour
     noDynamicRts f =
        f
-         { rtsWays = do
-             ws <- rtsWays f
-             mconcat
-               [ notM stage1 ? pure ws,
-                 stage1
-                   ? pure (ws `Set.difference` Set.fromList [dynamic, profilingDynamic, threadedDynamic, threadedDebugDynamic, threadedProfilingDynamic, threadedDebugProfilingDynamic, debugDynamic, debugProfilingDynamic])
-               ]
-         , libraryWays = do
-             ws <- libraryWays f
-             mconcat
-               [ notM stage1 ? pure ws,
-                 stage1
-                   ? pure (ws `Set.difference` Set.fromList [dynamic, profilingDynamic, threadedDynamic, threadedDebugDynamic, threadedProfilingDynamic, threadedDebugProfilingDynamic, debugDynamic, debugProfilingDynamic ])
-               ]
+         { rtsWays     = prune (rtsWays f)
+         , libraryWays = prune (libraryWays f)
          }
+
+    prune :: (Stage -> Action (Set Way))
+          -> Stage -> Action (Set Way)
+    prune fn stage = do
+      ways <- fn stage
+      return $ case stage of
+        Stage1{} -> Set.filter (not . wayUnit Dynamic) ways
+        _ -> ways
 
 -- | Build stage2 dependencies with options to enable collection of compiler
 -- stats.
@@ -519,12 +520,11 @@ collectTimings =
 debugGhc :: Stage -> Flavour -> Flavour
 debugGhc ghcStage f = f
   { ghcDebugged = (>= ghcStage)
-  , rtsWays = do
-      ws <- rtsWays f
-      mconcat
-        [ pure ws
-        , buildingCompilerStage' (>= ghcStage) ? pure (Set.map (<> debug) ws)
-        ]
+  , rtsWays = \stage -> do
+      ws <- rtsWays f stage
+      return $ if succStage stage >= ghcStage
+        then ws <> Set.map (<> debug) ws
+        else ws
   }
 
 -- * CLI and <root>/hadrian.settings options

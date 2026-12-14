@@ -30,7 +30,8 @@ toolArgs = do
 
 compileAndLinkHs :: Args
 compileAndLinkHs = (builder (Ghc CompileHs) ||^ builder (Ghc LinkHs)) ? do
-    ways <- getLibraryWays
+    stage <- getStage
+    ways <- expr (getLibraryWays stage)
     useColor <- shakeColor <$> expr getShakeOptions
     let hasVanilla = elem vanilla ways
         hasDynamic = elem dynamic ways
@@ -163,7 +164,8 @@ ghcLinkArgs = builder (Ghc LinkHs) ? do
 
 findHsDependencies :: Args
 findHsDependencies = builder (Ghc FindHsDependencies) ? do
-    ways <- getLibraryWays
+    stage <- getStage
+    ways <- expr (getLibraryWays stage)
     mconcat [ arg "-M"
             , arg "-include-cpp-deps"
             , commonGhcArgs

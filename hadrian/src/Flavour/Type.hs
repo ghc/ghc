@@ -27,9 +27,9 @@ data Flavour = Flavour {
     textWithSIMDUTF :: Stage -- ^ stage of the /built/ compiler
                     -> Action Bool,
     -- | Build libraries these ways.
-    libraryWays :: Ways,
+    libraryWays :: Stage -> Action (Set Way),
     -- | Build RTS these ways.
-    rtsWays :: Ways,
+    rtsWays :: Stage -> Action (Set Way),
     -- | Build dynamic GHC programs.
     dynamicGhcPrograms :: Stage -- ^ stage of the /built/ compiler
                        -> Action Bool,

@@ -89,7 +89,7 @@ packageTargets stage pkg = do
     else if isLibrary pkg
         then do -- Collect all targets of a library package.
             let pkgWays = if pkg `elem` [rts, libffi] then getRtsWays else getLibraryWays
-            ways  <- interpretInContext context pkgWays
+            ways  <- pkgWays stage
             libs  <- mapM (\w -> pkgLibraryFile (Context stage pkg w (error "unused"))) (Set.toList ways)
             more  <- Rules.Library.libraryTargets context
             setupConfig <- pkgSetupConfigFile context

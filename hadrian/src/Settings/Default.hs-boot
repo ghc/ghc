@@ -4,6 +4,7 @@ module Settings.Default (
     defaultFlavour, defaultBignumBackend
     ) where
 
+import Data.Set (Set)
 import Flavour.Type
 import Expression
 
@@ -16,6 +17,7 @@ data SourceArgs = SourceArgs
 sourceArgs :: SourceArgs -> Args
 
 defaultBuilderArgs, defaultPackageArgs, defaultExtraArgs, defaultHaddockExtraArgs :: Args
-defaultLibraryWays, defaultRtsWays :: Ways
+defaultLibraryWays :: Stage -> Action (Set Way)
+defaultRtsWays :: Stage -> Action (Set Way)
 defaultFlavour :: Flavour
 defaultBignumBackend :: String

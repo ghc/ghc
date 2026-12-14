@@ -11,12 +11,12 @@ ghcInGhciFlavour :: Flavour
 ghcInGhciFlavour = disableProfiledLibs $ defaultFlavour
     { name        = "ghc-in-ghci"
     , extraArgs   = ghciArgs
-    , libraryWays =
-        Set.fromList
-            <$> mconcat
-                [ pure [vanilla]
-                , staged targetSupportsSharedLibs ? pure [dynamic]
-                ]
+    , libraryWays = \stage -> do
+        supportsShared <- targetSupportsSharedLibs stage
+        return $ Set.fromList $ concat
+            [ [vanilla]
+            , [dynamic | supportsShared]
+            ]
     }
 
 ghciArgs :: Args

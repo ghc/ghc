@@ -30,9 +30,9 @@ data Flavour = Flavour {
     -- default due to packaging difficulties described in #20724.
     textWithSIMDUTF :: Bool,
     -- | Build libraries these ways.
-    libraryWays :: Ways,
+    libraryWays :: Stage -> Action (Set Way),
     -- | Build RTS these ways.
-    rtsWays :: Ways,
+    rtsWays :: Stage -> Action (Set Way),
     -- | Build dynamic GHC programs.
     dynamicGhcPrograms :: Action Bool,
     -- | Build profiled GHC.
@@ -324,9 +324,6 @@ noProfilingFlavour = defaultFlavour
     , libraryWays = remove [profiling] defaultLibraryWays
     , ghcProfiled = False } -- Can't build profiled GHC without profiled libraries
 ```
-Note that `rtsWays` is computed from `libraryWays` by default, therefore the above
-change will lead to the removal of `threadedProfiling` way from `rtsWays`. To
-change this behaviour, you can override the default `rtsWays` setting.
 
 Similarly, if we want to completely turn off dynamic linking, we can define a custom
 `Flavour` to this effect:

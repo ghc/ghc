@@ -110,7 +110,7 @@ inTreeCompilerArgs stg = do
     let ghcStage = succStage stg
         pkgCacheStage = if cross then ghcStage else stg
     (hasDynamicRts, hasThreadedRts) <- do
-      ways <- interpretInContext (vanillaContext ghcStage rts) getRtsWays
+      ways <- getRtsWays ghcStage
       return (dynamic `elem` ways, threaded `elem` ways)
     hasDynamic          <- (wayUnit Dynamic) . Context.Type.way <$> (programContext stg ghc)
     leadingUnderscore   <- queryPerStageTargetSpec ghcStage tgtSymbolsHaveLeadingUnderscore

@@ -89,7 +89,7 @@ buildBinary :: [(Resource, Int)] -> FilePath -> Context -> Action ()
 buildBinary rs bin context@Context {..} = do
     needLibrary =<< contextDependencies context
     when (stage > stage0InTree) $ do
-        ways <- interpretInContext context (getLibraryWays <> getRtsWays)
+        ways <- getLibraryWays stage <> getRtsWays stage
         needLibrary [ (rtsContext stage) { way = w } | w <- Set.toList ways ]
     asmSrcs <- interpretInContext context (getContextData asmSrcs)
     asmObjs <- mapM (objectPath context) asmSrcs

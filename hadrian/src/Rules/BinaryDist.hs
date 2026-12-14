@@ -456,7 +456,7 @@ data Compressor = Gzip | Bzip2 | Xz | NoCompressor
 generateBuildMk :: BindistConfig -> Action String
 generateBuildMk BindistConfig{..}  = do
   dynamicGhc <- askDynGhcPrograms executable_stage
-  rtsWays <- unwords . map show . Set.toList <$> interpretInContext (vanillaContext library_stage rts) getRtsWays
+  rtsWays <- unwords . map show . Set.toList <$> getRtsWays library_stage
   cross <- crossStage executable_stage
   return $ unlines [ "GhcRTSWays" =. rtsWays
                    -- MP: TODO just very hacky, should be one place where cross implies static (see programContext for where this is currently)

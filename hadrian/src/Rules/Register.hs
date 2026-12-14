@@ -138,7 +138,7 @@ buildConfFinal :: [(Resource, Int)] -> Context -> FilePath -> Action ()
 buildConfFinal rs context@Context {..} _conf = do
     depPkgIds <- cabalDependencies context
     ensureConfigured context
-    ways <- interpretInContext context (getLibraryWays <> if package `elem` [rts, libffi] then getRtsWays else mempty)
+    ways <- getLibraryWays stage <> if package `elem` [rts, libffi] then getRtsWays stage else mempty
     stamps <- mapM pkgStampFile [ context { way = w } | w <- Set.toList ways ]
     confs <- mapM (\pkgId -> packageDbPath (PackageDbLoc stage Final) <&> (-/- pkgId <.> "conf")) depPkgIds
     -- Important to need these together to avoid introducing a linearisation. This is not the most critical place

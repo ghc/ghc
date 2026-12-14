@@ -11,6 +11,8 @@ module Settings (
     flavourFileRules
     ) where
 
+import Data.Set (Set)
+
 import CommandLine
 import Expression
 import Flavour
@@ -38,11 +40,15 @@ getExtraArgs = expr flavour >>= extraArgs
 getArgs :: Args
 getArgs = mconcat [ defaultBuilderArgs, defaultPackageArgs, getExtraArgs ]
 
-getLibraryWays :: Ways
-getLibraryWays = expr flavour >>= libraryWays
+getLibraryWays :: Stage -> Action (Set Way)
+getLibraryWays stage = do
+  f <- flavour
+  libraryWays f stage
 
-getRtsWays :: Ways
-getRtsWays = expr flavour >>= rtsWays
+getRtsWays :: Stage -> Action (Set Way)
+getRtsWays stage = do
+  f <- flavour
+  rtsWays f stage
 
 getBignumBackend :: Expr String
 getBignumBackend = bignumBackend <$> expr flavour

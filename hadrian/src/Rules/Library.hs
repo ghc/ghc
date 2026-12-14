@@ -141,7 +141,7 @@ buildPackage root fp = do
   -- we restamp it because a dependency changes.
   time <- liftIO $ getCurrentTime
   writeFileAtomic fp (show time)
-  ways <- interpretInContext ctx getLibraryWays
+  ways <- getLibraryWays stage
   let hasVanilla = elem vanilla ways
       hasDynamic = elem dynamic ways
   support <- targetSupportsSharedLibs stage

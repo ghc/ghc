@@ -139,7 +139,8 @@ commonCabalArgs stage = do
 -- Default flavours and not using context.
 libraryArgs :: Args
 libraryArgs = do
-    flavourWays <- getLibraryWays
+    stage <- getStage
+    flavourWays <- expr (getLibraryWays stage)
     contextWay  <- getWay
     let ways = Set.insert contextWay flavourWays
         hasVanilla = vanilla `elem` ways

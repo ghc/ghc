@@ -624,7 +624,7 @@ generateSettings libraryStage settingsFile includeLibDir rel_pkg_db = do
           -- RTS is built with.
           -- The settings file is regenerated at install time when installing a bindist.
           , ("RTS ways", unwords . map show . Set.toList <$>
-              expr (interpretInContext (vanillaContext libraryStage rts) getRtsWays))
+              expr (getRtsWays libraryStage))
           , ("Relative Global Package DB", pure rel_pkg_db)
           , ("base unit-id", pure base_unit_id)
           , ("Project Unit Id", pure ghc_unit_id)

@@ -13,6 +13,7 @@ module Settings.Default (
     defaultFlavour, defaultBignumBackend
     ) where
 
+import Data.Set (Set)
 import qualified Data.Set as Set
 
 import qualified Hadrian.Builder.Sphinx
@@ -213,35 +214,41 @@ testsuitePackages = return ([ timeout | windowsHost ] ++ [ checkPpr, checkExact,
 -- * We always build 'vanilla' way.
 -- * We build 'profiling' way when stage > Stage0.
 -- * We build 'dynamic' way when stage > Stage0 and the platform supports it.
-defaultLibraryWays :: Ways
-defaultLibraryWays = do
-    stage <- getStage
-    Set.fromList <$>
-      mconcat
-      [ pure [vanilla]
-      , notStage0 ? pure [profiling]
-      , notStage0 ? targetSupportsSharedLibs stage ? pure [dynamic, profilingDynamic]
+defaultLibraryWays :: Stage -> Action (Set Way)
+defaultLibraryWays stage = do
+  supportsShared <- targetSupportsSharedLibs stage
+  let notStage0 = case stage of
+        Stage0{} -> False
+        _ -> True
+  return $ Set.fromList $ concat $ concat $
+      [ [[vanilla]]
+      , [[profiling] | notStage0]
+      , [[dynamic, profilingDynamic] | notStage0 && supportsShared]
       ]
 
 -- | Default build ways for the RTS.
-defaultRtsWays :: Ways
-defaultRtsWays = do
-  stage <- getStage
-  Set.fromList <$>
-     mconcat
-     [ pure [vanilla]
-     , notStage0 ? pure
-         [ profiling, debugProfiling
-         , debug
-         ]
-     , notStage0 ? targetSupportsThreadedRts stage ? pure [threaded, threadedProfiling, threadedDebugProfiling, threadedDebug]
-     , notStage0 ? targetSupportsSharedLibs stage ? pure
-         [ dynamic, profilingDynamic, debugDynamic, debugProfilingDynamic
-         ]
-     , notStage0 ? targetSupportsSharedLibs stage ? targetSupportsThreadedRts stage ? pure
-        [ threadedDynamic, threadedDebugDynamic, threadedProfilingDynamic, threadedDebugProfilingDynamic
+defaultRtsWays ::  Stage -> Action (Set Way)
+defaultRtsWays stage = do
+  threadedRts <- targetSupportsThreadedRts stage
+  sharedLibs <- targetSupportsSharedLibs stage
+  let notStage0 = case stage of
+        Stage0{} -> False
+        _ -> True
+  return $ Set.fromList $ concat $ concat
+      [ [[vanilla]]
+      , [ [ profiling, debugProfiling, debug ]
+        | notStage0
         ]
-     ]
+      , [ [threaded, threadedProfiling, threadedDebugProfiling, threadedDebug]
+        | notStage0 && threadedRts
+        ]
+      , [ [dynamic, profilingDynamic, debugDynamic, debugProfilingDynamic]
+        | notStage0 && sharedLibs
+        ]
+      , [ [threadedDynamic, threadedDebugDynamic, threadedProfilingDynamic, threadedDebugProfilingDynamic]
+        | notStage0 && threadedRts && sharedLibs
+        ]
+      ]
 
 -- TODO: Move C source arguments here
 -- | Default and package-specific source arguments.
