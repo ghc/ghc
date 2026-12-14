@@ -388,6 +388,15 @@ schedule (Capability *initialCapability, Task *task)
     }
 #endif
 
+    // We are now comitted to running this thread on this capability.
+    // We will enter the "run-thread" loop. Do the various pre-run
+    // activities.
+
+    resumeHeapProfTimer();
+
+    // Let the idle gc tracker know that we're running a thread again
+    notifyIdleGcActive();
+
     traceEventRunThread(cap, t);
 
     // Context switches are normally initiated by the timer signal. If however
@@ -426,8 +435,6 @@ schedule (Capability *initialCapability, Task *task)
       // loop back here, so make sure to set CurrentTSO after that.
       cap->r.rCurrentTSO = t;
 
-      resumeHeapProfTimer();
-
       ASSERT_FULL_CAPABILITY_INVARIANTS(cap,task);
       ASSERT(t->cap == cap);
       ASSERT(t->bound ? t->bound->task->cap == cap : 1);
@@ -447,9 +454,6 @@ schedule (Capability *initialCapability, Task *task)
 
       dirty_TSO(cap,t);
       dirty_STACK(cap,t->stackobj);
-
-      // Let the idle gc tracker know that we're running a thread again
-      notifyIdleGcActive();
 
       switch (prev_what_next) {
 
@@ -492,6 +496,11 @@ schedule (Capability *initialCapability, Task *task)
       // don't want it set when not running a Haskell thread.
       cap->r.rCurrentTSO = NULL;
 
+      // Costs for the scheduler are assigned to CCS_SYSTEM
+#if defined(PROFILING)
+      cap->r.rCCCS = CCS_SYSTEM;
+#endif
+
       // And save the current errno in this thread.
       // XXX: possibly bogus for SMP because this thread might already
       // be running again, see code below.
@@ -506,12 +515,6 @@ schedule (Capability *initialCapability, Task *task)
       IF_DEBUG(sanity, checkTSO(t));
 
       // ----------------------------------------------------------------------
-
-      // Costs for the scheduler are assigned to CCS_SYSTEM
-      pauseHeapProfTimer();
-#if defined(PROFILING)
-      cap->r.rCCCS = CCS_SYSTEM;
-#endif
 
       ready_to_gc = false;
 
@@ -591,7 +594,20 @@ schedule (Capability *initialCapability, Task *task)
       }
 
     } /* End of the run-thread loop. We use an explicit goto to continue
-       * (in the cases above) otherwise we drop out of run-thread loop. */
+       * (in the cases above) otherwise we drop out of run-thread loop.
+       *
+       * We declare this point to be our context switch point, where we
+       * are done running this thread and will now go back to the start
+       * of the scheduler loop, to do the next thing. We do our
+       * contex-switch time checks and activities here.
+       *
+       * To be pedantic, there are a few cases where we will end up
+       * running the same thread again:
+       *  - after a GC (usually),
+       *  - after an interrupt (often),
+       *  - after a context switch (if there's no other thread to run)
+       *  - after reaching an allocation limit (if no exception is thrown)
+       */
 
     schedulePostRunThreadCheckSTM(cap,t);
     schedulePostRunThreadCheckAllocLimit(cap, t);
@@ -614,6 +630,8 @@ schedule (Capability *initialCapability, Task *task)
         }
         traceEventStopThread(cap, t, status, status_detail);
     }
+
+    pauseHeapProfTimer();
 
     if (ready_to_gc || scheduleNeedToGcForHeapCensus()) {
       scheduleDoGC(&cap,task,false,ready_to_gc,false,false);
