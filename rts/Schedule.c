@@ -388,6 +388,8 @@ schedule (Capability *initialCapability, Task *task)
     }
 #endif
 
+    traceEventRunThread(cap, t);
+
     // Context switches are normally initiated by the timer signal. If however
     // the user specified "context switch as often as possible", with +RTS -C0
     // then we now arrange for an early context switch. Context switching very
@@ -449,8 +451,6 @@ schedule (Capability *initialCapability, Task *task)
       // Let the idle gc tracker know that we're running a thread again
       notifyIdleGcActive();
 
-      traceEventRunThread(cap, t);
-
       switch (prev_what_next) {
 
       case ThreadKilled:
@@ -500,24 +500,6 @@ schedule (Capability *initialCapability, Task *task)
       // Similarly for Windows error code
       t->saved_winerror = GetLastError();
 #endif
-
-      if (ret == ThreadBlocked) {
-          StgThreadWhyBlocked why_blocked = ACQUIRE_LOAD(&t->why_blocked);
-          EventThreadStatus status = eventlogThreadStatusBlocked(why_blocked);
-          StgWord32 status_detail = 0;
-          if (why_blocked == BlockedOnBlackHole) {
-              StgTSO *owner = blackHoleOwner(t->block_info.bh->bh);
-              status_detail = owner != NULL ? owner->id : 0;
-          }
-          traceEventStopThread(cap, t, status, status_detail);
-      } else {
-          EventThreadStatus status = eventlogThreadStatus(ret);
-          StgWord32 status_detail = 0;
-          if (ret == StackOverflow) {
-              status_detail = t->tot_stack_size;
-          }
-          traceEventStopThread(cap, t, status, status_detail);
-      }
 
       ASSERT_FULL_CAPABILITY_INVARIANTS(cap,task);
       ASSERT(t->cap == cap);
@@ -616,6 +598,25 @@ schedule (Capability *initialCapability, Task *task)
 
     schedulePostRunThreadCheckSTM(cap,t);
     schedulePostRunThreadCheckAllocLimit(cap, t);
+
+    { /* trace thread stop reason */
+        EventThreadStatus status;
+        StgWord32 status_detail = 0;
+        if (ret == ThreadBlocked) {
+            StgThreadWhyBlocked why_blocked = ACQUIRE_LOAD(&t->why_blocked);
+            status = eventlogThreadStatusBlocked(why_blocked);
+            if (why_blocked == BlockedOnBlackHole) {
+                StgTSO *owner = blackHoleOwner(t->block_info.bh->bh);
+                status_detail = owner != NULL ? owner->id : 0;
+            }
+        } else {
+            status = eventlogThreadStatus(ret);
+            if (ret == StackOverflow) {
+                status_detail = t->tot_stack_size;
+            }
+        }
+        traceEventStopThread(cap, t, status, status_detail);
+    }
 
     if (ready_to_gc || scheduleNeedToGcForHeapCensus()) {
       scheduleDoGC(&cap,task,false,ready_to_gc,false,false);
