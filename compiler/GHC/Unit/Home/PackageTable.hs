@@ -28,7 +28,7 @@ module GHC.Unit.Home.PackageTable
   , emptyHomePackageTable
   , emptyOnDemandHomePackageTable
 
-  , isOneShotMode
+  , supportsOnDemandLoading
   , isHptEmpty
 
   -- , HomeLoaderState -- TODO: should this be opaque? Probably
@@ -41,7 +41,7 @@ module GHC.Unit.Home.PackageTable
     -- * Extending the HPT
   , addHomeModInfoToHpt
   , addHomeModInfosToHpt
-  , addOnDemandHomeModule
+  , addOnDemandHomeModInfoToHpt
 
     -- * Restrict the HPT
   , restrictHpt
@@ -123,15 +123,15 @@ data HomePackageTable
   = HPT_Make { table :: {-# UNPACK #-} !(IORef (DModuleNameEnv HomeModInfo)) }
   | HPT_OneShot { loader :: {-# UNPACK #-} !(IORef HomeLoaderState) }
 
-isOneShotMode :: HomePackageTable -> Bool
-isOneShotMode = \ case
+supportsOnDemandLoading :: HomePackageTable -> Bool
+supportsOnDemandLoading = \ case
   HPT_OneShot{} -> True
   HPT_Make{} -> False
 
 isHptEmpty :: HomePackageTable -> IO Bool
 isHptEmpty = \ case
   HPT_OneShot{loader} -> null . hls_table <$> readIORef loader
-  HPT_Make{table} -> isNullUDFM <$> readIORef table
+  HPT_Make{table} -> null <$> readIORef table
 
 -- | Create a new 'HomePackageTable'.
 --
@@ -151,47 +151,47 @@ emptyOnDemandHomePackageTable = do
 
 data HomeLoaderState = HomeLoaderState
   { hls_table            :: DModuleNameEnv HomeModInfo
-  , hls_indices          :: !LoaderIndices
+  , hls_indices          :: !SharedLoaderState
   , hls_is_boot          :: InstalledModuleEnv ModuleNameWithIsBoot
   , hls_stats            :: !HptStats
   }
 
-data LoaderIndices = LoaderIndices
-  { li_inst_env         :: !InstEnv
-  , li_fam_inst_env     :: !FamInstEnv
-  , li_rule_base        :: !RuleBase
-  , li_ann_env          :: !AnnEnv
-  , li_complete_matches :: !CompleteMatches
+data SharedLoaderState = SharedLoaderIndices
+  { sls_inst_env         :: !InstEnv
+  , sls_fam_inst_env     :: !FamInstEnv
+  , sls_rule_base        :: !RuleBase
+  , sls_ann_env          :: !AnnEnv
+  , sls_complete_matches :: !CompleteMatches
   }
 
-emptyLoaderIndices :: LoaderIndices
-emptyLoaderIndices = LoaderIndices
-  { li_inst_env         = emptyInstEnv
-  , li_fam_inst_env     = emptyFamInstEnv
-  , li_rule_base        = emptyRuleBase
-  , li_ann_env          = emptyAnnEnv
-  , li_complete_matches = []
+emptySharedLoaderState :: SharedLoaderState
+emptySharedLoaderState = SharedLoaderIndices
+  { sls_inst_env         = emptyInstEnv
+  , sls_fam_inst_env     = emptyFamInstEnv
+  , sls_rule_base        = emptyRuleBase
+  , sls_ann_env          = emptyAnnEnv
+  , sls_complete_matches = []
   }
 
-extendLoaderIndices :: LoaderIndices -> HomeModInfo -> LoaderIndices
-extendLoaderIndices li hmi = LoaderIndices
-  { li_inst_env         = extendInstEnvList (li_inst_env li) (instEnvElts (md_insts details))
-  , li_fam_inst_env     = extendFamInstEnvList (li_fam_inst_env li) (md_fam_insts details)
-  , li_rule_base        = extendRuleBaseList (li_rule_base li) (md_rules details)
-  , li_ann_env          = extendAnnEnvList (li_ann_env li) (md_anns details)
-  , li_complete_matches = li_complete_matches li ++ md_complete_matches details
+extendSharedLoaderState :: SharedLoaderState -> HomeModInfo -> SharedLoaderState
+extendSharedLoaderState li hmi = SharedLoaderIndices
+  { sls_inst_env         = extendInstEnvList (sls_inst_env li) (instEnvElts (md_insts details))
+  , sls_fam_inst_env     = extendFamInstEnvList (sls_fam_inst_env li) (md_fam_insts details)
+  , sls_rule_base        = extendRuleBaseList (sls_rule_base li) (md_rules details)
+  , sls_ann_env          = extendAnnEnvList (sls_ann_env li) (md_anns details)
+  , sls_complete_matches = sls_complete_matches li ++ md_complete_matches details
   }
   where
     details = hm_details hmi
 
-rebuildLoaderIndices :: DModuleNameEnv HomeModInfo -> LoaderIndices
-rebuildLoaderIndices = foldl' extendLoaderIndices emptyLoaderIndices . eltsUDFM
+rebuildSharedLoaderState :: DModuleNameEnv HomeModInfo -> SharedLoaderState
+rebuildSharedLoaderState = foldUDFM (flip extendSharedLoaderState) emptySharedLoaderState
 
 emptyHomeLoaderState :: HomeLoaderState
 emptyHomeLoaderState =
   HomeLoaderState
     { hls_table = emptyUDFM
-    , hls_indices = emptyLoaderIndices
+    , hls_indices = emptySharedLoaderState
     , hls_is_boot = emptyInstalledModuleEnv
     , hls_stats = emptyHptStats
     }
@@ -200,12 +200,12 @@ insertLoadedHomeModInfo :: ModuleName -> HomeModInfo -> HomeLoaderState -> HomeL
 insertLoadedHomeModInfo mn hmi hls
   | mn `elemUDFM` hls_table hls
   = hls { hls_table   = tbl
-        , hls_indices = rebuildLoaderIndices tbl
+        , hls_indices = rebuildSharedLoaderState tbl
         , hls_stats   = stats'
         }
   | otherwise
   = hls { hls_table   = tbl
-        , hls_indices = extendLoaderIndices (hls_indices hls) hmi
+        , hls_indices = extendSharedLoaderState (hls_indices hls) hmi
         , hls_stats   = stats'
         }
   where
@@ -264,19 +264,19 @@ hptLoadedModFamInsts hpt@HPT_OneShot{} modl =
     <$> lookupHptByModule hpt modl
 
 hptLoadedInstEnv :: HomePackageTable -> IO InstEnv
-hptLoadedInstEnv = queryOnDemandHpt emptyInstEnv (li_inst_env . hls_indices)
+hptLoadedInstEnv = queryOnDemandHpt emptyInstEnv (sls_inst_env . hls_indices)
 
 hptLoadedFamInstEnv :: HomePackageTable -> IO FamInstEnv
-hptLoadedFamInstEnv = queryOnDemandHpt emptyFamInstEnv (li_fam_inst_env . hls_indices)
+hptLoadedFamInstEnv = queryOnDemandHpt emptyFamInstEnv (sls_fam_inst_env . hls_indices)
 
 hptLoadedRuleBase :: HomePackageTable -> IO RuleBase
-hptLoadedRuleBase = queryOnDemandHpt emptyRuleBase (li_rule_base . hls_indices)
+hptLoadedRuleBase = queryOnDemandHpt emptyRuleBase (sls_rule_base . hls_indices)
 
 hptLoadedAnnEnv :: HomePackageTable -> IO AnnEnv
-hptLoadedAnnEnv = queryOnDemandHpt emptyAnnEnv (li_ann_env . hls_indices)
+hptLoadedAnnEnv = queryOnDemandHpt emptyAnnEnv (sls_ann_env . hls_indices)
 
 hptLoadedCompleteMatches :: HomePackageTable -> IO CompleteMatches
-hptLoadedCompleteMatches = queryOnDemandHpt [] (li_complete_matches . hls_indices)
+hptLoadedCompleteMatches = queryOnDemandHpt [] (sls_complete_matches . hls_indices)
 
 hptLoadedStats :: HomePackageTable -> IO (Maybe HptStats)
 hptLoadedStats = queryOnDemandHpt Nothing (Just . hls_stats)
@@ -288,6 +288,9 @@ hptBumpDeclsOut HPT_OneShot{loader} =
     let stats = hls_stats hls
     in (hls { hls_stats = stats { hpt_n_decls_out = hpt_n_decls_out stats + 1 } }, ())
 
+-- | Home Package Table stats about 'HomeModDetails' that have been on-demand loaded.
+--
+-- 'EpsStats'.
 data HptStats = HptStats
   { hpt_n_ifaces_in :: !Int
   , hpt_n_decls_in  :: !Int
@@ -380,7 +383,7 @@ restrictHpt HPT_OneShot{loader} hmis =
          -- Note that 'hls_stats' are cumulative counters of what has been
          -- read, so we deliberately do not adjust them here.
          else (hls { hls_table   = table'
-                   , hls_indices = rebuildLoaderIndices table'
+                   , hls_indices = rebuildSharedLoaderState table'
                    }, ())
 
 -- | Restrict a table of 'HomeModInfo's to the modules of the given 'HomeModInfo's.
@@ -396,9 +399,9 @@ restrictHomeModInfoTable hmis table =
 addListToHpt :: HomePackageTable -> [(ModuleName, HomeModInfo)] -> IO ()
 addListToHpt hpt = mapM_ (uncurry (addToHpt hpt))
 
-addOnDemandHomeModule :: HomePackageTable -> HomeModInfo -> IO ()
-addOnDemandHomeModule hpt@HPT_Make{} hmi = addHomeModInfoToHpt hmi hpt
-addOnDemandHomeModule HPT_OneShot{loader} hmi =
+addOnDemandHomeModInfoToHpt :: HomePackageTable -> HomeModInfo -> IO ()
+addOnDemandHomeModInfoToHpt hpt@HPT_Make{} hmi = addHomeModInfoToHpt hmi hpt
+addOnDemandHomeModInfoToHpt HPT_OneShot{loader} hmi =
   atomicModifyIORef' loader $ \hls ->
     (insertLoadedHomeModInfo (moduleName modl) hmi hls , () )
   where
@@ -417,14 +420,14 @@ hptSetBootInfo HPT_OneShot{loader} is_boot_env =
 -- | Get all 'CompleteMatches' (arising from COMPLETE pragmas) present in all
 -- modules from this unit's HPT.
 hptCompleteSigs :: HomePackageTable -> IO CompleteMatches
-hptCompleteSigs HPT_OneShot{loader} = li_complete_matches . hls_indices <$> readIORef loader
+hptCompleteSigs HPT_OneShot{loader} = sls_complete_matches . hls_indices <$> readIORef loader
 hptCompleteSigs hpt@HPT_Make{} = concatHpt (md_complete_matches . hm_details) hpt
 
 -- | Find all the instance declarations (of classes and families) from this Home Package Table
 hptAllInstances :: HomePackageTable -> IO (InstEnv, [FamInst])
 hptAllInstances HPT_OneShot{loader} = do
   li <- hls_indices <$> readIORef loader
-  return (li_inst_env li, famInstEnvElts (li_fam_inst_env li))
+  return (sls_inst_env li, famInstEnvElts (sls_fam_inst_env li))
 hptAllInstances hpt@HPT_Make{} = do
   hits <- flip concatHpt hpt $ \mod_info -> do
      let details = hm_details mod_info
@@ -442,7 +445,7 @@ hptAllFamInstances = fmap mkModuleEnv . concatHpt (\hmi -> [(hmiModule hmi, hmiF
 
 -- | All annotations from the HPT
 hptAllAnnotations :: HomePackageTable -> IO AnnEnv
-hptAllAnnotations HPT_OneShot{loader} = li_ann_env . hls_indices <$> readIORef loader
+hptAllAnnotations HPT_OneShot{loader} = sls_ann_env . hls_indices <$> readIORef loader
 hptAllAnnotations hpt@HPT_Make{} = mkAnnEnv <$> concatHpt (md_anns . hm_details) hpt
 
 --------------------------------------------------------------------------------

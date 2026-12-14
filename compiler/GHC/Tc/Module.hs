@@ -191,7 +191,7 @@ import qualified Data.Map as M
 import Data.Foldable ( for_ )
 import Data.Traversable ( for )
 import Data.IORef( newIORef )
-import GHC.Unit.Home.PackageTable (hptSetBootInfo, isOneShotMode)
+import GHC.Unit.Home.PackageTable (hptSetBootInfo, supportsOnDemandLoading)
 
 {-
 ************************************************************************
@@ -2176,7 +2176,7 @@ runTcInteractive tcm_plugin_handling hsc_env thing_inside
 
 
        ; (home_insts, home_fam_insts) <-
-           if isOneShotMode (hsc_HPT hsc_env)
+           if supportsOnDemandLoading (hsc_HPT hsc_env)
              then pure (emptyInstEnv, [])
              else liftIO $ UnitEnv.hugAllInstances (hsc_unit_env hsc_env)
 

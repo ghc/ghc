@@ -870,7 +870,7 @@ loadInterface doc_str mod from
                   else do
                     details <- liftIfG $ typecheckIface iface
                     hm_linkable <- liftIO $ findHomeModLinkable hsc_env iface details loc
-                    liftIO $ addOnDemandHomeModule hpt (HomeModInfo final_iface details hm_linkable)
+                    liftIO $ addOnDemandHomeModInfoToHpt hpt (HomeModInfo final_iface details hm_linkable)
             Nothing -> dontLeakTheHUG $ do
               --      Load the new ModIface into the External Package State
               --
@@ -891,7 +891,7 @@ loadInterface doc_str mod from
               massertPpr
                     (moduleUnitId mod `Set.notMember` hsc_all_home_unit_ids hsc_env)
                       (text "Attempting to load home package interface into the EPS" $$ ppr (HUG.allUnits $ hsc_HUG hsc_env) $$ doc_str $$ ppr mod $$ ppr (moduleUnitId mod))
-              addModIfacePartsToEps mod iface
+              addModIfaceToEps mod iface
 
         ; -- invoke plugins with *full* interface, not final_iface, to ensure
           -- that plugins have access to declarations, etc.
@@ -914,8 +914,8 @@ loadHiBootSelf iface
 liftIfG :: IfG a -> IfM lcl a
 liftIfG x = setLclEnv () x
 
-addModIfacePartsToEps :: Module -> ModIface -> IfL ()
-addModIfacePartsToEps mod iface = do
+addModIfaceToEps :: Module -> ModIface -> IfL ()
+addModIfaceToEps mod iface = do
   purged_hsc_env <- getTopEnv
 
   ignore_prags  <- goptM Opt_IgnoreInterfacePragmas

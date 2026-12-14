@@ -1108,7 +1108,7 @@ bumpDeclStats name
         ; hsc_env <- getTopEnv
         ; let hpt = hsc_HPT hsc_env
               is_on_demand_home_decl
-                | isOneShotMode hpt
+                | supportsOnDemandLoading hpt
                 , Just home_unit <- hsc_home_unit_maybe hsc_env
                 , Just mod <- nameModule_maybe name
                 = isHomeModule home_unit mod

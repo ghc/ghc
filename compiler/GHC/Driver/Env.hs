@@ -305,7 +305,7 @@ hugSomeThingsBelowUs :: (HomeModInfo -> [a]) -> Bool -> UnitEnv -> UnitId -> Mod
 -- `UnitEnv` rather than `HscEnv`)
 -- See Note [The ModuleGraph]
 hugSomeThingsBelowUs extract include_hi_boot unit_env uid mn
-  | HPT.isOneShotMode (ue_hpt unit_env)
+  | HPT.supportsOnDemandLoading (ue_hpt unit_env)
   = pure []
   | otherwise
   = let hug = ue_home_unit_graph unit_env

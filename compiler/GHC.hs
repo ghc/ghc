@@ -705,7 +705,7 @@ setUnitDynFlagsNoCheck uid dflags1 = do
                 text "The table was cleared any way."
               )
       the_hpt <-
-        case (HPT.isOneShotMode (homeUnitEnv_hpt hue), ghcMode updated_dflags) of
+        case (HPT.supportsOnDemandLoading (homeUnitEnv_hpt hue), ghcMode updated_dflags) of
           (True,  OneShot) ->
             pure $ homeUnitEnv_hpt hue
           (True,  CompManager) -> do
