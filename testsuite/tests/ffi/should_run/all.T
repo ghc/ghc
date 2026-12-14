@@ -242,6 +242,15 @@ test('IncallAffinity',
      compile_and_run,
      ['IncallAffinity_c.c -no-hs-main'])
 
+test('IncallAffinityRepeat',
+     [req_target_smp, only_ways(['threaded1', 'threaded2']),
+      extra_run_opts('+RTS -N2 -RTS'),
+      # Unregisterised builds support only one capability
+      when(unregisterised(), skip),
+      req_c],
+     compile_and_run,
+     ['IncallAffinityRepeat_c.c -no-hs-main'])
+
 test('T19237', req_c, compile_and_run, ['T19237_c.c'])
 
 test('T21305', [cmm_src], multi_compile_and_run,

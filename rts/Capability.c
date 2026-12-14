@@ -953,9 +953,9 @@ static Capability * find_capability_for_task(const Task * task)
  *
  * Capability *waitForSomeCapability (Task *task)
  *
- * Like waitForCapability but the task need not already be associated
- * with a capability. If it is not associated, an appropriate one will
- * be chosen. Used in rts_lock(), for calling into the RTS from outside.
+ * Like waitForCapability, but first choose an appropriate capability and
+ * associate the task with it. Used in rts_lock(), for calling into the RTS
+ * from outside.
  * ------------------------------------------------------------------------- */
 
 #if !defined(THREADED_RTS)
@@ -975,16 +975,9 @@ void waitForCapability (Task *task)
 
 Capability *waitForSomeCapability (Task *task)
 {
-    Capability *cap = task->cap;
-    if (cap == NULL) {
-        cap = find_capability_for_task(task);
-
-        // record the Capability as the one this Task is now associated with.
-        task->cap = cap;
-    }
-
+    ASSERT(task->cap == NULL || RELAXED_LOAD(&task->cap->running_task) != task);
+    task->cap = find_capability_for_task(task);
     waitForCapability_(task, false /*high_priority*/);
-
     return task->cap;
 }
 

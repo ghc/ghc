@@ -304,10 +304,12 @@ INLINE_HEADER Capability *getCapability(uint32_t i)
 //
 void waitForCapability (Task *task);
 
-// If the task is not already associated with a capability, select some
-// reasonable choice of capability and associate the task with the chosen
-// capability (i.e. the task->cap is set to the new choice). Then acquire the
-// chosen capability, waiting as necessary.
+// Select some reasonable choice of capability and associate the task with
+// the chosen capability (i.e. the task->cap is set to the new choice). Then
+// acquire the chosen capability, waiting as necessary. An earlier task->cap
+// is ignored, so that rts_setInCallCapability works for each in-call.
+// The task must not own a capability, so an earlier task->cap is only left
+// over from an earlier call.
 //
 // Returns the now-acquired cap that was newly associated with the task.
 //
