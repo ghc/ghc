@@ -874,3 +874,11 @@ test('T28040',
       req_target_smp,
       extra_run_opts('+RTS -T -N4 -qn1 -RTS')],
      compile_and_run, [''])
+
+# getrusage counts voluntary context switches on Linux.
+test('IdleCapGC',
+     [only_ways(['threaded1', 'threaded2']),
+      req_target_smp, req_c,
+      unless(opsys('linux'), skip),
+      extra_run_opts('+RTS -N4 -qg -V0 -RTS')],
+     compile_and_run, ['IdleCapGC_c.c'])

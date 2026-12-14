@@ -308,6 +308,7 @@ initCapability (Capability *cap, uint32_t i)
     cap->n_returning_tasks  = 0;
     cap->inbox              = (Message*)END_TSO_QUEUE;
     cap->putMVars           = NULL;
+    cap->release_to_worker  = false;
     cap->sparks             = allocSparkPool();
     cap->spark_stats.created    = 0;
     cap->spark_stats.dud        = 0;
@@ -709,6 +710,7 @@ void releaseCapability_ (Capability* cap)
             debugTrace(DEBUG_sched,
                        "starting new worker on capability %d", cap->no);
             startWorkerTask(cap);
+            cap->release_to_worker = false;
             return;
         }
     }
@@ -717,12 +719,13 @@ void releaseCapability_ (Capability* cap)
     // If there is some work to do on this capability (e.g. runnable thread),
     // then give the capability to a worker task.
     //
-    // We also check the cap->interrupt flag to avoid a race condition.
+    // We also check the cap->release_to_worker flag to avoid a race condition.
     // See Note [prodCapability reliability].
     //
-    if (!emptyRunQueue(cap) || !emptyInbox(cap) || cap->interrupt ||
+    if (!emptyRunQueue(cap) || !emptyInbox(cap) || cap->release_to_worker ||
         (!cap->disabled && !emptySparkPoolCap(cap)) || globalWorkToDo()) {
         if (cap->spare_workers) {
+            cap->release_to_worker = false;
             giveCapabilityToTask(cap, cap->spare_workers);
             // The worker Task pops itself from the queue;
             return;
@@ -1452,20 +1455,35 @@ void releaseAllCapabilities(uint32_t n, Capability *keep_cap, Task *task)
  * a shared variable set and tested while holding the cap->lock.
  *
  * The scheme is as follows:
- * 1. Set the cap->interrupt flag in prodCapability while holding the cap->lock
- * 2. Test the cap->interrupt flag in releaseCapability_ while holding the
- *    cap->lock. If the flag is set then make sure to pass the capability to
- *    a worker task (which often would be the task that was just releasing it).
- * 3. Make sure to reset the cap->interrupt flag at the start of the scheduler
- *    loop. (Historically it was only reset when running a Haskell thread.)
- *    We must do this before the scheduler yields again or we could loop
- *    indefinitely.
+ * 1. Set the cap->release_to_worker flag in prodCapability while holding the
+ *    cap->lock.
+ * 2. Test the cap->release_to_worker flag in releaseCapability_ while holding
+ *    the cap->lock. If the flag is set then make sure to pass the capability to
+ *    a worker task (which often would be the task that was just releasing it),
+ *    and reset the flag.
  *
  * This scheme ensures that we run the scheduler loop once more, which will
- * react to the prod or reset the flag and yield again. In particular for
- * getting tasks into GC they will do that in yieldCapability, and for ctl-c
- * the scheduler will asks the I/O manager to poll for events which will pick
- * up pending signals.
+ * react to the prod. In particular for getting tasks into GC they will do
+ * that in yieldCapability. For ctl-c the scheduler loop sees that sched_state
+ * is SCHED_INTERRUPTING, and for the idle GC that isIdleGcPending() is true.
+ *
+ * The flag stays set if releaseCapability_ gives the capability to some other
+ * task, e.g. a returning task. Then a later release wakes a worker for it,
+ * which costs at most one extra iteration of the scheduler loop.
+ *
+ * The flag also stays set when waitForGcThreads prods a capability that is
+ * running Haskell code, because the task then joins the parallel GC in
+ * yieldCapability and keeps the capability. So after the GC, the next release
+ * of the capability wakes a worker too. When a worker task yields, that is
+ * usually the task itself, but when a bound task releases the capability,
+ * another OS thread wakes up.
+ *
+ * We do not use cap->interrupt for this, for two reasons. The scheduler loop
+ * resets cap->interrupt without cap->lock, so the reset can race with a prod
+ * and lose it. We set, test and reset cap->release_to_worker only while
+ * holding cap->lock. Also, other code sets cap->interrupt too (e.g.
+ * interruptAllCapabilities on each GC), and on an idle capability nothing
+ * resets it. So a set cap->interrupt does not mean that there is work to do.
  * ------------------------------------------------------------------------- */
 
 #if defined(THREADED_RTS)
@@ -1474,22 +1492,11 @@ void
 prodCapability (Capability *cap)
 {
     ACQUIRE_LOCK(&cap->lock);
-    if (cap->running_task) {
-        /* Set the cap->interrupt so that the capability will not go idle
-         * before attending to the reason for the interrupt.
-         * See Note [prodCapability reliability].
-         */
-        interruptCapability(cap);
-    } else {
-        /* Set the cap->interrupt first so that releaseCapability_ will see
-         * that there is something to do on this capability and ensure the
-         * cap is given to a task. See Note [prodCapability reliability].
-         */
-        interruptCapability(cap);
+    cap->release_to_worker = true;
+    interruptCapability(cap);
+    if (!cap->running_task) {
         releaseCapability_(cap);
     }
-    /* Notice that we use interruptCapability either way, but for different
-     * reasons */
     RELEASE_LOCK(&cap->lock);
 }
 

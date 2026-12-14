@@ -276,8 +276,9 @@ schedule (Capability *initialCapability, Task *task)
         barf("sched_state: %" FMT_Word, sched_state);
     }
 
-    // Reset the interrupt flag upon starting the scheduler loop.
-    // See Note [prodCapability reliability].
+    // Reset the interrupt flag at the start of each loop iteration.
+    // Then an interrupt that comes later in this iteration (e.g. from
+    // sendMessage) still stops the Haskell thread that we run next.
     RELAXED_STORE(&cap->interrupt, false);
 
     scheduleFindWork(&cap);

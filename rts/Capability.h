@@ -126,8 +126,8 @@ struct Capability_ {
     // *not* switch threads.  This is used to stop a Capability in
     // order to do GC, for example.
     //
-    // The interrupt flag is always reset before we start running
-    // Haskell code, unlike the context_switch flag which is only
+    // The interrupt flag is reset at the start of each iteration of
+    // the scheduler loop, unlike the context_switch flag which is only
     // reset after we have executed the context switch.
     //
     // Does not require lock to read or write.
@@ -161,6 +161,7 @@ struct Capability_ {
     //    wakeup_queue
     //    inbox
     //    putMVars
+    //    release_to_worker
     Mutex lock;
 
     // Tasks waiting to return from a foreign call, or waiting to make
@@ -179,6 +180,15 @@ struct Capability_ {
     // putMVars are really messages, but they're allocated with malloc() so they
     // can't go on the inbox queue: the GC would get confused.
     struct PutMVar_ *putMVars;
+
+    // Set when a task must run the scheduler loop on this Capability, even
+    // if there is no other work.
+    // Then releaseCapability_ gives the Capability to a worker and resets
+    // the flag (guarded actions 4 and 5). Guarded actions 1-3 come first,
+    // and they keep the flag set.
+    // See Note [prodCapability reliability] in Capability.c.
+    // Locks required: cap->lock
+    bool release_to_worker;
 
     SparkPool *sparks;
 
