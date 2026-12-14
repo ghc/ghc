@@ -2499,7 +2499,7 @@ performGC_(bool force_major, bool deadlock_detect, bool nonconcurrent)
     // We must use a new InCall for our Task here, because the existing Task's
     // InCall may be chained onto the suspended_ccalls queue.
     //
-    // If we could guarante there's an existing Task then we could just use
+    // If we could guarantee there's an existing Task then we could just use
     // newInCall/endInCall. But it's not clear the calling thread necessarily
     // has an existing Task, so we play it safe and use newBoundTask/exitMyTask.
     // This does the same newInCall/endInCall when there is an initialised Task,

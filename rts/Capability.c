@@ -570,9 +570,9 @@ giveCapabilityToTask (Capability *cap USED_IF_DEBUG, Task *task)
  *    If there is any work to do, the Capability is given to an appropriate
  *    Task, or otherwise the Capability is marked as unowned.
  *
- * 2. There is no current task (cap->task == NULL), and thus the Capability
- *    is idle, and we want to wake up an idle Task to animate the Capability.
- *    See also prodCapability.
+ * 2. There is no current task (cap->running_task == NULL), and thus the
+ *    Capability is idle, and we want to wake up an idle Task to animate the
+ *    Capability. See also prodCapability.
  *
  * Difference:
  * - releaseCapability  the caller /must not/ hold cap->lock.
@@ -630,15 +630,16 @@ void releaseCapability_ (Capability* cap)
     // then give the capability to the task performing the sync.
     //
     // If there is a pending sync, the task that requested the sync will
-    // subsequently use acquireAllCapabilities to place itself on the (front of
-    // the) returning_task list (of all capabilities). We will then be in one
-    // of two cases:
+    // subsequently use waitForCapability_ with high_priority to place itself
+    // on the (front of the) returning_task list of each capability that it
+    // takes, one capability at a time (see acquireAllCapabilities, and the
+    // idle capabilities in scheduleDoGC). We will then be in one of two cases:
     //
     // 1. the task that requested the pending sync has already put itself onto
     //    the returning_tasks list; or
     // 2. the task that requested the pending sync has not yet put itself onto
-    //    the returning_tasks list. This is unlikely but possible depending on
-    //    how the race is resolved.
+    //    the returning_tasks list. This happens, for example, while the task
+    //    still waits for another capability.
     //
     // The cap->lock is used by both waitForCapability and releaseCapability_
     // to ensure we are definitely in one of the two cases above, and not some
@@ -652,12 +653,10 @@ void releaseCapability_ (Capability* cap)
     //
     // Note that there can be false positives for this case: if any other
     // returning task is queued on the returning tasks list. We will still
-    // incur delays if this occurs, scheduling those returning tasks. It is
-    // likely however that the task performing the sync gets to waiting before
-    // the task running the capability responds to the interrupt signal.
+    // incur delays if this occurs, scheduling those returning tasks.
     //
     // In the second case we leave the capability free since the task trying to
-    // sync will be about to call waitForCapability().
+    // sync will be about to call waitForCapability_().
     //
     // FIXME: this pending_sync approach is a poor design, hard to understand
     // and subject to various unnecessary delays. See issues #27460 and #27473.

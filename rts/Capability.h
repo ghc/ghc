@@ -267,7 +267,8 @@ void moreCapabilities (uint32_t from, uint32_t to);
 // Haskell to make a foreign call, or in various other cases when we
 // want to relinquish a Capability that we currently hold.
 //
-// ASSUMES: cap->running_task is the current Task.
+// ASSUMES: cap->running_task is the current Task, or NULL when we wake up
+// a Task on an idle Capability (see releaseCapability_ in Capability.c).
 //
 #if defined(THREADED_RTS)
 void releaseCapability  (Capability* cap);
