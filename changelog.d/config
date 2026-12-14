@@ -44,6 +44,7 @@ for further change information.
 
 included-libraries: {
   libraries/array/array.cabal                         Dependency of ``ghc`` library
+  libraries/async-rpc/async-rpc.cabal                 Dependency of ``ghci`` library
   libraries/base/base.cabal                           Core library
   libraries/binary/binary.cabal                       Dependency of ``ghc`` library
   libraries/bytestring/bytestring.cabal               Dependency of ``ghc`` library

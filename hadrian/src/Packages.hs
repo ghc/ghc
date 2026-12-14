@@ -1,7 +1,7 @@
 {-# OPTIONS_GHC -fno-warn-missing-signatures #-}
 module Packages (
     -- * GHC packages
-    array, base, binary, bytestring, cabal, cabalSyntax, changelogD, checkPpr,
+    array, asyncRpc, base, binary, bytestring, cabal, cabalSyntax, changelogD, checkPpr,
     checkExact, countDeps,
     compareSizes, compiler, containers, deepseq, deriveConstants, directory, dumpDecls,
     exceptions, filepath, fileio, genapply, genprimopcode, ghc, ghcBignum, ghcBoot, ghcBootTh, ghcBootThNext, ghcPlatform,
@@ -34,7 +34,7 @@ import qualified Development.Shake.FilePath as Shake
 -- packages and modify build default build conditions in "UserSettings".
 ghcPackages :: [Package]
 ghcPackages =
-    [ array, base, binary, bytestring, cabalSyntax, cabal, changelogD, checkPpr, checkExact, countDeps
+    [ array, asyncRpc, base, binary, bytestring, cabalSyntax, cabal, changelogD, checkPpr, checkExact, countDeps
     , compareSizes, compiler, containers, deepseq, deriveConstants, directory, dumpDecls
     , exceptions, filepath, genapply, genprimopcode, ghc, ghcBignum, ghcBoot, ghcBootTh, ghcBootThNext, ghcPlatform
     , ghcCompact, ghcConfig, ghcExperimental, ghcHeap, ghcInternal, ghci, ghciWrapper, ghcPkg, ghcPrim
@@ -51,7 +51,7 @@ isGhcPackage :: Package -> Bool
 isGhcPackage = (`elem` ghcPackages)
 
 -- | Package definitions, see 'Package'.
-array, base, binary, bytestring, cabalSyntax, cabal, changelogD, checkPpr, checkExact, countDeps,
+array, asyncRpc, base, binary, bytestring, cabalSyntax, cabal, changelogD, checkPpr, checkExact, countDeps,
   compareSizes, compiler, containers, deepseq, deriveConstants, directory, dumpDecls,
   exceptions, filepath, genapply, genprimopcode, ghc, ghcBignum, ghcBoot, ghcBootTh, ghcBootThNext, ghcPlatform,
   ghcCompact, ghcConfig, ghcExperimental, ghcHeap, ghci, ghcInternal, ghciWrapper, ghcPkg, ghcPrim,
@@ -63,6 +63,7 @@ array, base, binary, bytestring, cabalSyntax, cabal, changelogD, checkPpr, check
   lintersCommon, lintNotes, lintCodes, lintCommitMsg, lintSubmoduleRefs, lintWhitespace
     :: Package
 array               = lib  "array"
+asyncRpc            = lib  "async-rpc"
 base                = lib  "base"
 binary              = lib  "binary"
 bytestring          = lib  "bytestring"
