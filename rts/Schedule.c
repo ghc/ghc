@@ -530,9 +530,6 @@ schedule (Capability *initialCapability, Task *task)
       cap->r.rCCCS = CCS_SYSTEM;
 #endif
 
-      schedulePostRunThreadCheckSTM(cap,t);
-      schedulePostRunThreadCheckAllocLimit(cap,t);
-
       ready_to_gc = false;
 
       switch (ret) {
@@ -587,6 +584,7 @@ schedule (Capability *initialCapability, Task *task)
           ASSERT((t->flags & TSO_ALLOC_LIMIT) && t->alloc_limit < 0);
           IF_DEBUG(sanity, checkTSO(t));
           pushOnRunQueue(cap,t);
+          // Rely on schedulePostRunThreadCheckAllocLimit below.
           break;
 
       case ThreadSwitchExecutor:
@@ -615,6 +613,9 @@ schedule (Capability *initialCapability, Task *task)
 
     } /* End of the run-thread loop. We use an explicit goto to continue
        * (in the cases above) otherwise we drop out of run-thread loop. */
+
+    schedulePostRunThreadCheckSTM(cap,t);
+    schedulePostRunThreadCheckAllocLimit(cap, t);
 
     if (ready_to_gc || scheduleNeedToGcForHeapCensus()) {
       scheduleDoGC(&cap,task,false,ready_to_gc,false,false);
@@ -1037,11 +1038,24 @@ static void schedulePostRunThreadCheckSTM (Capability *cap, StgTSO *t)
     }
 }
 
+/* -----------------------------------------------------------------------------
+ * Handle the current thread's allocation limit running out.
+ *
+ * To be comprehensive we must check this in a few places.
+ *
+ * Firstly we check this, when allocating more heap space for a thread.
+ * Specifically we check it in threadNurseryChunkExhausted when the
+ * current nursery chunk runs out, returning to the scheduler with
+ * ThreadAllocExhausted.
+ *
+ * But since we also allocate space when other threads are running or
+ * after GC, then we must check when switching away from a thread.
+ * So this becomes a context-switch check.
+ * -------------------------------------------------------------------------- */
+
 static void schedulePostRunThreadCheckAllocLimit (Capability *cap, StgTSO *t)
 {
-    // Handle the current thread's allocation limit running out,
-
-    if (PK_Int64((W_*)&(t->alloc_limit)) < 0 && (t->flags & TSO_ALLOC_LIMIT)) {
+    if (t->alloc_limit < 0 && (t->flags & TSO_ALLOC_LIMIT)) {
         if(allocLimitKill) {
           // Throw the AllocationLimitExceeded exception.
           // Use a throwToSelf rather than a throwToSingleThreaded, because
@@ -1050,8 +1064,7 @@ static void schedulePostRunThreadCheckAllocLimit (Capability *cap, StgTSO *t)
           // MVar), and throwToSingleThreaded doesn't unblock it
           // correctly in that case.
           throwToSelf(cap, t, allocationLimitExceeded_closure);
-          ASSIGN_Int64((W_*)&(t->alloc_limit),
-                      (StgInt64)RtsFlags.GcFlags.allocLimitGrace * BLOCK_SIZE);
+          t->alloc_limit = (StgInt64)RtsFlags.GcFlags.allocLimitGrace * BLOCK_SIZE;
         } else {
           // If we aren't killing the thread, we must disable the limit
           // otherwise we will immediatelly retrigger it.
@@ -1068,7 +1081,6 @@ static void schedulePostRunThreadCheckAllocLimit (Capability *cap, StgTSO *t)
           // Schedule the handler to be run immediatelly.
           pushOnRunQueue(cap, hookThread);
         }
-
     }
 }
 
