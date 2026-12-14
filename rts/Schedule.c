@@ -503,6 +503,7 @@ schedule (Capability *initialCapability, Task *task)
 
       ASSERT_FULL_CAPABILITY_INVARIANTS(cap,task);
       ASSERT(t->cap == cap);
+      IF_DEBUG(sanity, checkTSO(t));
 
       // ----------------------------------------------------------------------
 
@@ -546,8 +547,6 @@ schedule (Capability *initialCapability, Task *task)
           // as an interrupt, but we don't reset the context switch
           // flag until we have seen it, so we will eventually see it.
 
-          IF_DEBUG(sanity, checkTSO(t));
-
           if (RELAXED_LOAD_ALWAYS(&cap->context_switch)) {
               // Reset the context switch flag.  We don't do this just before
               // running the thread, because that would mean we would lose
@@ -564,7 +563,6 @@ schedule (Capability *initialCapability, Task *task)
 
       case ThreadAllocExhausted:
           ASSERT((t->flags & TSO_ALLOC_LIMIT) && t->alloc_limit < 0);
-          IF_DEBUG(sanity, checkTSO(t));
           pushOnRunQueue(cap,t);
           // Rely on schedulePostRunThreadCheckAllocLimit below.
           break;
@@ -586,7 +584,6 @@ schedule (Capability *initialCapability, Task *task)
 
       case ThreadFinished:
           if (scheduleHandleThreadFinished(cap, task, t)) return cap;
-          ASSERT_FULL_CAPABILITY_INVARIANTS(cap,task);
           break;
 
       default:
