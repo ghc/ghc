@@ -585,7 +585,7 @@ isThreadBound(StgTSO* tso USED_IF_THREADS)
    -------------------------------------------------------------------------- */
 
 bdescr *
-threadHeapOverflowLargeAlloc (Capability *cap, StgWord rHpAlloc)
+threadHeapExhaustedLargeAlloc (Capability *cap, StgWord rHpAlloc)
 {
     // The thread has asked for a large block.
     // Get one unless the nursery is full and we need to GC first.
@@ -671,7 +671,7 @@ void assignThreadNurseryBlock(Capability *cap, bdescr *bd)
 StgThreadReturnCode threadNurseryChunkExhausted (Capability *cap)
 {
     if (!tryGrabNewNursery(cap))
-        return HeapOverflow;
+        return ThreadHeapExhausted;
 
     return threadNurseryChunkExhaustedChecks(cap);
 }

@@ -39,7 +39,7 @@ bool removeThreadFromDeQueue   (Capability *cap, StgTSO **head, StgTSO **tail, S
 StgBool isThreadBound (StgTSO* tso);
 
 // Large heap allocation requests from generated code
-bdescr * threadHeapOverflowLargeAlloc (Capability *cap, StgWord rHpAlloc);
+bdescr * threadHeapExhaustedLargeAlloc (Capability *cap, StgWord rHpAlloc);
 void assignThreadNurseryBlock(Capability *cap, bdescr *bd);
 
 // New nursery chunk requests from generated code

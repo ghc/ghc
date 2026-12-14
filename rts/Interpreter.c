@@ -997,7 +997,7 @@ eval_obj:
             Sp_subW(2);
             SpW(1) = (W_)tagged_obj;
             SpW(0) = (W_)&stg_enter_info;
-            RETURN_TO_SCHEDULER(ThreadInterpret, StackOverflow);
+            RETURN_TO_SCHEDULER(ThreadInterpret, ThreadStackExhausted);
         }
 
 #if defined(PROFILING)
@@ -1381,7 +1381,7 @@ do_apply:
                 Sp_subW(2);
                 SpW(1) = (W_)tagged_obj;
                 SpW(0) = (W_)&stg_enter_info;
-                RETURN_TO_SCHEDULER(ThreadInterpret, StackOverflow);
+                RETURN_TO_SCHEDULER(ThreadInterpret, ThreadStackExhausted);
             }
 
             Sp_addW(1);
@@ -1607,7 +1607,7 @@ run_BCO_fun:
         Sp_subW(2);
         SpW(1) = (W_)obj;
         SpW(0) = (W_)&stg_apply_interp_info; // placeholder, really
-        RETURN_TO_SCHEDULER(ThreadInterpret, StackOverflow);
+        RETURN_TO_SCHEDULER(ThreadInterpret, ThreadStackExhausted);
     }
 
     goto run_BCO;
@@ -2153,7 +2153,7 @@ run_BCO:
                 Sp_subW(2);
                 SpW(1) = (W_)obj;
                 SpW(0) = (W_)&stg_apply_interp_info;
-                RETURN_TO_SCHEDULER(ThreadInterpret, StackOverflow);
+                RETURN_TO_SCHEDULER(ThreadInterpret, ThreadStackExhausted);
             } else {
                 NEXT_INSTRUCTION;
             }
