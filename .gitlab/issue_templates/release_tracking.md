@@ -92,7 +92,7 @@ When forking a new release branch for a new major release series (e.g. `ghc-9.14
    * [ ] `nofib` (upstream: ghc/nofib>)
    * [ ] `libffi-tarballs` (upstream: ghc/libffi-tarballs>)
    * [ ] `libraries/ghc-bignum/gmp/gmp-tarballs` (upstream: ghc/gmp-tarballs>)
-* [ ] `LlvmMinVersion` and `LlvmMaxVersion` in `configure.ac` is targetting intended LLVM version
+* [ ] `minLlvmVersion` and `maxLlvmVersionExcl` in `utils/ghc-toolchain/src/GHC/Toolchain/Program.hs` target the intended LLVM versions
 * [ ] `llvm-targets` file [updated](https://gitlab.haskell.org/ghc/ghc/wikis/making-releases#updating-the-tree)
 * [ ] Generate release notes: `hadrian/build changelog --changelog-version=x.y.z`
    * Review and edit the generated file as needed

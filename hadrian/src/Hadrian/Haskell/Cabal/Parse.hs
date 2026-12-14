@@ -144,17 +144,6 @@ biModules pd = go [ comp | comp@(bi,_,_,_) <-
     go [x] = x
     go _   = error "Cannot handle more than one buildinfo yet."
 
--- Extra files needed prior to configuring.
---
--- These should be "static" source files: ones whose contents do not
--- change based on the build configuration, and ones which are therefore
--- also safe to include in sdists for package-level builds.
---
--- Put another way, while Hadrian knows these are generated, Cabal
--- should just think they are regular source files.
-extraPreConfigureDeps :: [String]
-extraPreConfigureDeps = ["compiler/GHC/CmmToLlvm/Version/Bounds.hs"]
-
 -- TODO: Track command line arguments and package configuration flags.
 -- | Configure a package using the Cabal library by collecting all the command
 -- line arguments (to be passed to the setup script) and package configuration
@@ -188,9 +177,7 @@ configurePackage context@Context {..} = do
     -- system-cxx-std-lib is magic.. it doesn't have a cabal file or source code, so we have
     -- to treat it specially as `pkgConfFile` uses `readPackageData` to compute the version.
     systemCxxStdLib <- sequence [ systemCxxStdLibConfPath (PackageDbLoc stage iplace) | needSystemCxxStdLib ]
-    need $ extraPreConfigureDeps
-            ++ deps
-            ++ systemCxxStdLib
+    need $ deps ++ systemCxxStdLib
 
     -- Figure out what hooks we need.
     let configureFile = replaceFileName (pkgCabalFile package) "configure"
