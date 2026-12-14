@@ -1,0 +1,6 @@
+default behaviour: worker killed, handler runs: 0
+just count: worker finished, handler runs: 1
+count and re-enable twice: worker finished, handler runs: 3
+kill from the handler: worker killed, handler runs: 1
+do nothing: worker finished, handler runs: 0
+kill and count: worker killed, handler runs: 1

@@ -2,71 +2,91 @@
 {-# LANGUAGE MagicHash #-}
 {-# LANGUAGE UnboxedTuples #-}
 
-import Control.Exception
-import Control.Exception.Backtrace
 import Control.Concurrent
-import Control.Concurrent.MVar
+import Control.Exception
+import Control.Monad
+import GHC.Conc
+  (TVar, atomically, newTVarIO, readTVar, readTVarIO, retry, writeTVar)
+import GHC.Exts
+import GHC.IO (IO (..))
 import System.Mem
 import System.Mem.Experimental
-import GHC.IO (IO (..))
-import GHC.Exts
-import System.IO
 
--- | Just do some work and hPutStrLn to stderr to indicate that we are making progress
-worker :: IO ()
-worker = loop [] 2
-  where
-    loop !m !n
-      | n > 30 = hPutStrLn stderr . show $ length m
-      | otherwise = do
-          let x = show n
-          hPutStrLn stderr x
-          -- just to bulk out the allocations
-          IO (\s -> case newByteArray# 900000# s of (# s', arr# #) -> (# s', () #))
-          yield
-          loop (x:m) (n + 1)
+-- The handler runs in its own thread, and nothing says when that thread runs
+-- relative to the worker. So only main prints, after it has waited for both.
+
+-- | Allocate 900K and let other threads run.
+step :: IO ()
+step = do
+  IO (\s -> case newByteArray# 900000# s of (# s', _ #) -> (# s', () #))
+  yield
+
+-- | Run a worker under an allocation limit of 1M and say how it ended.
+runWorker :: IO () -> IO String
+runWorker work = do
+  result <- newEmptyMVar
+  _ <- forkIO $ do
+    r <- try $ do
+      setAllocationCounter 1_000_000
+      enableAllocationLimit
+      work
+    putMVar result $ case r of
+      Left AllocationLimitExceeded -> "killed"
+      Right () -> "finished"
+  takeMVar result
+
+-- | Count a run of the handler. Returns the new count.
+tick :: TVar Int -> IO Int
+tick runs = atomically $ do
+  n <- (+ 1) <$> readTVar runs
+  writeTVar runs n
+  pure n
+
+-- | Run a worker, wait for the expected number of handler runs and report.
+section :: String -> Int -> (TVar Int -> IO ()) -> (TVar Int -> IO ()) -> IO ()
+section name expectedRuns setup work = do
+  runs <- newTVarIO 0
+  setup runs
+  outcome <- runWorker (work runs)
+  atomically $ readTVar runs >>= \n -> when (n < expectedRuns) retry
+  n <- readTVarIO runs
+  putStrLn $ name ++ ": worker " ++ outcome ++ ", handler runs: " ++ show n
 
 main :: IO ()
 main = do
-  hSetBuffering stderr LineBuffering -- necessary for Windows, otherwise our output gets garbled
-  done <- newMVar () -- we use this lock to wait for the worker to finish
-  started <- newEmptyMVar
-  let runWorker = do
-        forkIO . withMVar done $ \_ -> flip onException (hPutStrLn stderr "worker died") $ do
-          hPutStrLn stderr "worker starting"
-          putMVar started ()
-          setAllocationCounter 1_000_000
-          enableAllocationLimit
-          worker
-          hPutStrLn stderr "worker done"
-        takeMVar started
-        readMVar done
-        hFlush stderr
-        threadDelay 50000
-  -- default behaviour:
-  -- kill it after the limit is exceeded
-  hPutStrLn stderr "default behaviour"
-  runWorker
-  hPutStrLn stderr "just log once on the hook being triggered"
-  setGlobalAllocationLimitHandler DontKillOnAllocationLimit (Just $ \_ -> hPutStrLn stderr "allocation limit triggered 1")
-  runWorker
-  hPutStrLn stderr "just log on the hook being triggered"
-  setGlobalAllocationLimitHandler DontKillOnAllocationLimit . Just $ \tid -> do
-    hPutStrLn stderr "allocation limit triggered 2"
-    -- re-enable the hook
-    setAllocationCounterFor 1_000_000 tid
-    enableAllocationLimitFor tid
-  runWorker
-  hPutStrLn stderr "kill from the hook"
-  setGlobalAllocationLimitHandler DontKillOnAllocationLimit . Just $ \tId -> throwTo tId AllocationLimitExceeded
-  runWorker
-  -- not super helpful, but let's test it anyway
-  hPutStrLn stderr "do nothing"
-  setGlobalAllocationLimitHandler DontKillOnAllocationLimit Nothing
-  runWorker
-  -- this is possible to handle using an exception handler instead.
-  hPutStrLn stderr "kill and log"
-  setGlobalAllocationLimitHandler KillOnAllocationLimit (Just $ \_ -> hPutStrLn stderr "allocation limit triggered 3")
-  runWorker
-  threadDelay 50000
-  hPutStrLn stderr "done"
+  let setHandler kill handler runs =
+        setGlobalAllocationLimitHandler kill (Just (handler runs))
+      -- Workers that are to be killed run until that happens.
+      untilKilled _ = forever step
+      -- 30 steps would hit the limit many times over, were it still enabled.
+      thirtySteps _ = replicateM_ 30 step
+
+  section "default behaviour" 0 (\_ -> pure ()) untilKilled
+
+  section "just count" 1
+    (setHandler DontKillOnAllocationLimit $ \runs _ -> void (tick runs))
+    thirtySteps
+
+  -- The handler re-enables the limit after its first two runs.
+  section "count and re-enable twice" 3
+    (setHandler DontKillOnAllocationLimit $ \runs tid -> do
+      n <- tick runs
+      when (n < 3) $ do
+        setAllocationCounterFor 1_000_000 tid
+        enableAllocationLimitFor tid)
+    (\runs -> let go = step >> readTVarIO runs >>= \n -> when (n < 3) go in go)
+
+  section "kill from the handler" 1
+    (setHandler DontKillOnAllocationLimit $ \runs tid -> do
+      throwTo tid AllocationLimitExceeded
+      void (tick runs))
+    untilKilled
+
+  section "do nothing" 0
+    (\_ -> setGlobalAllocationLimitHandler DontKillOnAllocationLimit Nothing)
+    thirtySteps
+
+  -- This is possible to handle using an exception handler instead.
+  section "kill and count" 1
+    (setHandler KillOnAllocationLimit $ \runs _ -> void (tick runs))
+    untilKilled
