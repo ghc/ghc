@@ -666,15 +666,13 @@ StgThreadReturnCode threadNurseryChunkExhausted (Capability *cap)
     if (!tryGrabNewNursery(cap))
         return HeapOverflow;
 
-    if (RELAXED_LOAD_ALWAYS(&cap->interrupt))
-        return ThreadYielding;
-
-    if (RELAXED_LOAD_ALWAYS(&cap->context_switch))
-        return ThreadYielding;
+    if (RELAXED_LOAD_ALWAYS(&cap->interrupt) ||
+        RELAXED_LOAD_ALWAYS(&cap->context_switch))
+        return ThreadInterrupted;
 
     StgTSO *tso = cap->r.rCurrentTSO;
     if ((tso->flags & TSO_ALLOC_LIMIT) && tso->alloc_limit < 0)
-        return ThreadYielding;
+        return ThreadAllocExhausted;
 
     return 0;
 }

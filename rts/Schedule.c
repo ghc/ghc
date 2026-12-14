@@ -555,6 +555,40 @@ schedule (Capability *initialCapability, Task *task)
               goto run_thread;
           }
 
+      case ThreadInterrupted:
+          //ASSERT(RELAXED_LOAD_ALWAYS(&cap->interrupt) ||
+          //       RELAXED_LOAD_ALWAYS(&cap->context_switch));
+          // This should be true, but we cannot assert it due to
+          // memory ordering. For performance, we do not use any
+          // memory ordering between setting HpLim = 0, and setting
+          // either the interrupt or context_switch flags.
+          // So we test context_switch and treat anything else as an
+          // interrupt. So we will occasionally treat a context switch
+          // as an interrupt, but we don't reset the context switch
+          // flag until we have seen it, so we will eventually see it.
+
+          IF_DEBUG(sanity, checkTSO(t));
+
+          if (RELAXED_LOAD_ALWAYS(&cap->context_switch)) {
+              // Reset the context switch flag.  We don't do this just before
+              // running the thread, because that would mean we would lose
+              // ticks during GC, which can lead to unfair scheduling (a thread
+              // hogs the CPU because the tick always arrives during GC).  This
+              // way penalises threads that do a lot of allocation, but that
+              // seems better than the alternative.
+              RELAXED_STORE_ALWAYS(&cap->context_switch, 0);
+              appendToRunQueue(cap,t);
+          } else {
+              pushOnRunQueue(cap,t);
+          }
+          break;
+
+      case ThreadAllocExhausted:
+          ASSERT((t->flags & TSO_ALLOC_LIMIT) && t->alloc_limit < 0);
+          IF_DEBUG(sanity, checkTSO(t));
+          pushOnRunQueue(cap,t);
+          break;
+
       case ThreadSwitchExecutor:
           // Shortcut if we're just switching evaluators: just run the thread.
           // See Note [avoiding threadPaused] in Interpreter.c.
@@ -565,23 +599,6 @@ schedule (Capability *initialCapability, Task *task)
                      (long)t->id, what_next_strs[t->what_next]);
 #endif
           goto run_thread;
-
-      case ThreadYielding:
-          IF_DEBUG(sanity, checkTSO(t));
-
-          // Reset the context switch flag.  We don't do this just before
-          // running the thread, because that would mean we would lose ticks
-          // during GC, which can lead to unfair scheduling (a thread hogs
-          // the CPU because the tick always arrives during GC).  This way
-          // penalises threads that do a lot of allocation, but that seems
-          // better than the alternative.
-          if (RELAXED_LOAD_ALWAYS(&cap->context_switch) != 0) {
-              RELAXED_STORE_ALWAYS(&cap->context_switch, 0);
-              appendToRunQueue(cap,t);
-          } else {
-              pushOnRunQueue(cap,t);
-          }
-          break;
 
       case ThreadBlocked:
           scheduleHandleThreadBlocked(t);
@@ -3219,7 +3236,8 @@ void setAllocLimitKill(bool shouldKill, bool shouldHook)
 static const unsigned char thread_stop_code[] = {
     [HeapOverflow]   = STOP_THREAD_HeapOverflow,
     [StackOverflow]  = STOP_THREAD_StackOverflow,
-    [ThreadYielding] = STOP_THREAD_ThreadYielding,
+    [ThreadInterrupted]    = STOP_THREAD_ThreadYielding,
+    [ThreadAllocExhausted] = STOP_THREAD_ThreadYielding,
     [ThreadSwitchExecutor] = STOP_THREAD_ThreadYielding,
     [ThreadFinished] = STOP_THREAD_ThreadFinished
 };
