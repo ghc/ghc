@@ -58,6 +58,11 @@ test('async001', normal, compile_and_run, [''])
 
 test('numsparks001', only_ways(['threaded1']), compile_and_run, [''])
 
+test('SparkSteal',
+     [req_target_smp, only_ways(['threaded1', 'threaded2']),
+      extra_run_opts('+RTS -N4 -qg -I0 -RTS')],
+     compile_and_run, [''])
+
 test('T4262', [ skip, # skip for now, it doesn't give reliable results
                 only_ways(['threaded1']),
                 unless(opsys('linux'),skip) ],

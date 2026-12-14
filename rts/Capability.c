@@ -1484,6 +1484,10 @@ void releaseAllCapabilities(uint32_t n, Capability *keep_cap, Task *task)
  * holding cap->lock. Also, other code sets cap->interrupt too (e.g.
  * interruptAllCapabilities on each GC), and on an idle capability nothing
  * resets it. So a set cap->interrupt does not mean that there is work to do.
+ *
+ * schedulePushWork also sets cap->release_to_worker on the idle capabilities
+ * that it grabs when it has sparks, so that a worker wakes there and steals
+ * them.
  * ------------------------------------------------------------------------- */
 
 #if defined(THREADED_RTS)
