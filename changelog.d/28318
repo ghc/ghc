@@ -1,0 +1,9 @@
+section: ghci
+synopsis: Introduce new library `async-rpc` for asynchronous RPC
+issues: #28318
+mrs: !17174
+description: {
+  New library for asynchronous remote procedure calls across processes, which
+  is how GHC issues requests over to the external interpreter. Supports
+  cancellation and mailboxes.
+}

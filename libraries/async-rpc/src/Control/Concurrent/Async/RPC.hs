@@ -1,9 +1,9 @@
-{-# LANGUAGE RecursiveDo, GADTs, DeriveGeneric, StandaloneDeriving, ScopedTypeVariables,
+{-# LANGUAGE RecursiveDo, GADTs, StandaloneDeriving, ScopedTypeVariables,
     GeneralizedNewtypeDeriving, ExistentialQuantification, RecordWildCards, CPP,
     NamedFieldPuns, LambdaCase, TypeAbstractions, TypeApplications,
     LinearTypes, RankNTypes, UnboxedTuples, BlockArguments, TupleSections, MagicHash #-}
-{-# OPTIONS_GHC -fno-warn-name-shadowing -fno-warn-orphans #-}
-module GHCi.Message.Async
+{-# OPTIONS_GHC -fno-warn-name-shadowing #-}
+module Control.Concurrent.Async.RPC
   (
     -- * Pipes
     Pipe(..), mkPipeFromHandles, mkPipeFromContinuations
@@ -38,9 +38,6 @@ module GHCi.Message.Async
   , toSerializableException, fromSerializableException
   ) where
 
-import Prelude -- See note [Why do we import Prelude here?]
-import GHCi.TH.Binary () -- For Binary instances
-
 import GHC.IO (IO(..))
 import Control.Concurrent
 import Control.Exception
@@ -57,7 +54,6 @@ import qualified Data.ByteString.Lazy as LB
 import Data.IORef
 import Data.IntMap (IntMap)
 import qualified Data.IntMap as IntMap
-import GHC.Generics
 import System.Exit
 import System.IO
 import Control.Monad
@@ -401,7 +397,7 @@ getAsyncReqReply middle dispose = \case
          -- We forkIO to wait, to keep cleanup bounded. If the pipe is
          -- irrecoverable it will close eventually and this thread will terminate.
          tid <- forkIO (atomically waitRes >>= dispose)
-         labelThread tid "GHCi pipe dispose"
+         labelThread tid "async-rpc dispose"
 
 -- ** Mailboxes ----------------------------------------------------------------
 
@@ -551,12 +547,12 @@ newAsyncManager pipe = do
   -- Fork thread to drain read end.
   -- (cleaned up on 'closePipe')
   asyncDrainTid <- mask_ $ forkIOWithUnmask (drainPipe pipe)
-  labelThread asyncDrainTid "GHCi pipe drain"
+  labelThread asyncDrainTid "async-rpc drain"
 
   -- Fork thread to fill write end.
   -- (cleaned up on 'closePipe')
   asyncFillTid <- mask_ $ forkIOWithUnmask (fillPipe pipe)
-  labelThread asyncFillTid "GHCi pipe fill"
+  labelThread asyncFillTid "async-rpc fill"
 
   let am = AsyncManager{..}
   pure am
@@ -767,7 +763,7 @@ data SerializableException
   | EExitCode ExitCode
   | EOtherException String
   | EExceptionWhilePrinting
-  deriving (Generic, Show)
+  deriving Show
 
 toSerializableException :: SomeException -> IO SerializableException
 toSerializableException ex
@@ -791,5 +787,18 @@ fromSerializableException (EOtherException str) = toException (ErrorCall str)
 fromSerializableException EExceptionWhilePrinting =
   toException (ErrorCall "<<exception thrown while printing an exception>>")
 
-instance Binary ExitCode
-instance Binary SerializableException
+instance Binary SerializableException where
+  put = \case
+    EUserInterrupt            -> putWord8 0
+    EExitCode ExitSuccess     -> putWord8 1
+    EExitCode (ExitFailure n) -> putWord8 2 >> put n
+    EOtherException s         -> putWord8 3 >> put s
+    EExceptionWhilePrinting   -> putWord8 4
+
+  get = getWord8 >>= \case
+    0 -> pure EUserInterrupt
+    1 -> pure (EExitCode ExitSuccess)
+    2 -> EExitCode . ExitFailure <$> get
+    3 -> EOtherException <$> get
+    4 -> pure EExceptionWhilePrinting
+    b -> fail $ "Binary SerializableException: invalid tag " ++ show b

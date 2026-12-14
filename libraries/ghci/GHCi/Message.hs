@@ -78,7 +78,7 @@ import GHC.Generics
 import GHC.Stack.CCS
 import qualified GHC.Boot.TH.Syntax        as TH
 import qualified GHC.Boot.TH.Monad         as TH
-import GHCi.Message.Async
+import Control.Concurrent.Async.RPC
 
 -- -----------------------------------------------------------------------------
 -- The RPC protocol between GHC and the interactive server

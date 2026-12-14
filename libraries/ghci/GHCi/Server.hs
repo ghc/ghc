@@ -44,7 +44,7 @@ import Control.Concurrent
 #if !MIN_VERSION_base(4,23,0)
 import GHC.Conc (labelThread)
 #endif
-import GHCi.Message.Async (runWriteReply, (%>>=), WriteReply, ReplyResult(..), closingPipe)
+import Control.Concurrent.Async.RPC (runWriteReply, (%>>=), WriteReply, ReplyResult(..), closingPipe)
 import GHCi.Server.Threads
 
 type MessageHook = Msg -> IO Msg
