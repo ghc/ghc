@@ -336,10 +336,11 @@
  */
 #define HeapOverflow   1                /* might also be StackOverflow */
 #define StackOverflow  2
-#define ThreadYielding 3
-#define ThreadBlocked  4
-#define ThreadFinished 5
-#define ThreadSwitchExecutor 6
+#define ThreadInterrupted    3  /* interrupt or context_switch       */
+#define ThreadAllocExhausted 4  /* TSO alloc limit reached           */
+#define ThreadSwitchExecutor 5  /* switch compiled code <-> bytecode */
+#define ThreadBlocked        6
+#define ThreadFinished       7
 /* If this is ever extended, also adjust the eventlogStopStatus mapping */
 
 /*
