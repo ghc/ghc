@@ -713,6 +713,14 @@ test('T25280',
      , omit_ways(['nonmoving_thr', 'nonmoving_thr_ghc', 'nonmoving_thr_sanity'])]
      , compile_and_run , [''])
 
+test('ForkSync',
+     [only_ways(['threaded1', 'threaded2']),
+      req_target_smp, req_process,
+      when(opsys('mingw32'), skip),
+      extra_run_opts('+RTS -N2 -l -ol/dev/null -V0.0001 '
+                     '--eventlog-flush-interval=0.0001 -RTS')],
+     compile_and_run, [''])
+
 # N.B. This will likely issue a warning on stderr but we merely care that the
 # program doesn't crash.
 test('T25560', [req_c_rts, ignore_stderr], compile_and_run, [''])

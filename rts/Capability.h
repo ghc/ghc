@@ -424,6 +424,11 @@ bool requestSync (Capability **pcap,
                   SyncType *prev_sync_type);
 void resetSync (void);
 
+// For the child of forkProcess. The other OS threads are gone, but one of
+// them may have held sync_finished_mutex, or set pending_sync after
+// forkProcess got all the capabilities.
+void reinitSyncState (void);
+
 // Is there a current pending sync? This is true after a successful requestSync
 // and until resetSync, which for a GC runs before the GC itself.
 INLINE_HEADER bool anyPendingSync(void);

@@ -73,7 +73,7 @@ PendingSync *pending_sync = NULL;
  * concurrent mark thread) to participate in the sync protocol. In particular,
  * if such a thread requests a sync while sync is already in progress it will
  * block on sync_finished_cond, which will be signalled when the sync is
- * finished (by releaseAllCapabilities).
+ * finished (by resetSync).
  */
 static Condition sync_finished_cond;
 static Mutex sync_finished_mutex;
@@ -1302,7 +1302,7 @@ bool requestSync
             // finished before proceeding to ensure we don't loop.
             // TODO: Don't busy-wait
             ACQUIRE_LOCK(&sync_finished_mutex);
-            while (pending_sync) {
+            while (anyPendingSync()) {
                 waitCondition(&sync_finished_cond, &sync_finished_mutex);
             }
             RELEASE_LOCK(&sync_finished_mutex);
@@ -1327,8 +1327,17 @@ bool requestSync
 
 void resetSync (void)
 {
+    ACQUIRE_LOCK(&sync_finished_mutex);
     RELAXED_STORE(&pending_sync, 0);
-    signalCondition(&sync_finished_cond);
+    broadcastCondition(&sync_finished_cond);
+    RELEASE_LOCK(&sync_finished_mutex);
+}
+
+void reinitSyncState (void)
+{
+    initMutex(&sync_finished_mutex);
+    initCondition(&sync_finished_cond);
+    RELAXED_STORE(&pending_sync, NULL);
 }
 #endif
 

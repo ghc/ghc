@@ -1790,6 +1790,7 @@ forkProcess(HsStablePtr *entry
         }
 
         initMutex(&all_tasks_mutex);
+        reinitSyncState();
 #endif
 
 #if defined(TRACING)
