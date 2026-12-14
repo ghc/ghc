@@ -1496,9 +1496,11 @@ data LabelStyle
    | AsmStyle -- ^ Asm label style (used by NCG backend)
 
 pprAsmLabel :: IsLine doc => Platform -> CLabel -> doc
-pprAsmLabel platform lbl = pprCLabelStyle platform AsmStyle lbl
-{-# SPECIALIZE pprAsmLabel :: Platform -> CLabel -> SDoc #-}
-{-# SPECIALIZE pprAsmLabel :: Platform -> CLabel -> HLine #-} -- see Note [SPECIALIZE to HDoc] in GHC.Utils.Outputable
+pprAsmLabel platform lbl = dualLine doc doc
+  where
+    doc :: IsLine line => line
+    doc = pprCLabelStyle platform AsmStyle lbl
+{-# INLINE pprAsmLabel #-}
 
 pprCLabel :: IsLine doc => Platform -> CLabel -> doc
 pprCLabel platform lbl = pprCLabelStyle platform CStyle lbl
