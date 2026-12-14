@@ -519,13 +519,13 @@ schedule (Capability *initialCapability, Task *task)
       ready_to_gc = false;
 
       switch (ret) {
-      case HeapOverflow:
+      case ThreadHeapExhausted:
           ASSERT(doYouWantToGC(cap) || cap->r.rNursery->n_blocks == 1);
           pushOnRunQueue(cap,t);
           ready_to_gc = true;
           break;
 
-      case StackOverflow:
+      case ThreadStackExhausted:
           // We might need to GC before we allocate more stack space.
           if ((onLastNurseryBlock(cap) && !tryGrabNewNursery(cap)) || isLargeAllocLimitReached()) {
               ready_to_gc = true;
@@ -624,7 +624,7 @@ schedule (Capability *initialCapability, Task *task)
             }
         } else {
             status = eventlogThreadStatus(ret);
-            if (ret == StackOverflow) {
+            if (ret == ThreadStackExhausted) {
                 status_detail = t->tot_stack_size;
             }
         }
@@ -3262,12 +3262,12 @@ void setAllocLimitKill(bool shouldKill, bool shouldHook)
  * docs/users_guide/eventlog-formats.rst
  */
 static const unsigned char thread_stop_code[] = {
-    [HeapOverflow]   = STOP_THREAD_HeapOverflow,
-    [StackOverflow]  = STOP_THREAD_StackOverflow,
+    [ThreadHeapExhausted]  = STOP_THREAD_HeapOverflow,
+    [ThreadStackExhausted] = STOP_THREAD_StackOverflow,
     [ThreadInterrupted]    = STOP_THREAD_ThreadYielding,
     [ThreadAllocExhausted] = STOP_THREAD_ThreadYielding,
     [ThreadSwitchExecutor] = STOP_THREAD_ThreadYielding,
-    [ThreadFinished] = STOP_THREAD_ThreadFinished
+    [ThreadFinished]       = STOP_THREAD_ThreadFinished
 };
 
 static const unsigned char thread_blocked_code[] = {

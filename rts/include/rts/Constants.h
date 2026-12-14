@@ -334,8 +334,8 @@
  * stopped for one reason or another.  See typedef StgThreadReturnCode
  * in TSO.h.
  */
-#define HeapOverflow   1                /* might also be StackOverflow */
-#define StackOverflow  2
+#define ThreadHeapExhausted  1  /* needs more heap space             */
+#define ThreadStackExhausted 2  /* needs more stack space            */
 #define ThreadInterrupted    3  /* interrupt or context_switch       */
 #define ThreadAllocExhausted 4  /* TSO alloc limit reached           */
 #define ThreadSwitchExecutor 5  /* switch compiled code <-> bytecode */

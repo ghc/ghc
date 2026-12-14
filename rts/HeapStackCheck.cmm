@@ -104,8 +104,8 @@ import CLOSURE stg_block_io_int_info;
  *      profiling, at least.
  *   2. If a heap check failed, try to grab another heap block from
  *      the nursery and continue.
- *   3. otherwise, return to the scheduler with StackOverflow,
- *      HeapOverflow or ThreadInterrupted as appropriate.
+ *   3. otherwise, return to the scheduler with ThreadStackExhausted,
+ *      ThreadHeapExhausted or ThreadInterrupted as appropriate.
  *
  * So when we get here we have to tell the difference between a heap
  * check failure or a stack check failure. We can rely on
@@ -127,9 +127,9 @@ import CLOSURE stg_block_io_int_info;
  * check Hp > HpLim first, and if HpLim == 0 return ThreadInterrupted,
  * or otherwise try to grab another heap block from the nursery.
  *
- * If Hp <= HpLim, then this must be a StackOverflow.  The scheduler
- * will either increase the size of our stack, or raise an exception if
- * the stack is already too big.
+ * If Hp <= HpLim, then this must be a ThreadStackExhausted. The
+ * scheduler will either increase the size of our stack, or raise an
+ * exception if the stack is already too big.
  *
  * See also Note [Heap checks] in the compiler.
  */
@@ -162,16 +162,16 @@ stg_gc_noregs
             goto alloc_large_block;
         }
     } else {
-        ret = StackOverflow;
+        ret = ThreadStackExhausted;
         goto scheduler;
     }
 
   alloc_large_block:
     CLOSE_NURSERY();
     CBool got_it;
-    (got_it) = ccall threadHeapOverflowLargeAlloc(MyCapability() "ptr", HpAlloc);
+    (got_it) = ccall threadHeapExhaustedLargeAlloc(MyCapability() "ptr", HpAlloc);
     if (got_it == 0 :: CBool) {
-        ret = HeapOverflow;
+        ret = ThreadHeapExhausted;
         goto scheduler;
     } else {
         goto continue;
