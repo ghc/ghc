@@ -7,13 +7,14 @@ where
 import GHC.Prelude ()
 
 import GHC.CmmToLlvm.Version.Type
+import GHC.Toolchain.Program (minLlvmVersion, maxLlvmVersionExcl)
 
 import qualified Data.List.NonEmpty as NE
 
 -- | The (inclusive) lower bound on the LLVM Version that is currently supported.
 supportedLlvmVersionLowerBound :: LlvmVersion
-supportedLlvmVersionLowerBound = LlvmVersion (@LlvmMinVersion@ NE.:| [])
+supportedLlvmVersionLowerBound = LlvmVersion (minLlvmVersion NE.:| [])
 
--- | The (not-inclusive) upper bound  bound on the LLVM Version that is currently supported.
+-- | The (not-inclusive) upper bound on the LLVM Version that is currently supported.
 supportedLlvmVersionUpperBound :: LlvmVersion
-supportedLlvmVersionUpperBound = LlvmVersion (@LlvmMaxVersion@ NE.:| [])
+supportedLlvmVersionUpperBound = LlvmVersion (maxLlvmVersionExcl NE.:| [])

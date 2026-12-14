@@ -537,12 +537,14 @@ AC_CHECK_TARGET_TOOL([INSTALL_NAME_TOOL], [install_name_tool])
 InstallNameToolCmd="$INSTALL_NAME_TOOL"
 AC_SUBST(InstallNameToolCmd)
 
-# Here is where we re-target which specific version of the LLVM
-# tools we are looking for. In the past, GHC supported a number of
-# versions of LLVM simultaneously, but that stopped working around
-# 3.5/3.6 release of LLVM.
-LlvmMinVersion=13  # inclusive
-LlvmMaxVersion=24  # not inclusive
+# The range of LLVM versions that GHC supports is defined in ghc-toolchain.
+# LlvmMinVersion is inclusive, and LlvmMaxVersion is not.
+llvm_bounds_file=utils/ghc-toolchain/src/GHC/Toolchain/Program.hs
+LlvmMinVersion=$(sed -n 's/^minLlvmVersion = //p' "$llvm_bounds_file")
+LlvmMaxVersion=$(sed -n 's/^maxLlvmVersionExcl = //p' "$llvm_bounds_file")
+if test -z "$LlvmMinVersion" || test -z "$LlvmMaxVersion"; then
+  AC_MSG_ERROR([Could not find minLlvmVersion and maxLlvmVersionExcl in $llvm_bounds_file])
+fi
 AC_SUBST([LlvmMinVersion])
 AC_SUBST([LlvmMaxVersion])
 

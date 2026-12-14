@@ -17,6 +17,9 @@ module GHC.Toolchain.Program
     , _poFlags
     , findProgram
     , findLlvmProgram
+      -- * Supported LLVM versions
+    , minLlvmVersion
+    , maxLlvmVersionExcl
      -- * Compiler programs
     , compile
     , supportsTarget
@@ -157,15 +160,11 @@ findProgram description userSpec candidates
         Just path ->
           return Program { prgPath = path, prgFlags = fromMaybe [] (poFlags userSpec) }
 
--- Note that @configure.ac@ checks these llvm version constants (using @sed@) to
--- ensure they are the same as the @$LlvmMinVersion@ and @$LlvmMaxVersion@
--- defined in @configure.ac@.
-
--- Min llvm version (inclusive)
+-- | The minimum supported LLVM version (inclusive).
 minLlvmVersion :: Int
 minLlvmVersion = 13
 
--- Max llvm version (exclusive)
+-- | The maximum supported LLVM version (exclusive).
 maxLlvmVersionExcl :: Int
 maxLlvmVersionExcl = 24
 
