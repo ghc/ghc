@@ -145,7 +145,8 @@ mkToolTarget es p = do
 -- critically the `exe:ghc` component as that depends on the GHC library
 -- which takes a while to compile.
 toolTargets :: [Package]
-toolTargets = [ cabalSyntax
+toolTargets = [ asyncRpc
+              , cabalSyntax
               , cabal
               , checkExact
               , compiler

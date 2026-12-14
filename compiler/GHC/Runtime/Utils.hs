@@ -44,7 +44,7 @@ runWithPipes createProc prog pre_opts opts = do
 -- | 'createWeReadTheyWritePipe', except in a non-threaded runtime on Windows
 -- without WinIO. There process gives us a synchronous native 'Handle', and
 -- reading from it is a safe call to @ReadFile@, which blocks every Haskell
--- thread until data arrives. As 'GHCi.Message.Async' always has a thread
+-- thread until data arrives. As 'Control.Concurrent.Async.RPC' always has a thread
 -- waiting to read the pipe, no other thread would get to run. So in that case
 -- we swap our end for a file descriptor 'Handle', whose reads only block the
 -- reading thread.

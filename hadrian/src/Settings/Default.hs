@@ -80,7 +80,8 @@ stageBootPackages = return
 stage0Packages :: Action [Package]
 stage0Packages = do
     cross <- flag CrossCompiling
-    return $ [ cabalSyntax
+    return $ [ asyncRpc -- new library not yet present for boot compilers
+             , cabalSyntax
              , cabal
              , compiler
              , directory -- depends on filepath, fileIo
