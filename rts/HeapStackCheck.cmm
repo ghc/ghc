@@ -105,7 +105,7 @@ import CLOSURE stg_block_io_int_info;
  *   2. If a heap check failed, try to grab another heap block from
  *      the nursery and continue.
  *   3. otherwise, return to the scheduler with StackOverflow,
- *      HeapOverflow, or ThreadYielding as appropriate.
+ *      HeapOverflow or ThreadInterrupted as appropriate.
  *
  * So when we get here we have to tell the difference between a heap
  * check failure or a stack check failure. We can rely on
@@ -124,9 +124,8 @@ import CLOSURE stg_block_io_int_info;
  *
  * If Hp > HpLim, then either (a) we have reached the end of the
  * current heap block, or (b) HpLim == 0 and we should yield.  Hence
- * check Hp > HpLim first, and then HpLim == 0 to decide whether to
- * return ThreadYielding or try to grab another heap block from the
- * nursery.
+ * check Hp > HpLim first, and if HpLim == 0 return ThreadInterrupted,
+ * or otherwise try to grab another heap block from the nursery.
  *
  * If Hp <= HpLim, then this must be a StackOverflow.  The scheduler
  * will either increase the size of our stack, or raise an exception if
@@ -153,8 +152,9 @@ stg_gc_noregs
     if (Hp > HpLim) {
         Hp = Hp - HpAlloc/*in bytes*/;
         if (HpLim == 0) {
-                ret = ThreadYielding;
-                goto scheduler;
+            /* Expect either an interrupt or context switch */
+            ret = ThreadInterrupted;
+            goto scheduler;
         }
         if (HpAlloc <= BLOCK_SIZE) (likely: True) {
             goto alloc_one_block;
@@ -268,8 +268,8 @@ stg_maybe_gc_fail_pp (P_ arg1, P_ arg2, W_ fun)
     PRE_RETURN(ThreadBlocked,  ThreadRunGHC)    \
     jump stg_returnToSched [R1];
 
-#define YIELD_GENERIC                           \
-    PRE_RETURN(ThreadYielding, ThreadRunGHC)    \
+#define INTERRUPT_GENERIC                       \
+    PRE_RETURN(ThreadInterrupted, ThreadRunGHC) \
     jump stg_returnToSched [R1];
 
 #define BLOCK_BUT_FIRST(c)                      \
@@ -673,7 +673,7 @@ INFO_TABLE_RET ( stg_gc_fun, RET_FUN )
 
 stg_yield_noregs
 {
-    YIELD_GENERIC;
+    INTERRUPT_GENERIC;
 }
 
 /* -----------------------------------------------------------------------------
