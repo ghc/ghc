@@ -1,6 +1,6 @@
 Cabal-Version: 2.2
--- WARNING: ghc.cabal is automatically generated from ghc.cabal.in by
--- ./configure.  Make sure you are editing ghc.cabal.in, not ghc.cabal.
+-- WARNING: ghc.cabal is automatically generated from ghc.cabal.in,
+-- so make sure you are editing ghc.cabal.in, not ghc.cabal.
 
 Name: ghc
 Version: @ProjectVersionMunged@
