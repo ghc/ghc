@@ -1,0 +1,26 @@
+cabal-version:      2.4
+name:               ghc-worker-mini
+version:            0.1
+synopsis:           A build server that compiles single modules with the GHC API
+description:
+    A long-lived process that a build system (hadrian --build-server) starts
+    for one build. It compiles the modules the build system sends it, writes
+    each module's interface before the module's code generation, and
+    generates the code when the build system asks for it. It speaks over
+    its standard input and output. See Note [The minimal build server] in
+    Main.hs.
+license:            BSD-3-Clause
+maintainer:         ghc-devs@haskell.org
+category:           Development
+build-type:         Simple
+
+executable ghc-worker-mini
+    main-is:          Main.hs
+    build-depends:    base,
+                      bytestring,
+                      containers,
+                      directory,
+                      ghc-boot,
+                      ghc
+    default-language: GHC2021
+    ghc-options:      -Wall -threaded -rtsopts
