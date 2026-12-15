@@ -5,8 +5,9 @@ expensive 0 = 0
 expensive n = expensive n
 {-# NOINLINE expensive #-}
 
--- We could be saying "<1P(1)><A>b"
--- but we are saying "<1P(1)>"
--- We should not be saying "<1P(1)>b"
+-- f gets arity 2 and a bottoming signature, even though eta-expanding
+-- over (expensive x) may duplicate work: every call that does the
+-- work is certain to diverge.
+-- See (SAT1) in Note [SafeArityType] in GHC.Core.Opt.Arity.
 f :: Int -> Int -> Int
 f x = expensive x `seq` (\y -> error (show y))

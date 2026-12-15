@@ -640,6 +640,11 @@ test('T28245', normal, compile, ['-O -ddebug-output'])
 test('T28257', grep_errmsg(r'Str=<ML><1P'), compile,
      ['-O -fno-full-laziness -fstrictness-before=1 -ddump-call-arity -dsuppress-uniques'])
 
+# T28300a: f should get arity 1, not 2 (#28300, item 2)
+# Check the lambdas of f: (\ x ->), not (\ x eta ->)
+test('T28300a', [grep_errmsg(r'^f = (\\[^>]*->)', [1])], compile,
+     ['-O -ddump-simpl -dsuppress-all -dsuppress-uniques'])
+
 test('T27936', normal, compile, [''])
 test('T27910', grep_errmsg(r'KnownBranch'), compile, ['-O -dno-typeable-binds -ddump-simpl-stats -dsuppress-uniques'])
 test('T27892', grep_errmsg(r'^f = g$'), compile, ['-O -ddump-cse -dsuppress-all -dsuppress-uniques'])

@@ -1,0 +1,7 @@
+section: compiler
+synopsis: Fix some arity infelicities
+issues: #28300
+mrs: !17097
+description: {
+  This fix prevents a mis-compilation that could lead to loss-of sharing
+}
