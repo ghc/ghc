@@ -550,7 +550,7 @@ maybePerformBlockedException (Capability *cap, StgTSO *tso)
     const StgInfoTable *i;
     StgTSO *source;
 
-    if (tso->what_next == ThreadComplete || tso->what_next == ThreadFinished) {
+    if (tso->what_next == ThreadComplete || tso->what_next == ThreadKilled) {
         if (tso->blocked_exceptions != END_BLOCKED_EXCEPTIONS_QUEUE) {
             awakenBlockedExceptionQueue(cap,tso);
             return 1;
