@@ -623,7 +623,7 @@ lvlMFE env strict_ctxt ann_expr
          -- Only floating to the top level is allowed.
   || hasFreeJoin env fvs   -- If there is a free join, don't float
                            -- See Note [Free join points]
-  || not (typeHasFixedRuntimeRep (exprType expr))
+  || not (typeHasFixedRuntimeRep expr_ty)
          -- We can't let-bind an expression if we don't know
          -- how it will be represented at runtime.
          -- See Note [Representation polymorphism invariants] in GHC.Core
@@ -1154,8 +1154,9 @@ As ever, we need to be careful:
     its ArityType has no lambdas to trim.
     See (NAL1) in Note [No alternatives lint check] in GHC.Core.Lint
 
-(BF8) When we float a bottoming expression, we set the strictness and arity of
-  the new bottoming Id, *immediately*, for these reasons:
+(BF8) When we float a bottoming expression, we set the strictness (and CPR)
+  signature of the new bottoming Id, via `annotateBotStr`, *immediately*,
+  for these reasons:
 
   * To avoid spuriously tripping the Lint check for a case with empty alternatives.
     See (NAL1) in Note [No alternatives lint check] in GHC.Core.Lint.  E.g.
@@ -1182,6 +1183,18 @@ As ever, we need to be careful:
     thing is based on the cheap-and-cheerful exprIsDeadEnd, I'm not sure
     that it'll nail all such cases.
 
+  But `annotateBotStr` does /not/ set the arity of the new Id; it leaves that
+  to the Simplifier.  None of the reasons above needs it, provided the
+  Simplifier runs before the next demand analysis, as it does unless you say
+  -fstrictness-before: demand analysis analyses a top-level function at its
+  `idArity`, so with arity 0 it would discard the bottoming signature.  And
+  `exprBotStrictness_maybe` takes no account of -fpedantic-bottoms, so the
+  arity it returns may be too big when that flag is on; see (PB4) in
+  Note [Pedantic bottoms] in GHC.Core.Opt.Arity.
+
+  Exitification does the same thing, for the same reason; see `addExit` in
+  GHC.Core.Opt.Exitify.
+
 Note [Case MFEs]
 ~~~~~~~~~~~~~~~~
 We don't float a case expression as an MFE from a strict context.  Why not?
@@ -1204,13 +1217,12 @@ answer.
 
 annotateBotStr :: Id -> Arity -> Maybe (Arity, DmdSig, CprSig) -> Id
 -- See Note [Bottoming floats] (BF8) for why we want to add
--- bottoming information right now
+-- bottoming information right now, and why we do not set the arity
 --
 -- n_extra are the number of extra value arguments added during floating
 annotateBotStr id n_extra mb_bot_str
-  | Just (arity, str_sig, cpr_sig) <- mb_bot_str
-  = id `setIdArity`  (arity + n_extra)
-       `setIdDmdSig` prependArgsDmdSig n_extra str_sig
+  | Just (_, str_sig, cpr_sig) <- mb_bot_str
+  = id `setIdDmdSig` prependArgsDmdSig n_extra str_sig
        `setIdCprSig` prependArgsCprSig n_extra cpr_sig
   | otherwise
   = id

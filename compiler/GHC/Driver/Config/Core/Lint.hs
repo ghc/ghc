@@ -114,13 +114,20 @@ perPassFlags dflags pass
                , lf_check_rubbish_lits         = check_rubbish
                , lf_allow_beta_joins           = allow_beta_joins
                , lf_allow_weak_joins           = allow_weak_joins
-               , lf_allow_dead_occs            = False }
+               , lf_allow_dead_occs            = False
+               , lf_check_missed_bottoms       = check_missed_bottoms }
   where
     -- See Note [Checking for global Ids]
     check_globals = case pass of
                       CoreTidy -> False
                       CorePrep -> False
                       _        -> True
+
+    -- See Note [Checking for missed bottoms] in GHC.Core.Lint
+    check_missed_bottoms = case pass of
+                             CoreTidy -> gopt Opt_Strictness dflags
+                                         && not (gopt Opt_PedanticBottoms dflags)
+                             _        -> False
 
     -- See Note [Checking for INLINE loop breakers]
     check_lbs = case pass of
@@ -180,5 +187,6 @@ defaultLintFlags dflags = LF { lf_check_global_ids = False
                              , lf_allow_weak_joins = False
                              , lf_allow_beta_joins = False
                              , lf_allow_dead_occs  = False
+                             , lf_check_missed_bottoms = False
                              , lf_tc_coercion      = False
                              }

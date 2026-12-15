@@ -71,7 +71,7 @@ import GHC.Types.Var
 import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.InlinePragma ( inlinePragmaActivation, isNeverActive )
-import GHC.Types.Demand  ( isDeadEndAppSig, isNopSig, nopSig, isDeadEndSig, zapDmdEnvSig )
+import GHC.Types.Demand  ( isNopSig, nopSig, isDeadEndSig, zapDmdEnvSig )
 import GHC.Types.Basic
 import GHC.Types.TyThing( implicitTyConThings )
 import GHC.Types.Name hiding (varName)
@@ -1293,8 +1293,7 @@ tidyTopIdInfo rhs_tidy_env name orig_ty orig_rhs tidy_rhs idinfo show_unfold
 
     sig = dmdSigInfo idinfo
     final_sig | not (isNopSig sig)
-              = warnPprTrace (bottom_hidden sig) "tidyTopIdInfo" (ppr name <+> ppr sig)
-                zapDmdEnvSig sig  -- zapDmdEnvSig: see GHC.Core.Opt.WorkWrap
+              = zapDmdEnvSig sig  -- zapDmdEnvSig: see GHC.Core.Opt.WorkWrap
                                   -- Note [Zapping DmdEnv after Demand Analyzer]
 
               -- No demand signature, so try a
@@ -1310,11 +1309,6 @@ tidyTopIdInfo rhs_tidy_env name orig_ty orig_rhs tidy_rhs idinfo show_unfold
               = bot_cpr_sig
               | otherwise
               = cpr
-
-    bottom_hidden id_sig
-      = case mb_bot_str of
-          Nothing            -> False
-          Just (arity, _, _) -> not (isDeadEndAppSig id_sig arity)
 
     --------- Unfolding ------------
     -- Force unfold_info (hence bangs), otherwise the old unfolding

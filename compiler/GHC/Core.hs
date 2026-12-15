@@ -1473,7 +1473,7 @@ This has pervasive effect on the Core pipeline:
 
 (SFC4) In the absence of `-fpedantic-bottoms`, it is still possible that some seqs
     are ultimately dropped or delayed due to eta-expansion.
-    See Note [Dealing with bottom].
+    See Note [Pedantic bottoms].
 
 Strict field semantics is exploited and lowered in STG during EPT enforcement;
 see Note [EPT enforcement lowers strict constructor worker semantics] for the

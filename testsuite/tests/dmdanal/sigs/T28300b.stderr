@@ -1,0 +1,18 @@
+
+==================== Demand signatures ====================
+T28300b.f: <SP(A,A,LC(S,L),A,A,SC(S,L))><L><L>x
+T28300b.g: <LP(LP(SL),LP(LC(L,C(1,C(S,L))),A,A),LC(L,P(L,A,L)),LC(S,L),A,LC(S,L))><L><L>x
+
+
+
+==================== Cpr signatures ====================
+T28300b.f: \3.b
+T28300b.g: \3.b
+
+
+
+==================== Demand signatures ====================
+T28300b.f: <SP(A,A,LC(S,L),A,A,SC(S,L))><L><L>x
+T28300b.g: <LP(LP(SL),LP(LC(L,C(1,C(S,L))),A,A),LC(L,P(L,A,L)),LC(S,L),A,LC(S,L))><L><L>x
+
+

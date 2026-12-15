@@ -62,7 +62,8 @@ import GHC.Core.TyCon as TyCon
 import GHC.Core.Coercion.Axiom
 import GHC.Core.FamInstEnv( compatibleBranches )
 import GHC.Core.Unify
-import GHC.Core.Opt.Arity    ( typeArity, manifestArity, exprIsDeadEndOrEmpty )
+import GHC.Core.Opt.Arity    ( typeArity, manifestArity, exprIsDeadEndOrEmpty
+                             , exprBotStrictness_maybe )
 
 
 import GHC.Types.Literal
@@ -80,7 +81,7 @@ import GHC.Types.Tickish
 import GHC.Types.Unique.FM ( isNullUFM, sizeUFM )
 import GHC.Types.RepType
 import GHC.Types.Basic
-import GHC.Types.Demand      ( isDeadEndSig, dmdSigDepth )
+import GHC.Types.Demand      ( isDeadEndSig, isDeadEndAppSig, dmdSigDepth )
 
 import GHC.Builtin.KnownKeys
 import GHC.Builtin.WiredIn.Prim
@@ -606,6 +607,19 @@ lintLetBind top_lvl rec_flag binder rhs rhs_ty
                  2 (text "has" <+> int n_val_lams <+> text "value lambdas"
                     <+> text "but demand signature" <+> ppr dmd_sig) }
 
+       -- Warn if the RHS is visibly bottoming, but the demand signature
+       -- does not say so.  See Note [Checking for missed bottoms]
+       ; when (lf_check_missed_bottoms flags && isTopLevel top_lvl) $
+         case exprBotStrictness_maybe rhs rhs_ty of
+           Just (bot_arity, _, _)
+             | not (isDeadEndAppSig dmd_sig bot_arity)
+             -> addWarnL $
+                hang (text "Missed bottom:" <+> ppr binder)
+                   2 (text "diverges when applied to" <+> int bot_arity
+                      <+> text "arguments, but has demand signature"
+                      <+> ppr dmd_sig)
+           _ -> return ()
+
        -- Lint any RULES
        ; addLoc (RuleOf binder) $
          mapM_ (lintCoreRule binder binder_ty) (idCoreRules binder)
@@ -756,6 +770,83 @@ To stop excessive warnings, this warning for INLINE loop breakers is
 switched off when linting the result of the desugarer.  See
 lf_check_inline_loop_breakers in GHC.Core.Lint.
 
+Note [Checking for missed bottoms]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Suppose we have a top-level binding
+    f = \x y. error (g x y)        -- Signature <L><L>
+whose demand signature does not say that `f` diverges, although the cheap
+and cheerful `exprBotStrictness_maybe` can see that it does.  That means that
+demand analysis has missed a divergence which arity analysis can see; it is
+not unsound, but it is suspicious (see e.g. #28300, Problem 3).  So Lint
+warns about it.
+
+It is only a warning, not an error, because there are legitimate ways in
+which it can happen; see (MB1) and (MB2) below.
+
+We make this check only
+  * In the output of CoreTidy.  Earlier in the pipeline the demand signature
+    may legitimately lag behind the RHS: the RHS may have become simpler since
+    demand analysis last ran (e.g. by eliminating case branches), and
+    `exprBotStrictness_maybe` sees the up-to-date RHS.  But the last pass
+    before CoreTidy is a final run of the demand analyser, so there the
+    signature is fresh.
+
+  * When demand analysis is on (-fstrictness), so that there /is/ such a
+    final run.  Without it the signatures come only from the Simplifier,
+    float-out, and CoreTidy itself.  CoreTidy does install the signature that
+    `exprBotStrictness_maybe` finds (see GHC.Iface.Tidy.tidyTopIdInfo), but
+    it looks at the RHS /before/ tidying, in which the occurrences of
+    the binders of a recursive group may carry out-of-date signatures;
+    whereas Lint looks at the tidied RHS, in which every occurrence has the
+    final signature of its binder.  So Lint may see a divergence that
+    CoreTidy did not.
+
+  * When -fpedantic-bottoms is off.  With -fpedantic-bottoms, arity analysis
+    deliberately gives
+        f = \x. case check x of v -> \y. error (g v y)
+    arity 1, and demand analysis computes a signature of depth 1, which cannot
+    say "diverges when applied to two arguments".  But `exprBotStrictness_maybe`
+    takes no account of -fpedantic-bottoms, and says just that.
+    See Note [Pedantic bottoms] in GHC.Core.Opt.Arity.
+
+  * For top-level bindings.  A nested binding has more ways to get a
+    signature that is shallower than the divergence that
+    `exprBotStrictness_maybe` sees: e.g. a join point is analysed at the depth
+    of its join-arity; see (DAJ1) in Note [Demand analysis for join points]
+    in GHC.Core.Opt.DmdAnal.
+
+The check is controlled by `lf_check_missed_bottoms`, which is set in
+GHC.Driver.Config.Core.Lint.perPassFlags.
+
+Even so, tiresomely, the signature may /still/ fail to say that the binding
+diverges, although `exprBotStrictness_maybe` can see that it does:
+
+(MB1) Stable unfoldings.  If the binding has a stable unfolding, demand
+  analysis combines the demand type of the RHS with that of the unfolding
+  (see Note [Combining demands for stable unfoldings] in GHC.Types.Demand),
+  and so the binding gets a bottoming signature only if /both/ diverge.
+  Example
+      g b x = if b then error "no" else x+1     {-# INLINE [0] g #-}
+      f x   = g True x                          {-# INLINE f #-}
+  In phase 0, `g` inlines into the RHS of `f`, which becomes (\x. error "no").
+  But `g` never inlines into the stable unfolding of `f`, which is active
+  earlier than `g` is; so the unfolding stays as (\x. g True x), which does
+  not visibly diverge.  Lint cannot simply skip bindings that have a stable
+  unfolding, because CoreTidy discards the unfoldings that it does not expose.
+
+(MB2) Out-of-date arity.  Demand analysis gives a (non-join-point) binding a
+  signature whose depth is its `idArity`, which was fixed by the last run of
+  the Simplifier.  Suppose the final run of demand analysis is the first to
+  discover that `g` diverges when applied to three arguments, and we have
+      f = \y. g y (expensive y)
+  Then `f` still has arity 1, because `g` was not known to diverge when `f`
+  was last simplified, so the work in the argument stopped us eta-expanding
+  it; see Note [Eta expansion of bottoming functions] in GHC.Core.Opt.Arity.
+  A signature of depth 1 cannot say "diverges when applied to two arguments";
+  but `exprBotStrictness_maybe` says just that.
+
+Because of (MB1) and (MB2) Lint only warns when the test fails.  but such warnings
+are rare, and worth investigating.
 
 Note [Checking for representation polymorphism]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3170,6 +3261,7 @@ data LintFlags
        , lf_allow_weak_joins   :: Bool -- ^ See Note [Linting join points with casts or ticks]
        , lf_allow_beta_joins   :: Bool -- ^ See Note [Join points and beta-redexes]
        , lf_allow_dead_occs    :: Bool -- ^ See Note [Dead occurrences]
+       , lf_check_missed_bottoms :: Bool -- ^ See Note [Checking for missed bottoms]
        , lf_tc_coercion        :: Bool
            -- ^ Are we linting a coercion which may contain unfilled
            -- metavariables and coercion holes?

@@ -287,9 +287,11 @@ addExit in_scope join_arity rhs
     ty = exprType rhs
     exit_id1 = mkSysLocal (fsLit "exit") initExitJoinUnique ManyTy ty
                `asJoinId` join_arity
-    exit_id2 | Just (arity, str_sig, cpr_sig) <- exprBotStrictness_maybe rhs ty
-             = exit_id1 `setIdArity`  arity
-                        `setIdDmdSig` str_sig
+    -- We set the signatures, but not the arity, of a bottoming exit join
+    -- point, just as float-out does; see (BF8) in Note [Bottoming floats]
+    -- in GHC.Core.Opt.SetLevels
+    exit_id2 | Just (_, str_sig, cpr_sig) <- exprBotStrictness_maybe rhs ty
+             = exit_id1 `setIdDmdSig` str_sig
                         `setIdCprSig` cpr_sig
              | otherwise = exit_id1
 

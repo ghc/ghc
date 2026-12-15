@@ -1,7 +1,8 @@
 module Foo( wombat ) where
 
--- We expect to eta-expand f to arity 2, but not to arity 3
--- See Note [Bottoming bindings] in GHC.Core.Opt.Simplify
+-- We expect f to keep arity 1, even though (f s) is called with two
+-- more arguments: we don't bother to eta-expand a bottoming function.
+-- See Note [Combining arity type with demand info] in GHC.Core.Opt.Arity
 f :: String -> Int -> Int -> Int
 {-# NOINLINE f #-}
 f s = error s

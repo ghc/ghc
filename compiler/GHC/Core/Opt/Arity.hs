@@ -13,7 +13,7 @@
 module GHC.Core.Opt.Arity
    ( -- Finding arity
      manifestArity, joinRhsArity, exprArity
-   , findRhsArity, cheapArityType
+   , findRhsArity
    , ArityOpts(..)
 
    -- ** Eta expansion
@@ -235,7 +235,7 @@ typeOneShot ty
    | otherwise          = NoOneShotInfo
 
 -- | Like 'idOneShotInfo', but taking the Horrible State Hack in to account
--- See Note [The state-transformer hack] in "GHC.Core.Opt.Arity"
+-- See Note [The state-transformer hack]
 idStateHackOneShotInfo :: Id -> OneShotInfo
 idStateHackOneShotInfo id
     | isStateHackType (idType id) = OneShotLam
@@ -540,81 +540,12 @@ Consider one-shot lambdas
                 let x = expensive in \y z -> E
 We want this to have arity 1 if the \y-abstraction is a 1-shot lambda.
 
-Note [Dealing with bottom]
-~~~~~~~~~~~~~~~~~~~~~~~~~~
-GHC does some transformations that are technically unsound wrt
-bottom, because doing so improves arities... a lot!  We describe
-them in this Note.
-
-The flag -fpedantic-bottoms (off by default) restore technically
-correct behaviour at the cots of efficiency.
-
-It's mostly to do with eta-expansion.  Consider
-
-   f = \x -> case x of
-               True  -> \s -> e1
-               False -> \s -> e2
-
-This happens all the time when f :: Bool -> IO ()
-In this case we do eta-expand, in order to get that \s to the
-top, and give f arity 2.
-
-This isn't really right in the presence of seq.  Consider
-        (f bot) `seq` 1
-
-This should diverge!  But if we eta-expand, it won't.  We ignore this
-"problem" (unless -fpedantic-bottoms is on), because being scrupulous
-would lose an important transformation for many programs. (See
-#5587 for an example.)
-
-Consider also
-        f = \x -> error "foo"
-Here, arity 1 is fine.  But if it looks like this (see #22068)
-        f = \x -> case x of
-                        True  -> error "foo"
-                        False -> \y -> x+y
-then we want to get arity 2.  Technically, this isn't quite right, because
-        (f True) `seq` 1
-should diverge, but it'll converge if we eta-expand f.  Nevertheless, we
-do so; it improves some programs significantly, and increasing convergence
-isn't a bad thing.  Hence the ABot/ATop in ArityType.
-
-So these two transformations aren't always the Right Thing, and we
-have several tickets reporting unexpected behaviour resulting from
-this transformation.  So we try to limit it as much as possible:
-
- (1) Do NOT move a lambda outside a known-bottom case expression
-       case undefined of { (a,b) -> \y -> e }
-     This showed up in #5557.
-
-     The Simplifier discards the alternatives of a case whose scrutinee is
-     visibly bottom, giving (case undefined of {}); see Note [Trimming the
-     continuation for bottoming functions] in GHC.Core.Opt.Simplify.Iteration.
-     So `arityType` just returns a bottoming ArityType for a case with no
-     alternatives.  It does not test whether the scrutinee is bottom when
-     there /are/ alternatives: that is very rare, because `arityType` is
-     usually called on the output of the Simplifier; and it does not matter
-     much if we miss it, because of (2).  (We used to make such a test, but it
-     dates from the time before Core had empty case expressions.)
-
- (2) Do NOT move a lambda outside a case unless
-     (a) The scrutinee is ok-for-speculation, or
-     (b) more liberally: the scrutinee is cheap (e.g. a variable), and
-         -fpedantic-bottoms is not enforced (see #2915 for an example)
-
-Of course both (1) and (2) are readily defeated by disguising the bottoms.
-
-There also is an interaction with Note [Combining arity type with demand info],
-outlined in Wrinkle (CAD1).
-
 Note [Newtype arity]
 ~~~~~~~~~~~~~~~~~~~~
 Non-recursive newtypes are transparent, and should not get in the way.
 We do (currently) eta-expand recursive newtypes too.  So if we have, say
-
         newtype T = MkT ([T] -> Int)
-
-Suppose we have
+and suppose we have
         e = coerce T f
 where f has arity 1.  Then: etaExpandArity e = 1;
 that is, etaExpandArity looks through the coerce.
@@ -646,58 +577,6 @@ apply to foo too, so we can eta expand the case.
 Then we expect that if f is applied to one arg, it'll be applied to two
 (that's the hack -- we don't really know, and sometimes it's false)
 See also Id.isOneShotBndr.
-
-Note [State hack and bottoming functions]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-It's a terrible idea to use the state hack on a bottoming function.
-Here's what happens (#2861):
-
-  f :: String -> IO T
-  f = \p. error "..."
-
-Eta-expand, using the state hack:
-
-  f = \p. (\s. ((error "...") |> g1) s) |> g2
-  g1 :: IO T ~ (S -> (S,T))
-  g2 :: (S -> (S,T)) ~ IO T
-
-Extrude the g2
-
-  f' = \p. \s. ((error "...") |> g1) s
-  f = f' |> (String -> g2)
-
-Discard args for bottoming function
-
-  f' = \p. \s. ((error "...") |> g1 |> g3
-  g3 :: (S -> (S,T)) ~ (S,T)
-
-Extrude g1.g3
-
-  f'' = \p. \s. (error "...")
-  f' = f'' |> (String -> S -> g1.g3)
-
-And now we can repeat the whole loop.  Aargh!  The bug is in applying the
-state hack to a function which then swallows the argument.
-
-This arose in another guise in #3959.  Here we had
-
-     catch# (throw exn >> return ())
-
-Note that (throw :: forall a e. Exn e => e -> a) is called with [a = IO ()].
-After inlining (>>) we get
-
-     catch# (\_. throw {IO ()} exn)
-
-We must *not* eta-expand to
-
-     catch# (\_ _. throw {...} exn)
-
-because 'catch#' expects to get a (# _,_ #) after applying its argument to
-a State#, not another function!
-
-In short, we use the state hack to allow us to push let inside a lambda,
-but not to introduce a new lambda.
-
 
 Note [ArityType]
 ~~~~~~~~~~~~~~~~
@@ -778,8 +657,7 @@ ArityType 'at', then
    really functions, or bottom, but *not* casts from a data type, in
    at least one case branch.  (If it's a function in one case branch but
    an unsafe cast from a data type in another, the program is bogus.)
-   So eta expansion is dynamically ok; see Note [State hack and
-   bottoming functions], the part about catch#
+   So eta expansion is dynamically ok.
 
 Wrinkles
 
@@ -792,7 +670,9 @@ Wrinkles
   shared and called many times.  But every such call is certain to diverge
   (or throw), so the duplicated work is bounded by the number of exceptions
   raised.  We rely on this in several places:
-    * `arityLam` treats a lambda whose body diverges as one-shot
+    * `safeArityType` does not trim a dead-end ArityType for work
+      (unless -fpedantic-bottoms is on);
+      see Note [Eta expansion of bottoming functions]
     * In `cheapArityType`, `arity_app` ignores the cost of the argument
       if the function is a dead end
     * In `cheapArityType`, we look through a let if its body is a dead end
@@ -843,8 +723,228 @@ Thus the function `arityType` returns a regular "unsafe" ArityType, that
 goes deeply into the lambdas (including under IsExpensive). But that is
 very local; most ArityTypes are indeed "safe".  We use the type synonym
 SafeArityType to indicate where we believe the ArityType is safe.
+
+IMPORTANT: dead ends! See Note [Eta expansion of bottoming functions]
+
+Note [Eta expansion of bottoming functions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Suppose the ArityType ends in a dead-end divergence
+e.g. (test dmdanal/sigs/BottomFromInnerLambda):
+       f = \x. let { v = expensive x } in \y. error (g v y)
+Here `arityType` gives (AT [C?, X?] Bot). Then `safeArityType` does /not/
+trim it.
+
+Instead we accept arity 2, and (as a result) eta-expand `f` to
+       f = \x y. let { v = expensive x } in error (g v y)
+This may duplicate work; in a call (map (f 77) xs), we'll repeat the computation
+of (expensive 77) for each element of `xs`.  But since `f` diverges, every such
+call is certain to diverge (or throw), so the duplicated work is bounded by the
+number of exceptions raised.  In exchange, we get a much better arity, in which
+the divergence is visible.
+
+Moreover, this arity matches what `exprBotStrictness_maybe` sees, which takes no
+account of work.  If we trim, DmdAnal and CprAnal (which trim their signatures to
+idArity) see no divergence, while `exprBotStrictness_maybe` does, which leads to
+inconsistencies (#28300 item 3), about which Lint warns; see
+Note [Checking for missed bottoms] in GHC.Core.Lint.
+
+Wrinkles:
+
+(EBF1) The exemption is switched off when `-fpedantic-bottoms` is on.  If the
+  work is a (lazy) let, as in `f` above, the exemption would be fine:
+  eta-expansion cannot change whether (f 3) converges.  But if the work is
+  the evaluation of something that might diverge, eta-expansion does change
+  semantics, and an ArityType does not distinguish the two.
+  See (PB3) in Note [Pedantic bottoms].
+
+(EBF2) It is good if arity analysis sees the divergence that demand analysis
+  sees.  Otherwise arity analysis may want to eta-expand a function with a
+  bottoming demand signature beyond the depth of that signature.  That would
+  be quite wrong, and `findRhsArity` prevents it (see `cap_arity`, and (IDA1)
+  in Note [idArity varies independently of dmdTypeDepth]).  But it is better
+  not to rely on that backstop: if arity analysis sees the divergence, the
+  binder gets its bottoming signature right away, without waiting for demand
+  analysis.  We can't guarantee to see all the divergence that demand analysis
+  sees, but we try.
+  Example (T28300e), compiled with -fhpc:
+       f = \x. <hpc-tick> (error "boom")      -- called as (f a b)
+  Demand analysis looks through the tick, and gives `f` the signature <B>b.
+  If `arityType` stopped at the code tick, it would not see the divergence,
+  and `combineWithCallCards` would use the call demand to add a lambda,
+  \??.T.  So `arityType` lets an ArityType with no lambdas through a code
+  tick; see Note [Arity of ticked expressions].  That moves no lambda across
+  the tick (which we must never do), but it keeps the divergence visible.
+
+(EBF3) The exemption lives in `safeArityType`, after it has trimmed the
+  ArityType to the typeArity, and /not/ in `workSafeArityType`.  Why?
+
+  * The argument above ("every call that repeats the work diverges") holds
+    only if applying `f` to as many arguments as its /type/ allows reaches
+    the dead end.  If the type hides some of the lambdas, that may not be so:
+        type instance F Int = Int -> Int
+        f :: Int -> Bool -> F Int
+        f = \x. case expensive x of v -> (woo v |> co)
+                -- woo :: Int -> Bool -> Int -> Int diverges after 3 args
+    Here arityType gives (AT [C?, X?, C?] Bot), but typeArity is 2, so we
+    can eta-expand `f` to arity 2 but no further: (f 1 True) returns a
+    function and does not diverge.  Trimming to the typeArity first gives
+    (AT [C?, X?] Top); that is not a dead end, so `workSafeArityType` trims
+    it to (AT [C?] Top), arity 1, as it should.  Applying the exemption first
+    would give arity 2, and (f 1) would recompute (expensive 1) on every call.
+
+  * The other callers of `workSafeArityType` do not trim to the typeArity:
+    `exprEtaExpandArity` deliberately does not, for efficiency (see Note
+    [Arity trimming]); and `arityTypeAppIsCheap` is given the untrimmed
+    ArityTypes of local functions by the `Let` equations of `arityType`.  If
+    `workSafeArityType` had the exemption, both would suffer from the problem
+    above: `exprEtaExpandArity` could eta-expand over expensive work, and
+    `arityTypeAppIsCheap` could regard as cheap a partial application that does
+    expensive work and then returns normally.
+
+  * `safeArityType` is given the ArityEnv, so that it can switch off the
+    exemption when -fpedantic-bottoms is on; see (EBF1).
+
+(EBF4) The argument above relies on actually eta-expanding `f`.  Once `f` has
+  two lambdas, a call that does not reach the dead end, such as (f 77 `seq` ()),
+  is a partial application, and does no work at all.  But there are cases in
+  which we give `f` the greater arity and yet do not eta-expand it:
+
+  * With -fno-do-lambda-eta-expansion, `tryEtaExpandRhs` records the arity and
+    the bottoming signature on `f`, but leaves its right-hand side alone.
+
+  * A recursive, bottoming join point gets its arity from `findRhsArity`, and
+    hence from `safeArityType`, but join points are never eta-expanded; see
+    Note [Do not eta-expand join points].
+
+  * Eta-expansion stops at an arrow whose argument has no fixed runtime
+    representation, which may come before the dead end; see (AIB2) in
+    Note [Arity invariants for bindings].
+
+  In these cases (f 77) still computes (expensive 77), and returns normally;
+  but because `f` has arity 2, or a bottoming signature, we treat (f 77) as
+  cheap; see `isCheapApp`.  So, for example, in
+       \q. let g = f q in \y. h g y
+  we may eta-expand over the binding of `g`, and then compute (expensive q)
+  once for each `y`, although nothing diverges.  Similarly we may discard the
+  `seq` in (f 77 `seq` ()), and never compute (expensive 77) at all.
+
+  We accept this.  Without -fpedantic-bottoms we are relaxed about duplicating
+  (or discarding) work that is "on the way to" a bottom, and this is another
+  example; it loses sharing, but it does not give a wrong answer.
+
+Note [Pedantic bottoms]
+~~~~~~~~~~~~~~~~~~~~~~~
+GHC does some eta-expansions that are technically unsound w.r.t. bottom,
+including those in Note [Eta expansion of bottoming functions], because they
+improve arities... a lot!  The flag -fpedantic-bottoms (off by default) restores
+technically correct behaviour at the cost of efficiency.  This Note explains.
+
+It's mostly to do with eta-expansion.  Consider
+
+   f = \x -> case x of
+               True  -> \s -> e1
+               False -> \s -> e2
+
+This happens all the time when f :: Bool -> IO (). In this case we do eta-expand,
+in order to get that \s to the top, and give f arity 2.
+
+This isn't really right in the presence of seq.  Consider
+        (f bot) `seq` 1
+
+This should diverge!  But if we eta-expand, it won't.  We ignore this "problem"
+(unless -fpedantic-bottoms is on), because being scrupulous would lose an
+important transformation for many programs. (See #5587 for an example.)
+
+Consider also
+        f = \x -> error "foo"
+Here, arity 1 is fine.  But if it looks like this (see #22068)
+        f = \x -> case x of
+                        True  -> error "foo"
+                        False -> \y -> x+y
+then we get arity 2.  Again, technically, this isn't quite right, because
+        (f True) `seq` 1
+should diverge, but it'll converge if we eta-expand f.  Nevertheless, we
+do so; it improves some programs significantly, and increasing convergence
+isn't a bad thing.
+
+Here are the details:
+
+(PB1) Regardless of `-fpedantic-bottoms` we never move a lambda outside a
+  known-bottom case expression:
+       case undefined of { (a,b) -> \y -> e }
+  This showed up in #5557.  See the `Case` equation of `arityType`.
+
+  The Simplifier discards the alternatives of a case whose scrutinee is
+  visibly bottom, giving (case undefined of {}); see Note [Trimming the
+  continuation for bottoming functions] in GHC.Core.Opt.Simplify.Iteration.
+  So `arityType` just returns a bottoming ArityType for a case with no
+  alternatives.  It does not test whether the scrutinee is bottom when
+  there /are/ alternatives: that is very rare, because `arityType` is
+  usually called on the output of the Simplifier; and it does not matter
+  much if we miss it, because of (PB2).  (We used to make such a test, but it
+  dates from the time before Core had empty case expressions.)
+
+(PB2) Again in the `Case` equation of `arityType` we can use `alts_type` unchanged
+  (allowing eta-expansion outside the case) if
+  * The scrutinee is okForSpeculation, or
+  * More liberally, `-fpedantic-bottoms` is OFF, and the scrutinee is cheap
+    (e.g. a variable). See #2915 for an example.
+
+(PB3) When `-fpedantic-bottoms` is ON we have to be careful of #28300, item 5:
+       f = \x. case (g x) of r -> \y. error (h r y)
+  where `g` is an ordinary, possibly-diverging function.  Without
+  `-fpedantic-bottoms` we eta-expand `f` to arity 2: `addWork` marks the \y as
+  expensive, but `safeArityType` does not trim a dead-end ArityType; see
+  Note [Eta expansion of bottoming functions].  But with pedantic bottoms we want
+  (f 3 `seq` ()) to evaluate (g 3)!
+
+  So when `-fpedantic-bottoms` is ON, `safeArityType` has no exemption for dead
+  ends.  It trims the ArityType at the first lambda that is marked as expensive
+  (and is not one-shot), so `f` gets \(C?).T, i.e. arity 1.  It must use topDiv:
+  (f 3) does not diverge.  Sadly an ArityType just isn't expressive enough to say
+  "diverges after two args, but don't eta-expand beyond one"; so we lose the
+  information that `f` diverges.
+
+  Notice that here the purpose of the trimming is not work-safety: it is to avoid
+  moving a possibly-diverging evaluation under a lambda.  But an ArityType records
+  only the Cost of what happens before each lambda, not whether it might diverge,
+  so we treat all work alike.  That is conservative: with `-fpedantic-bottoms` we
+  lose the benefits of Note [Eta expansion of bottoming functions] altogether,
+  even for
+       f = \x. let { v = expensive x } in \y. error (g v y) where
+  eta-expansion would be fine because `v` is a thunk.
+
+  Doing this in `safeArityType` deals with every way in which a
+  possibly-diverging evaluation can precede a lambda.  Another one is an
+  argument of unlifted type, which is evaluated before the call:
+       f = \x. woo (g# x)        -- g# :: Int -> Int#
+                                 -- woo :: Int# -> Int -> a, diverges after 2 args
+  Here `arityType` gives \(C?)(X?).⊥, and `safeArityType` trims it to \(C?).T.
+
+  See tests T28300c, T28300d, T28300h.
+
+(PB4) When `-fpedantic-bottoms` is ON, (PB3) may give a bottoming function an
+  arity smaller than the depth of its demand signature:
+       g = \x. woo (g# x)        -- Arity 1, by (PB3)
+                                 -- Dmd sig <L><L>b
+  See Note [idArity varies independently of dmdTypeDepth].
+  So when `-fpedantic-bottoms` is ON, `envIdArityType` is careful to trim the
+  ArityType of a bottoming function to its arity.  In this case
+       envIdArityType g  =   \(C?).T     -- Because `g` has arity 1
+
+  When a pass like float-out or exitification uses `exprBotStrictness_maybe`
+  to attach a demand signature to a fresh Id (such as `g` above), it must /not/
+  attempt to set the arity as well, because we don't know what its (safe)
+  arity is: `exprBotStrictness_maybe` takes no account of -fpedantic-bottoms.
+  See (BF8) in Note [Bottoming floats] in GHC.Core.Opt.SetLevels.
+
+  See tests T28300i, T28300k.
+
+(PB5) There also is an interaction with Note [Combining arity type with demand info],
+  outlined in Wrinkle (CAD1).
 -}
 
+--------------------------------------------------------------------------------
 -- | The analysis lattice of arity analysis. It is isomorphic to
 --
 -- @
@@ -955,22 +1055,37 @@ topArityType = AT [] topDiv
 arityTypeArity :: SafeArityType -> Arity
 arityTypeArity (AT lams _) = length lams
 
-safeArityType :: Type -> ArityType -> SafeArityType
+safeArityType :: ArityEnv -> Type -> ArityType -> SafeArityType
 -- ^ Assuming this ArityType is all we know, find the arity of
 -- the function, and trim the argument info (and Divergence)
 -- to match that arity. See Note [SafeArityType]
 -- The Type is the type of the expression whose ArityType this is;
 -- we trim to its typeArity
-safeArityType ty at
-  = trimArityTypeTy ty (workSafeArityType at)
+-- The ArityEnv is used only to see if -fpedantic-bottoms is on
+safeArityType env ty at
+  | isDeadEndDiv div
+  , not (pedanticBottoms env)  -- See (PB3) in Note [Pedantic bottoms]
+  = at'       -- No work-trimming for dead ends;
+              -- see Note [Eta expansion of bottoming functions]
+  | otherwise
+  = workSafeArityType at'
+  where
+    -- Trim to the typeArity first, so that we exempt a dead end only if
+    -- it survives that trimming; see (EBF3) in
+    -- Note [Eta expansion of bottoming functions]
+    at'@(AT _ div) = trimArityTypeTy ty at
 
 workSafeArityType :: ArityType -> ArityType
 -- ^ Like `safeArityType`, but trims only to make the ArityType work-safe,
 -- not type-safe.  See (WorkSafe) in Note [SafeArityType].
+-- Unlike `safeArityType` it has no exemption for dead ends;
+-- see (EBF3) in Note [Eta expansion of bottoming functions].
 --
 -- We trim at the first lambda that is not one-shot, if there is any work
 -- before it.  Remember that the Cost on a lambda is the work done before
--- that lambda is reached (see `floatIn`).  Examples:
+-- that lambda is reached (see `floatIn`).  If we trim at all, the Divergence
+-- becomes topDiv: a dead-end claim about the full-length ArityType is false
+-- for the shorter one.  Examples:
 --
 -- * f = \x. let v = expensive x in \y. blah
 --   ArityType: [(C,x), (X,y)].  We trim to [(C,x)], arity 1: if we
@@ -1025,7 +1140,7 @@ trimArityTypeTy ty at@(AT lams _)
     one_shots = typeOneShots ty   -- Computed lazily
 
 data ArityOpts = ArityOpts
-  { ao_ped_bot :: !Bool -- See Note [Dealing with bottom]
+  { ao_ped_bot :: !Bool     -- See Note [Pedantic bottoms]
   , ao_dicts_cheap :: !Bool -- See Note [Eta expanding through dictionaries]
   }
 
@@ -1122,8 +1237,8 @@ findRhsArity opts is_rec bndr rhs
       | otherwise             = at
 
     step :: ArityEnv -> SafeArityType
-    step env = cap_arity             $
-               safeArityType bndr_ty $ -- See Note [Arity invariants for bindings]
+    step env = cap_arity                 $
+               safeArityType env bndr_ty $ -- See Note [Arity invariants for bindings]
                combineWithCallCards env (arityType env rhs) use_call_cards
        -- cap_arity: do not exceed the depth of a bottoming signature (IDA1)
        -- safeArityType: also trims to the type-arity of bndr_ty
@@ -1173,7 +1288,8 @@ combineWithCallCards env at@(AT lams div) cards
       = NoOneShotInfo
     zip_lams :: [ATLamInfo] -> [OneShotInfo] -> [ATLamInfo]
     zip_lams lams []  = lams
-    zip_lams []   oss | isDeadEndDiv div = []
+    zip_lams []   oss | isDeadEndDiv div = []  -- Don't bother to eta-expand a
+                                               -- bottoming expression; see idArityType
                       | otherwise        = [ (IsExpensive,OneShotLam)
                                            | _ <- takeWhile isOneShotInfo oss]
     zip_lams ((ch,os1):lams) (os2:oss)
@@ -1258,22 +1374,14 @@ all cases. To get notified of cases where we need an usual number of iterations,
 we emit a warning in debug mode, so that we can investigate and make sure that
 we really can't do better. It's a gross hack, but catches real bugs (#18870).
 
-Now, which number is "unusual"? We pick n > 2. Here's a pretty common and
-expected example that takes two iterations and would ruin the specificity
-of the warning (from T18937):
-
-  f :: [Int] -> Int -> Int
-  f []     = id
-  f (x:xs) = let y = sum [0..x]
-             in \z -> f xs (y + z)
-
-Fixed-point iteration starts with arity type ⊥ for f. After the first
-iteration, we get arity type \??.T, e.g. arity 2, because we unconditionally
-'floatIn' the let-binding (see its bottom case).  After the second iteration,
-we get arity type \?.T, e.g. arity 1, because now we are no longer allowed
-to floatIn the non-cheap let-binding.  Which is all perfectly benign, but
-means we do two iterations (well, actually 3 'step's to detect we are stable)
-and don't want to emit the warning.
+Now, which number is "unusual"? We pick n > 2, because it is common, and
+perfectly benign, to need two iterations.  Fixed-point iteration starts with
+arity type ⊥ for f.  In the first iteration that makes recursive calls of `f`
+look cheap (see `arityTypeAppIsCheap`, and Note [isCheapApp: bottoming
+functions] in GHC.Core.Utils), so we may get a larger arity than the fixed
+point.  The second iteration, in which `f` no longer looks like a dead end,
+then reduces the arity.  (And we need one more `step` to detect that we are
+stable.)  We don't want to emit the warning for that.
 
 Note [Trim arity inside the loop]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1429,18 +1537,22 @@ in the binding.  E.g.
     let f2 = \y. error y in ...(f2 p q r)...
     -- Demand on f2 is C(x,C(1,C(1,L)))
 
-In both these cases we can eta expand f1 and f2 to arity 3.
-But /only/ for called-once demands.  Suppose we had
+We can eta expand f1 to arity 3, but we don't bother to eta-expand
+the bottoming f2; see the dead-end case of `zip_lams` in
+`combineWithCallCards`.  (In practice the Simplifier will in any case have
+trimmed the call to (case f2 p of {}); see Note [Trimming the continuation
+for bottoming functions] in GHC.Core.Opt.Simplify.Iteration.)
+
+But we eta-expand only for called-once demands.  Suppose we had
     let f1 = \y. g x x in ...let h = f1 p q in ...(h r1)...(h r2)...
 
 Now we don't want to eta-expand f1 to have 3 args; only two.
-Nor, in the case of f2, do we want to push that error call under
-a lambda.  Hence the takeWhile in combineWithDemandDoneShots.
+Hence the `takeWhile` in `combineWithCallCards`.
 
 Wrinkles:
 
 (CAD1) #24296 exposed a subtle interaction with -fpedantic-bottoms
-  (See Note [Dealing with bottom]). Consider
+  (See Note [Pedantic bottoms]). Consider
 
     let f = \x y. error "blah" in
     f 2 1 `seq` Just (f 3 2 1)
@@ -1581,11 +1693,7 @@ arityLam :: Id -> ArityType -> ArityType
 arityLam id (AT oss div)
   = AT ((IsCheap, one_shot) : oss) div
   where
-    one_shot | isDeadEndDiv div = OneShotLam
-             | otherwise        = idStateHackOneShotInfo id
-    -- If the body diverges, treat it as one-shot: no point
-    -- in floating out, and no penalty for floating in
-    -- See Wrinkle [Bottoming functions] in Note [ArityType]
+    one_shot = idStateHackOneShotInfo id
 
 floatIn :: Cost -> ArityType -> ArityType
 -- We have something like (let x = E in b),
@@ -1733,8 +1841,8 @@ In particular:
       `exprMayThrowPreciseException` and `deferAfterPreciseException`.
 
       The same happens if the scrutinee /certainly/ throws a precise
-      exception, but the case still has alternatives.  That is rare: see (1)
-      in Note [Dealing with bottom].
+      exception, but the case still has alternatives.  That is rare: see (PB1)
+      in Note [Pedantic bottoms].
 
 (PE2) An empty case whose scrutinee is not visibly bottom
          case h (\_ s' -> raiseIO# exn s') m s of {}
@@ -1785,9 +1893,9 @@ into `andWithTail`.
   of the other branch.  Consider (#28333)
         case x of
              True  -> case raiseIO# exn s of {}    -- \.x
-             False -> \y. error "urk"              -- \1.⊥
-  The True branch throws a /precise/ exception, so the result must be \1.x,
-  not \1.⊥.  The latter would wrongly say that the function diverges, so a
+             False -> \y. error "urk"              -- \?.⊥
+  The True branch throws a /precise/ exception, so the result must be \?.x,
+  not \?.⊥.  The latter would wrongly say that the function diverges, so a
   caller might evaluate something else first.  See Note [Precise exceptions
   and strictness analysis] in GHC.Types.Demand.
 
@@ -1909,7 +2017,8 @@ lookupSigEnv :: ArityEnv -> Id -> Maybe ArityType
 lookupSigEnv (AE { am_sigs = sigs }) id = lookupVarEnv sigs id
 
 -- | Whether the analysis should be pedantic about bottoms.
--- 'exprBotStrictness_maybe' always is.
+-- See Note [Pedantic bottoms].
+-- NB: 'exprBotStrictness_maybe' takes no account of this flag; see (PB4).
 pedanticBottoms :: ArityEnv -> Bool
 pedanticBottoms (AE { am_opts = ArityOpts{ ao_ped_bot = ped_bot }}) = ped_bot
 
@@ -1920,7 +2029,6 @@ exprCost env e mb_ty
 
 -- | A version of 'exprIsCheap' that considers results from arity analysis
 -- and optionally the expression's type.
--- Under 'exprBotStrictness_maybe', no expressions are cheap.
 -- See (AA1) in Note [Arity analysis]
 myExprIsCheap :: ArityEnv -> CoreExpr -> Maybe Type -> Bool
 myExprIsCheap (AE { am_opts = opts, am_sigs = sigs }) e mb_ty
@@ -1983,7 +2091,7 @@ arityType env (Var v)
   = assertPpr (freeJoinsOK env || not (isJoinId v)) (ppr v) $
     -- All join-point should be in the ae_sigs
     -- See Note [No free join points in arityType]
-    idArityType v
+    envIdArityType env v
 
 arityType env (Cast e _)
   = arityType env e
@@ -2015,7 +2123,7 @@ arityType env (App fun arg )
 arityType env (Case scrut bndr _ alts)
   | null alts
   = -- There are no alternatives, so the expression is certainly bottom
-    -- Do not eta expand. See (1) in Note [Dealing with bottom]
+    -- Do not eta expand. See (PB1) in Note [Pedantic bottoms]
     case arityType env scrut of
       at@(AT [] scrut_div)
          | isDeadEndDiv scrut_div
@@ -2024,13 +2132,13 @@ arityType env (Case scrut bndr _ alts)
       _  -> botArityType   -- See (PE2), (PE3) in Note [Precise exceptions in arity analysis]
 
   -- No test for a bottoming scrutinee when there are alternatives;
-  -- see (1) in Note [Dealing with bottom]
+  -- see (PB1) in Note [Pedantic bottoms]
 
-  | not (pedanticBottoms env)  -- See (2) in Note [Dealing with bottom]
+  | not (pedanticBottoms env)  -- See (PB2) in Note [Pedantic bottoms]
   , myExprIsCheap env scrut (Just (idType bndr))
   = alts_type
 
-  | exprOkForSpeculation scrut
+  | exprOkForSpeculation scrut  -- See (PB2) in Note [Pedantic bottoms]
   = alts_type
 
   | otherwise                -- In the remaining cases we may not push
@@ -2060,7 +2168,7 @@ arityType env (Let (Rec prs) e)
     env'            = foldl extend_rec env prs
     extend_rec :: ArityEnv -> (Id,CoreExpr) -> ArityEnv
     extend_rec env (b,_) = extendSigEnv env b  $
-                           idArityType b
+                           envIdArityType env b
       -- See Note [arityType for recursive let-bindings]
 
 arityType env (Tick t e)
@@ -2070,13 +2178,35 @@ arityType env (Tick t e)
 arityType _ _ = topArityType
 
 --------------------
+envIdArityType :: ArityEnv -> Id -> ArityType
+-- Just like `idArityType`, except when -fpedantic-bottoms is on
+-- See (PB4) in Note [Pedantic bottoms]
+envIdArityType env id
+  | pedanticBottoms env
+  , AT lams div <- at
+  , isDeadEndDiv div
+  , lams `lengthExceeds` arity
+  = AT (take arity lams) topDiv
+  | otherwise
+  = at
+  where
+    at    = idArityType id
+    arity = idArity id
+
+--------------------
 idArityType :: Id -> ArityType
 idArityType v
   | (ds, div) <- splitDmdSig (idDmdSig v)
   , isDeadEndDiv div
   = AT (takeList ds padded_one_shots) div
-       -- One lambda for each demand in the signature, even if the type
-       -- of `v` has fewer visible arrows; hence the padding.  Example:
+       -- For a bottoming function, take only as many lambdas as its demand
+       -- signature has arguments, not as many as its type allows.  We don't
+       -- bother to eta-expand a bottoming expression: the call will diverge
+       -- anyway, so extra lambdas just add code (and with -fpedantic-bottoms
+       -- they would make (e `seq` ()) converge).
+       --
+       -- But do take one lambda for each demand in the signature, even if the
+       -- type of `v` has fewer visible arrows; hence the padding.  Example:
        --      v :: [Int] -> F Int    -- F is a type family; one visible arrow
        --      v []     = (\y. error "urk") |> co     -- Signature <1L><L>b
        --      v (_:ns) = v ns
