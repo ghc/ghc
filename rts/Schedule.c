@@ -521,11 +521,16 @@ schedule (Capability *initialCapability, Task *task)
       switch (ret) {
       case ThreadHeapExhausted:
           ASSERT(doYouWantToGC(cap) || cap->r.rNursery->n_blocks == 1);
+          threadPaused(cap,t);
           pushOnRunQueue(cap,t);
           ready_to_gc = true;
           break;
 
       case ThreadStackExhausted:
+          // We still have to use threadPaused here even if we do not
+          // pause for GC, because we need the stack squeezing.
+          threadPaused(cap,t);
+
           // We might need to GC before we allocate more stack space.
           if ((onLastNurseryBlock(cap) && !tryGrabNewNursery(cap)) || isLargeAllocLimitReached()) {
               ready_to_gc = true;
@@ -550,6 +555,7 @@ schedule (Capability *initialCapability, Task *task)
           // as an interrupt, but we don't reset the context switch
           // flag until we have seen it, so we will eventually see it.
 
+          threadPaused(cap,t);
           if (RELAXED_LOAD_ALWAYS(&cap->context_switch)) {
               // Reset the context switch flag.  We don't do this just before
               // running the thread, because that would mean we would lose
@@ -566,13 +572,22 @@ schedule (Capability *initialCapability, Task *task)
 
       case ThreadAllocExhausted:
           ASSERT((t->flags & TSO_ALLOC_LIMIT) && t->alloc_limit < 0);
+          threadPaused(cap,t);
           pushOnRunQueue(cap,t);
           // Rely on schedulePostRunThreadCheckAllocLimit below.
           break;
 
       case ThreadSwitchExecutor:
-          // Shortcut if we're just switching evaluators: just run the thread.
-          // See Note [avoiding threadPaused] in Interpreter.c.
+          // Note [avoiding threadPaused]
+          // ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+          // Switching between the interpreter to compiled code can happen very
+          // frequently, so we don't want to call threadPaused(), which is
+          // expensive.  BUT we must be careful not to violate the invariant
+          // that threadPaused() has been called on all threads before we GC
+          // (see Note [upd-black-hole].  So the scheduler must ensure that when
+          // we return in this way that we definitely immediately run the thread
+          // again and don't GC or do something else.
+          //
           ASSERT(t->what_next != prev_what_next);
 #if defined(DEBUG)
           debugTrace(DEBUG_sched,
@@ -582,10 +597,12 @@ schedule (Capability *initialCapability, Task *task)
           goto run_thread;
 
       case ThreadBlocked:
+          threadPaused(cap,t);
           scheduleHandleThreadBlocked(t);
           break;
 
       case ThreadFinished:
+          // no need for threadPaused in this case
           if (scheduleHandleThreadFinished(cap, task, t)) return cap;
           break;
 
