@@ -628,6 +628,49 @@ ln -f driver/utils/cwrapper.c driver/ghci/
 ln -f driver/utils/cwrapper.h driver/ghci/
 AC_MSG_NOTICE([done.])
 
+dnl ** Link the sources for ghc-boot-th-next
+dnl --------------------------------------------------------------
+dnl
+dnl ghc-boot-th-next shares its sources with ghc-boot-th and
+dnl ghc-internal.  See Note [Bootstrapping Template Haskell] in
+dnl GHC.Tc.Gen.Splice.
+dnl
+dnl Here we're symlinking the original source files into ghc-boot-th-next.
+dnl this is temporary until ghc-boot-th-next goes away.
+dnl
+dnl Why the individual source files? Because symlinking directories
+dnl within the project causes problems for file watchers. In particular
+dnl this tickled a [bug in Buck2](https://github.com/meta/buck2/pull/1642)
+dnl
+dnl Why not hard links, like we did above? Symlinks work better than
+dnl hard links with git and editors: git will replace a file rather
+dnl than modifying it, so if the original source file changed, you'd
+dnl get the old version (silently) in ghc-boot-th-next. Symlinks
+dnl unfortunately don't work on Windows, but that's no worse than
+dnl hard links.
+dnl
+dnl The list must stay in sync with the modules under `if flag(bootstrap)`
+dnl in libraries/ghc-boot-th/ghc-boot-th.cabal.in.
+m4_define([GHC_BOOT_TH_NEXT_SOURCES], [
+  ghc-boot-th/GHC/Boot/TH/Lib.hs
+  ghc-boot-th/GHC/Boot/TH/Lib/Map.hs
+  ghc-boot-th/GHC/Boot/TH/Monad.hs
+  ghc-boot-th/GHC/Boot/TH/Ppr.hs
+  ghc-boot-th/GHC/Boot/TH/PprLib.hs
+  ghc-boot-th/GHC/Boot/TH/Syntax.hs
+  ghc-boot-th/GHC/ForeignSrcLang/Type.hs
+  ghc-boot-th/GHC/LanguageExtensions/Type.hs
+  ghc-boot-th/GHC/Lexeme.hs
+  ghc-internal/src/GHC/Internal/ForeignSrcLang.hs
+  ghc-internal/src/GHC/Internal/LanguageExtensions.hs
+  ghc-internal/src/GHC/Internal/Lexeme.hs
+  ghc-internal/src/GHC/Internal/TH/Lib.hs
+  ghc-internal/src/GHC/Internal/TH/Monad.hs
+  ghc-internal/src/GHC/Internal/TH/Syntax.hs
+])
+AC_CONFIG_LINKS(m4_foreach_w([source], GHC_BOOT_TH_NEXT_SOURCES,
+  [libraries/ghc-boot-th-next/source:libraries/source ]))
+
 dnl --------------------------------------------------------------
 dnl ** Can the unix package be built?
 dnl --------------------------------------------------------------
