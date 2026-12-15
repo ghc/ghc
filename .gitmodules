@@ -123,3 +123,11 @@
 	path = libraries/libffi-clib
 	url = https://gitlab.haskell.org/ghc/libffi-clib.git
 	ignore = dirty
+[submodule "buck2"]
+	path = buck2
+	url = https://github.com/simonmar/haskell-buck2.git
+	branch = ghc
+[submodule "utils/cabal-buck2"]
+	path = utils/cabal-buck2
+	url = https://github.com/simonmar/cabal-buck2.git
+	branch = ghc

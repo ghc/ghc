@@ -265,6 +265,9 @@ dist-newstyle/
 buck-out/
 BUCK.cabal.bzl
 cabal-buck2/
+# The cabal-buck2 submodule isn't one of the directories that `cabal buck2`
+# generates.
+!/utils/cabal-buck2/
 /third-party/
 /compiler/BUCK
 /driver/**/BUCK

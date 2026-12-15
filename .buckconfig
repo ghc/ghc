@@ -16,6 +16,13 @@
   fbsource = none
   buck = none
 
+[project]
+  # The sources of cabal-buck2 aren't part of GHC's build, which only runs the
+  # cabal-buck2 program. They have their own BUCK files, which need files
+  # that only cabal-buck2's own build generates, and they have a submodule
+  # with another copy of haskell-buck2.
+  ignore = utils/cabal-buck2
+
 [parser]
   target_platform_detector_spec = target:root//...->prelude//platforms:default \
     target:prelude//...->prelude//platforms:default \
