@@ -2606,21 +2606,6 @@ is propagate that info to the binder's IdInfo.
 
 This showed up in #12150; see comment:16.
 
-There is a second reason for setting  the strictness signature. Consider
-   let -- f :: <[S]b>
-       f = \x. error "urk"
-   in ...(f a b c)...
-Then, in GHC.Core.Opt.Arity.findRhsArity we'll use the demand-info on `f`
-to eta-expand to
-   let f = \x y z. error "urk"
-   in ...(f a b c)...
-
-But now f's strictness signature has too short an arity; see
-GHC.Core.Opt.DmdAnal Note [idArity varies independently of dmdTypeDepth].
-Fortuitously, the same strictness-signature-fixup code
-gives the function a new strictness signature with the right number of
-arguments.  Example in stranal/should_compile/EtaExpansion.
-
 
 ************************************************************************
 *                                                                      *
@@ -3547,12 +3532,12 @@ adjustJoinPointType :: Id       -- Old join-point Id
                     -> Mult
                     -> Type     -- New result type
                     -> Type     -- Adjusted join-point Id type
--- (adjustJoinPointType mult new_res_ty join_id) does two things:
+-- (adjustJoinPointType join_id mult new_res_ty) does two things:
 --
---   1. Set the return type of the join_id to new_res_ty
+--   1. Compute the new return-type for the join point
 --      See Note [Return type for join points]
---
---   2. Adjust the multiplicity of arrows in join_id's type, as
+-- including...
+--   2. Adjust the multiplicity of arrows in the join-point type,
 --      directed by 'mult'. See Note [Scaling join point arguments]
 --
 -- INVARIANT: If any of the first n binders are foralls, those tyvars

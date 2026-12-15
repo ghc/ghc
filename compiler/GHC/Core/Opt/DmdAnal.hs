@@ -1550,10 +1550,25 @@ For /non-join-points/, dmdTypeDepth = arity when the signature is born, in
     -fstrictness-before does nothing if -fstrictness is off.)
 
     The exception is a /bottoming/ signature, which must stay consistent with
-    the arity (see above).  When `tryEtaExpandRhs` increases the arity of a
-    bottoming function, arity analysis sees the divergence too, so
-    `tryEtaExpandRhs` gives the function a new bottoming signature of the
-    right depth; see Note [Bottoming bindings] in GHC.Core.Opt.Simplify.Utils.
+    the arity (see (IDA1) above).  Usually the Simplifier does not increase the
+    arity of a function with a bottoming signature beyond the signature's
+    depth: after that many arguments the RHS is a dead end, whose ArityType
+    has no lambdas, and `combineWithCallCards` does not add lambdas to a dead
+    end.  But that relies on arity analysis seeing the divergence that demand
+    analysis saw, and it does not always do so.  Example (test T28245a):
+         f x = h2 (\y -> error (show (x+y)))   -- h2 calls its argument once
+    Demand analysis gives `f` a bottoming signature of depth 1; but arity
+    analysis ignores the divergence of an argument of a strict function, so
+    with a suitable call demand the Simplifier eta-expands `f` to arity 2.
+
+    So whenever the arity of a function with a bottoming signature grows beyond
+    the signature's depth, we pad the signature, using `padDmdSig`:
+      - in `tryEtaExpandRhs`, which sets the arity of every let binding;
+      - in `joinPointBinding_maybe`, which turns a binding into a join point.
+    That is sound: after the arity increase, a call with all the arguments
+    still diverges, while a call with fewer is a partial application that does
+    not.  Similarly worker/wrapper gives the worker a deep enough signature;
+    see `extra_dmds` in `splitFun` in GHC.Core.Opt.WorkWrap (test T28245b).
 
 Historical note: we used to check in GHC.Core.Lint that dmdTypeDepth <= idArity
 for a let-bound identifier. But that means we would have to zap demand

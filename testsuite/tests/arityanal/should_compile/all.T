@@ -24,3 +24,6 @@ test('T18870', [ only_ways(['optasm']) ], compile, ['-ddebug-output'])
 test('T18937', [ only_ways(['optasm']) ], compile, ['-ddebug-output'])
 test('T21755', [ grep_errmsg(r'Arity=') ], compile, ['-fno-worker-wrapper -dsuppress-idinfo' + dump_simpl_opts])
 test('T24296b', [ grep_errmsg(r'g f y') ], compile, ['-fpedantic-bottoms' + dump_simpl_opts])
+# T28300e: both `f`s should get arity 1 and signature <B>b, not arity 2
+test('T28300e', grep_errmsg(r'Str=<B>b'), compile,
+     ['-O -fhpc -fno-worker-wrapper -dcore-lint -ddump-simpl -dsuppress-uniques'])

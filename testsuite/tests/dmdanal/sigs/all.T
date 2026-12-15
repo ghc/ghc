@@ -41,3 +41,5 @@ test('T21888a', normal, compile, [''])
 test('T22241', normal, compile, [''])
 test('T21737', normal, compile, [''])
 test('T28248', normal, compile, ['-ddebug-output'])  # -ddebug-output: see T28248.hs
+test('T28300', normal, compile, ['-fno-full-laziness'])
+test('T28300b', normal, compile, [''])
