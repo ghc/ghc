@@ -663,6 +663,13 @@ void releaseCapability_ (Capability* cap)
     //
     PendingSync *sync = SEQ_CST_LOAD(&pending_sync);
     if (sync && (sync->type != SYNC_GC_PAR || sync->idle[cap->no])) {
+        // The next task that gets the capability can run Haskell code
+        // without the scheduler loop, e.g. a task that returns from a safe
+        // foreign call. So interrupt the capability: then that code stops
+        // when it gets its next nursery block, and the task sees the sync.
+        // The scheduler loop of the releasing task can already have reset
+        // the interrupt of the sync.
+        interruptCapability(cap);
         if (cap->n_returning_tasks != 0) {
             // The task doing the sync should have used waitForCapability_
             // using high_priority, so it should be at the head of the queue:

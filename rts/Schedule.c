@@ -279,6 +279,9 @@ schedule (Capability *initialCapability, Task *task)
     // Reset the interrupt flag at the start of each loop iteration.
     // Then an interrupt that comes later in this iteration (e.g. from
     // sendMessage) still stops the Haskell thread that we run next.
+    // This can also reset the interrupt of a pending sync. If the sync then
+    // makes us give the capability away, releaseCapability_ interrupts it
+    // again (guarded action 1).
     RELAXED_STORE(&cap->interrupt, false);
 
     scheduleFindWork(&cap);
