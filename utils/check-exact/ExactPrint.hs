@@ -741,7 +741,10 @@ enterAnn !(Entry anchor' trailing_anns cs flush canUpdateAnchor) a = do
 
   -- Deal with exit from the current anchor
   when (flush == NoFlushComments) $ do
-    printCommentsIn curAnchor -- Make sure all comments in the span are printed
+    case anchor' of
+      EpaSpan (RealSrcSpan _ _) ->
+        printCommentsIn curAnchor -- Make sure all comments in the span are printed
+      _ -> return ()
 
   p1 <- getPosP
   pe1 <- getPriorEndD
