@@ -9,6 +9,7 @@
  * ---------------------------------------------------------------------------*/
 
 #include "Rts.h"
+#include "RtsFlags.h"
 #include "IOManager.h"
 #include "ThrIOManager.h"
 #include "MIOManager.h"
