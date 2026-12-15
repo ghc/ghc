@@ -56,7 +56,12 @@ data Flavour = Flavour {
 
     -- | Whether to generate .hie files
     ghcHieFiles :: Stage -- ^ stage of the /built/ compiler
-                -> Bool
+                -> Bool,
+
+    -- | Whether to compile Haskell modules through the build server. See
+    -- Note [The build server in hadrian] in BuildServer.
+    ghcBuildServer :: Stage -- ^ stage of the compiler doing the compiling
+                   -> Bool
 
     }
 

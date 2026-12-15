@@ -25,6 +25,7 @@ module Flavour
   , useNativeBignum
   , enableTextWithSIMDUTF
   , enableHieFiles
+  , enableBuildServer
   , omitPragmas
 
   , completeSetting
@@ -88,6 +89,7 @@ flavourTransformers = M.fromList
     , "dump_stg"         =: enableDumpStg
     , "hash_unit_ids"    =: enableHashUnitIds
     , "hie_files"        =: enableHieFiles
+    , "build_server"     =: enableBuildServer
     ]
   where (=:) = (,)
 
@@ -384,6 +386,10 @@ enableHashUnitIds flavour = flavour { hashUnitIds = True }
 
 enableHieFiles :: Flavour -> Flavour
 enableHieFiles flavour = flavour { ghcHieFiles = (>= Stage1) }
+
+-- | Compile the Haskell modules through the build server ghc-worker-mini.
+enableBuildServer :: Flavour -> Flavour
+enableBuildServer flavour = flavour { ghcBuildServer = const True }
 
 -- | Build stage2 compiler with -fomit-interface-pragmas to reduce
 -- recompilation.

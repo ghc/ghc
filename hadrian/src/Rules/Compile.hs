@@ -6,6 +6,7 @@ import Hadrian.BuildPath
 import Hadrian.Oracles.TextFile
 
 import Base
+import BuildServer
 import Context as C
 import Expression
 import Oracles.Flag (targetSupportsSharedLibs)
@@ -14,6 +15,10 @@ import Settings
 import Target
 import Utilities
 
+import Control.Concurrent
+import qualified Data.Map.Strict as Map
+import Data.Time.Clock (getCurrentTime)
+import qualified System.Directory as IO
 import qualified Text.Parsec as Parsec
 
 -- * Rules for building objects and Haskell interface files
@@ -21,6 +26,10 @@ import qualified Text.Parsec as Parsec
 compilePackage :: [(Resource, Int)] -> Rules ()
 compilePackage rs = do
     root <- buildRootRules
+    bs <- liftIO newBuildServer
+    bootWorkerRules
+    -- See Note [The two rules of a Haskell module].
+    pending <- liftIO $ newMVar Map.empty
     -- We match all file paths that look like:
     --   <root>/...stuffs.../build/...stuffs.../<something>.<suffix>
     --
@@ -80,22 +89,30 @@ compilePackage rs = do
                -- user, "needing" the non dynamic artifacts is not enough as
                -- Shake won't execute the associated action. Hence we detect
                -- this case and we explicitly build the dynamic artifacts here:
-               case changed of
-                  [] -> compileHsObjectAndHi rs dyn_o
-                  _  -> pure ()
+               missing <- liftIO $ not <$> allM IO.doesFileExist [dyn_o, dyn_o -<.> hisuf (C.way ctx)]
+               when (null changed && missing) $ compileHsObjectAndHi bs rs dyn_o
 
-            else compileHsObjectAndHi rs dyn_o
+            else compileHsObjectAndHi bs rs dyn_o
 
-      forM_ ((,) <$> hsExts <*> wayPats) $ \ ((oExt, hiExt), wayPat) ->
-        (  (root -/- "**/build/**/*." ++ wayPat ++ oExt)
-        :& (root -/- "**/build/**/*." ++ wayPat ++ hiExt)
-        :& Nil ) &%>
-          \ ( o :& _hi :& _ ) ->
-            compileHsObjectAndHi rs o
+      -- See Note [The two rules of a Haskell module].
+      forM_ wayPats $ \wayPat -> do
+        (  (root -/- "**/build/**/*." ++ wayPat ++ "hi")
+          :& (root -/- "**/build/**/*." ++ wayPat ++ "hi-stamp")
+          :& Nil ) &%> \ ( hi :& stamp :& _ ) -> do
+            let o = dropEnd 2 hi ++ "o"
+            generate <- compileHsHi bs rs o
+            liftIO $ modifyMVar_ pending (return . Map.insert o generate)
+            liftIO $ writeFile stamp . show =<< getCurrentTime
+
+        root -/- "**/build/**/*." ++ wayPat ++ "o" %> \o -> do
+            need [dropEnd 1 o ++ "hi-stamp"]
+            generate <- liftIO $ modifyMVar pending $ \m -> return (Map.delete o m, Map.lookup o m)
+            fromMaybe (compileHsObjectAndHi bs rs o) generate
+
+        (  (root -/- "**/build/**/*." ++ wayPat ++ "o-boot")
+          :& (root -/- "**/build/**/*." ++ wayPat ++ "hi-boot")
+          :& Nil ) &%> \ ( o :& _ ) -> compileHsObjectAndHi bs rs o
   where
-    hsExts = [ ("o", "hi")
-             , ("o-boot", "hi-boot")
-             ]
     wayPats = [ "", "*_" ]
 
 -- * Object file paths types and parsers
@@ -212,9 +229,40 @@ objectContext (BuildPath _ stage pkgPath obj) =
 
 -- * Building an object
 
-compileHsObjectAndHi
-    :: [(Resource, Int)] -> FilePath -> Action ()
-compileHsObjectAndHi rs objpath = do
+{- Note [The two rules of a Haskell module]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A Haskell module is compiled in two steps: 'compileHsHi' writes its interface
+and returns the second step, which makes its object. Each step has a rule, so
+that the module's importers, which need only its interface, can start before
+its code is output:
+
+* The rule for Foo.hi and the stamp Foo.hi-stamp runs the first step, leaves
+  the second one in a table, and writes the stamp with new contents.
+
+* The rule for Foo.o needs the stamp, so it runs whenever the first rule ran,
+  while the importers keep Shake's early cut-off when the interface did not
+  change. It runs the step from the table. When there is none in this hadrian
+  (an interrupted build, a deleted object), it compiles the module whole; GHC
+  then finds the object missing or older than the interface and compiles
+  again, without rewriting an unchanged interface.
+
+Only the build server (Note [The build server in hadrian] in BuildServer) has
+two steps. Otherwise ghc compiles the whole module in the first one, and the
+second one does nothing.
+
+Boot files, and the dynamic rule where it compiles itself, run both steps at
+once ('compileHsObjectAndHi'). The dynamic rule does so only if a file is
+missing: an unchanged object does not mean that ghc did not run.
+-}
+
+-- | Compile a Haskell module.
+compileHsObjectAndHi :: BuildServer -> [(Resource, Int)] -> FilePath -> Action ()
+compileHsObjectAndHi bs rs objpath = join (compileHsHi bs rs objpath)
+
+-- | Compile the Haskell module of an object file up to its interface; the
+-- result makes the object. See Note [The two rules of a Haskell module].
+compileHsHi :: BuildServer -> [(Resource, Int)] -> FilePath -> Action (Action ())
+compileHsHi bs rs objpath = do
   root <- buildRoot
   b@(BuildPath _root stage _path _o)
     <- parsePath (parseBuildObject root) "<object file path parser>" objpath
@@ -236,7 +284,10 @@ compileHsObjectAndHi rs objpath = do
              , "**/*." ++ hibootsuf way
              ]
 
-  buildWithResources rs $ target ctx (Ghc CompileHs stage) [src] [objpath]
+  let t = target ctx (Ghc CompileHs stage) [src] [objpath]
+  served <- useBuildServer stage
+  if served then buildWithResourcesUsing (compileServed bs) rs t
+            else return () <$ buildWithResources rs t
 
 compileNonHsObject :: [(Resource, Int)] -> SourceLang -> FilePath -> Action ()
 compileNonHsObject rs lang path = do

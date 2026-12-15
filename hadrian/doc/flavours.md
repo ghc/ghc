@@ -327,6 +327,20 @@ The supported transformers are listed below:
         <td><code>hie_files</code></td>
         <td>Produce hie files for stage1 libraries</td>
     </tr>
+    <tr>
+        <td><code>build_server</code></td>
+        <td>Compile the Haskell modules of all stages through the build server
+        <code>ghc-worker-mini</code> (<code>utils/ghc-worker-mini</code>), one
+        long-lived process per compiler; the one of the bootstrap compiler is
+        built against the bootstrap compiler's <code>ghc</code> library, which
+        must be installed. A module's interface is written before its code is
+        output, so the modules that import it can start compiling earlier. The
+        interfaces are those of a build without the transformer, except in the
+        build of the stage-1 compiler: there they carry no information from
+        the code generator (CAF information, LFInfo, tag signatures), so its
+        compiled code differs. A build through the server is not bit-for-bit
+        reproducible.</td>
+    </tr>
 </table>
 
 ## Ways

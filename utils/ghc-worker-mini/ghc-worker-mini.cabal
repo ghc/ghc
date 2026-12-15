@@ -3,7 +3,7 @@ name:               ghc-worker-mini
 version:            0.1
 synopsis:           A build server that compiles single modules with the GHC API
 description:
-    A long-lived process that a build system (hadrian --build-server) starts
+    A long-lived process that a build system (hadrian's +build_server) starts
     for one build. It compiles the modules the build system sends it, writes
     each module's interface before the module's code generation, and
     generates the code when the build system asks for it. It speaks over

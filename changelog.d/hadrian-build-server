@@ -1,0 +1,12 @@
+section: build-tools
+synopsis:
+  Hadrian has a new flavour transformer ``+build_server``, which compiles the
+  Haskell modules of all stages through the new build server ``ghc-worker-mini``.
+issues: #0
+mrs: !0
+description:
+  ``ghc-worker-mini`` (``utils/ghc-worker-mini``) is a long-lived process that
+  compiles single modules with the GHC API and writes each module's interface
+  before the module's code output. With ``+build_server``, Hadrian starts
+  one per compiler and lets the importers of a module start compiling once its
+  interface is written.

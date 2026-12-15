@@ -1,5 +1,5 @@
 module Utilities (
-    build, buildWithResources, buildWithCmdOptions,
+    build, buildWithResources, buildWithResourcesUsing, buildWithCmdOptions,
     askWithResources,
     runBuilder, runBuilderWith,
     contextDependencies, stage1Dependencies,
@@ -24,6 +24,9 @@ buildWithResources rs target = H.buildWithResources rs target getArgs
 
 buildWithCmdOptions :: [CmdOption] -> Target -> Action ()
 buildWithCmdOptions opts target = H.buildWithCmdOptions opts target getArgs
+
+buildWithResourcesUsing :: (Builder -> H.BuildInfo -> Action a) -> [(Resource, Int)] -> Target -> Action a
+buildWithResourcesUsing f rs target = H.buildWithResourcesUsing f rs target getArgs
 
 askWithResources :: [(Resource, Int)] -> Target -> Action String
 askWithResources rs target = H.askWithResources rs target getArgs

@@ -302,6 +302,7 @@ defaultFlavour = Flavour
     , ghcSplitSections   = False
     , ghcDocs            = cmdDocsArgs
     , ghcHieFiles        = const False
+    , ghcBuildServer     = const False
     , hashUnitIds        = False }
 
 -- | Default logic for determining whether to build

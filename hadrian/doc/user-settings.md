@@ -57,7 +57,10 @@ data Flavour = Flavour {
     hashUnitIds :: Bool,
 
     -- | Whether to generate .hie files
-    ghcHieFiles :: Stage -> Bool
+    ghcHieFiles :: Stage -> Bool,
+
+    -- | Whether to compile Haskell modules through the build server
+    ghcBuildServer :: Stage -> Bool
 
     }
 ```

@@ -54,6 +54,9 @@ getProgramContexts stage = do
   -- TODO: Shall we use Stage2 for testsuite packages instead?
   let allPackages = sPackages
                  ++ tPackages
+                 -- In no stage's package list: built only when a compile needs
+                 -- it (Note [The build server in hadrian] in BuildServer).
+                 ++ [ ghcWorkerMini ]
   forM allPackages $ \pkg -> do
     ctx <- programContext stage pkg -- TODO: see todo on programContext.
     name <- programName ctx

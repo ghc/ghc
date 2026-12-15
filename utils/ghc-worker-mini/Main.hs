@@ -62,7 +62,7 @@ import GHC.Utils.Outputable (($$), ($+$), blankLine, empty, getPprStyle, setStyl
 
 {- Note [The minimal build server]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-ghc-worker-mini is started by a build system (hadrian --build-server) for one
+ghc-worker-mini is started by a build system (hadrian's +build_server) for one
 build, with the libdir of the compiler whose ghc library it links:
 
     ghc-worker-mini -B<libdir> [+RTS ... -RTS]

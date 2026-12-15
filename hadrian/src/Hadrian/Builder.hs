@@ -13,7 +13,8 @@
 -----------------------------------------------------------------------------
 module Hadrian.Builder (
     Builder (..), BuildInfo (..), needBuilders, runBuilder,
-    runBuilderWithCmdOptions, build, buildWithResources, buildWithCmdOptions,
+    runBuilderWithCmdOptions, build, buildWithResources, buildWithResourcesUsing,
+    buildWithCmdOptions,
     getBuilderPath, builderEnvironment, remBuilderEnvironment, askWithResources
     ) where
 
@@ -102,6 +103,12 @@ build = buildWith [] []
 -- | Like 'build' but acquires necessary resources.
 buildWithResources :: (Builder b, ShakeValue c) => [(Resource, Int)] -> Target c b -> Args c b -> Action ()
 buildWithResources rs = buildWith rs []
+
+-- | Like 'buildWithResources' but runs the builder with the given function in
+-- place of 'runBuilderWith'.
+buildWithResourcesUsing :: (Builder b, ShakeValue c) => (b -> BuildInfo -> Action a)
+                        -> [(Resource, Int)] -> Target c b -> Args c b -> Action a
+buildWithResourcesUsing f rs = doWith f runInfo rs []
 
 askWithResources :: (Builder b, ShakeValue c) => [(Resource, Int)] -> Target c b -> Args c b -> Action String
 askWithResources rs = askWith rs []
