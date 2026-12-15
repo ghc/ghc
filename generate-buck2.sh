@@ -3,9 +3,12 @@
 # (cabal.project) is built by the GHC that configure was given (--with-ghc),
 # and stage1 (cabal.project.stage1) by the GHC that the build makes.
 #
-# Further arguments are passed to `cabal buck2` (--keep-going, say). To use a
-# cabal-buck2 that isn't `cabal buck2` (a development build), set CABAL_BUCK2
-# to its executable.
+# Further arguments are passed to `cabal buck2` (--keep-going, say).
+#
+# cabal-buck2 is built from the utils/cabal-buck2 submodule, by the same GHC,
+# because the build needs the release of cabal-buck2 that matches the
+# haskell-buck2 in buck2/. To use another cabal-buck2 (a development build,
+# say), set CABAL_BUCK2 to its executable.
 
 set -eu
 
@@ -156,11 +159,22 @@ generate_file rts/include/ghcversion.h rts/include/ghcversion.h.in \
     -e "s|@ProjectPatchLevel1@|$project_patch_level1|g" \
     -e "s|@ProjectPatchLevel2@|$project_patch_level2|g"
 
-if [ -n "${CABAL_BUCK2:-}" ]; then
-    set -- "$CABAL_BUCK2" buck2 "$@"
-else
-    set -- cabal buck2 "$@"
+if [ -z "${CABAL_BUCK2:-}" ]; then
+    cabal_buck2_dir=utils/cabal-buck2
+    if [ ! -f "$cabal_buck2_dir/cabal-buck2.cabal" ]; then
+        echo "$0: $cabal_buck2_dir is empty: run git submodule update --init" >&2
+        exit 1
+    fi
+    # cabal-buck2 has its own cabal.project, so this doesn't use GHC's. The
+    # first build takes a while, because it builds cabal-install too.
+    (cd "$cabal_buck2_dir" && cabal build --with-compiler="$ghc" exe:cabal-buck2)
+    CABAL_BUCK2=$(cd "$cabal_buck2_dir" &&
+        cabal list-bin --with-compiler="$ghc" exe:cabal-buck2)
 fi
+
+# cabal-buck2 is a Cabal external command, which cabal runs with the name of
+# the command as its first argument.
+set -- "$CABAL_BUCK2" buck2 "$@"
 
 exec "$@" \
     --with-compiler="$ghc" \
