@@ -376,7 +376,9 @@ templateRules = do
                    "libraries/ghc-boot-th-next/ghc-boot-th-next.cabal" $ mconcat
     [ projectVersion
     , interpolateVar "Suffix" $ pure "-next"
-    , interpolateVar "SourceRoot" $ pure "../ghc-boot-th"
+    -- configure links the sources of ghc-boot-th into the directory of
+    -- ghc-boot-th-next.
+    , interpolateVar "SourceRoot" $ pure "ghc-boot-th"
     ]
   templateRule "libraries/ghci/ghci.cabal" $ projectVersion
   templateRule "libraries/ghc-heap/ghc-heap.cabal" $ projectVersion
