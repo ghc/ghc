@@ -409,7 +409,6 @@ RTS_RET(stg_stop_thread);
 
 RTS_FUN_DECL(stg_returnToStackTop);
 RTS_FUN_DECL(stg_returnToSched);
-RTS_FUN_DECL(stg_returnToSchedNotPaused);
 RTS_FUN_DECL(stg_returnToSchedButFirst);
 RTS_FUN_DECL(stg_threadFinished);
 
