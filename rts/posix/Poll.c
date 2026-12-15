@@ -132,7 +132,7 @@ have so that we can handle them specially but in a reasonably uniform manner.
 ******************************************************************************/
 
 /* Forward declarations */
-static bool enlargeTables(CapIOManager *iomgr);
+static bool enlargeTables(CapIOManager *iomgr, int min_capacity);
 static void notifyIOCompletion(CapIOManager *iomgr, StgAsyncIOOp *aiop);
 static void removeFromTables(CapIOManager *iomgr, int i);
 static void reportPollError(int res, nfds_t nfds) STG_NORETURN;
@@ -147,6 +147,15 @@ static void insertSpecialFd(CapIOManager  *iomgr,
 static void processSpecialFd(CapIOManager *iomgr,
                              StgAsyncIOOp *aiop, bool *interrupt);
 
+/* some platforms (e.g. mingw) have a max macro that clashes here */
+#ifdef max
+#undef max
+#endif
+static inline int max (int x, int y)
+{
+    return (x > y ? x : y);
+}
+
 
 /* Called early in RTS startup _before_ the storage manager is initialised,
  * so this is not allowed to allocate on the GC heap.
@@ -156,18 +165,20 @@ void initCapabilityIOManagerPoll(CapIOManager *iomgr)
     initClosureTable(&iomgr->aiop_table, ClosureTableCompact);
     iomgr->timeout_queue = emptyTimeoutQueue();
 
-#if defined(HAVE_PREEMPTION)
-    newFdWakeup(&iomgr->interrupt_fd_r, &iomgr->interrupt_fd_w);
-#endif
+    iomgr->aiop_poll_table = NULL;
 
     iomgr->n_special_fds = 0
 #if defined(HAVE_PREEMPTION)
-        + 1
+        + 1                             // interrupt_fd_r
 #endif
 #if defined(RTS_USER_SIGNALS)
-        + (iomgr->cap->no == 0 ? 1 : 0)
+        + (iomgr->cap->no == 0 ? 1 : 0) // signal_fd_r
 #endif
         ;
+
+#if defined(HAVE_PREEMPTION)
+    newFdWakeup(&iomgr->interrupt_fd_r, &iomgr->interrupt_fd_w);
+#endif
 
 #if defined(RTS_USER_SIGNALS)
     /* The signal pipe is shared across all caps. Only init once. */
@@ -187,13 +198,9 @@ void startCapabilityIOManagerPoll(CapIOManager *iomgr)
 {
     /* ClosureTable allocates on the heap, so we can do it here not in init */
     if (iomgr->n_special_fds > 0) {
-        bool ok = enlargeClosureTable(iomgr->cap, &iomgr->aiop_table,
-                                      iomgr->n_special_fds);
+        bool ok = enlargeTables(iomgr, iomgr->n_special_fds);
         CHECK(ok);
     }
-    iomgr->aiop_poll_table =
-        stgMallocBytes(sizeof(struct pollfd) * iomgr->n_special_fds,
-                       "initCapabilityIOManagerPoll");
 
 #if defined(HAVE_PREEMPTION)
     insertSpecialFd(iomgr, InterruptFd, iomgr->interrupt_fd_r);
@@ -276,7 +283,7 @@ IOSubmitResult asyncIOWaitReadyPoll(CapIOManager *iomgr, StgAsyncIOOp *aiop,
                                     enum IOReadOrWrite rw, int fd)
 {
     if (RTS_UNLIKELY(isFullClosureTable(&iomgr->aiop_table))) {
-        bool ok = enlargeTables(iomgr);
+        bool ok = enlargeTables(iomgr, 1);
         if (RTS_UNLIKELY(!ok)) return IOSubmitResultHeapOverflow;
     }
 
@@ -680,10 +687,10 @@ int installUserSignalHandlerPoll(int sig, int spi, sigset_t *mask,
 
 /* Helper function to double the size of the aiop_table and aiop_poll_table.
  */
-static bool enlargeTables(CapIOManager *iomgr)
+static bool enlargeTables(CapIOManager *iomgr, int min_capacity)
 {
     int oldcapacity = capacityClosureTable(&iomgr->aiop_table);
-    int newcapacity = (oldcapacity == 0) ? 1 : (oldcapacity * 2);
+    int newcapacity = max(min_capacity, oldcapacity * 2);
 
     bool ok = enlargeClosureTable(iomgr->cap, &iomgr->aiop_table, newcapacity);
     if (RTS_UNLIKELY(!ok)) return false;
