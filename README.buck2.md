@@ -1,13 +1,23 @@
 # Replacing GHC's build system (Hadrian) with Buck2
 
 Status:
-* GHC build is complete: stage2 and all the libraries. GHCi works. All the ways: profiling, dynamic.
+* The full build works, including all the libraries in all the ways.
+* Running tests is supported and the testsuite passes 100% on Linux/x86_64.
 * You can configure stage0/stage1/stage2 separately to be static/dynamic, optimised/unoptimised, profiled/unprofiled.
 * Designed to handle cross-compilation, but that's untested so far.
-* Libraries build with `--make` so it might be slow in some cases.
+* Supports either `--make` or per-module compilation. Per-module
+  compilation parallelises across package boundaries.
 * External build cache is supported (currently untested though)
-* **TODO**: tests
-* **TODO**: installation
+* Not done yet:
+  * MacOS X (should work, haskell-buck2 is tested and working there)
+  * Windows
+  * Wasm, GHCJS
+  * Installation/distributions
+
+Nothing in the GHC tree is touched by adding the Buck2 build system
+except for `.gitignore`, `.gitmodules`, and a handful of GHC MRs that we hope to get
+merged. You can use both Hadrian and Buck2 in the same tree without
+conflict.
 
 Rough sizes of things, compared with Hadrian's 16,000 lines:
 
@@ -17,18 +27,57 @@ Rough sizes of things, compared with Hadrian's 16,000 lines:
 
 `cabal-buck2` and `haskell-buck2` include some features that had to be added specifically to support the GHC build (e.g. `cabal buck2 --later-stage`), at a guess those amount to <1000 lines.
 
-It was about 3 days of pair programming with Claude Opus 5.5 to get the stage 2 compiler built starting from `cabal-buck2`, but there's quite a lot of loose ends to tidy up in addition to the main TODOs mentioned above.
+Claude Opus 5.5 was used to help with the implementation, although the
+design has been carefully reviewed and refined over several
+iterations.
+
+## Performance
+
+For a complete build, in the "quick" flavour (optimised stage1 compiler, optimised libraries, unoptimised stage2 compiler):
+
+* Hadrian: **27m23s**
+* Buck2, `compile_granularity=target`: **24m06s**
+* Buck2, `compile_granularity=module, per_module_worker=none`: **22m30s**
+
+Enabling the persistent worker with Buck2 required more memory than I had available. It would probably help to enable the worker only for, say, the libraries and stage 2 compiler.
+
+### Details
+
+Measurements were on a 12-core Intel i7-1255U running Ubuntu 24.04.
+
+The Hadrian build used
+
+```
+hadrian/build --build-root=_build-bench --flavour=quick+with_profiled_libs --docs=none -j12 "stage0.*.ghc.hs.opts += -O"
+```
+
+We also disabled the `prof_dyn` way (Buck2 didn't support it at the
+time, it does now) and we built the default target followed by
+`test:all_deps`.
+
+Buck2 used the default `.buckconfig` settings, which corresponds to the above Hadrian build, except that Buck2 compiles C with `-O3` while Hadrian uses `-O2`.
+
+Note that Buck2 with `compile_granularity=target` uses single-threaded `--make` (multiple compiles may run in parallel, however), while `compile_granularity=module` uses individual `ghc -c` invocations and supports parallelism across package boundaries.
 
 # Using
 
 ## What you need
 
-* [buck2](https://buck2.build/). Install the latest binary. (TODO: there will be a version requirement eventually, we may have to pin the buck2 version to a given cabal-buck2 version)
-* The `buck2` branch of https://github.com/simonmar/ghc.git
-* The `ghc` branch of https://github.com/simonmar/cabal-buck2. This depends on Cabal `master` because it needs an unreleased upstream fix.
-* The `ghc` branch of https://github.com/simonmar/haskell-buck2, checked out as `buck2` in your `ghc` tree.
+First install buck2. We currently require release 2026.10.1.
 
-It doesn't touch anything in Hadrian so you should be able to use Buck2 alongside Hadrian (of course they don't share any build artifacts though).
+ghcup has buck2 in its `3rdparty` release channel. You need ghcup 0.2.7.1 or later, so `ghcup
+upgrade` to make sure you have it:
+
+```
+ghcup upgrade
+ghcup config add-release-channel 3rdparty
+ghcup install buck2 2026.10.1 --set
+```
+
+Everything else you need for the Buck2 build is in this tree, which you presumably got
+by checking out the branch `wip/simonmar/buck2` of ghc on gitlab: https://gitlab.haskell.org/ghc/ghc/-/tree/wip/simonmar/buck2
+
+Buck2 can be used alongside Hadrian in the same tree. They don't share any build artifacts though, of course.
 
 ## Configuration
 
@@ -55,6 +104,19 @@ package ghc-internal
 ```
 
 ## Building
+
+To initialise the tree, do:
+
+```
+git submodule update --init
+./boot
+./configure GHC=...
+./generate-buck2.sh
+```
+
+The last step runs `cabal-buck2` to generate all the Buck2 rules. From
+this point you can use `buck2` as the build tool, only returning to
+`generate-buck2.sh` if you modify any `.cabal` or `.cabal.in` files, or you re-run `./configure`.
 
 Build a compiler:
 
@@ -96,7 +158,7 @@ buck2 run //testsuite:test -c ghc.stage1=opt,shared
 ```
 
 Note that unless you already have `stage1 = opt,shared` in your
-`.buckconfig`, this will rebuild all the libraries. The testsuite
+`.buckconfig.local`, this will rebuild all the libraries. The testsuite
 assumes that the stage1 libraries are built optimised. If you haven't
 disabled profiling in `.buckconfig`, then this will also build the
 profiling libraries and run the profiling tests.
@@ -172,46 +234,35 @@ The workflow we're aiming for is this:
 
 ```
   ./boot                 # only needed when building from git
-  ./configure            # repeat from here if any .cabal.in files are modified
+  ./configure
   ./generate-buck2.sh    # repeat from here if any .cabal files are modified
   buck2 build :stage2-ghc
   buck2 run //testsuite:test
 ```
 
-The `generate-buck2.sh` step runs `cabal buck2`, which depends on a suitable `cabal-buck2` being installed somewhere.
+The `generate-buck2.sh` step uses `utils/cabal-buck2` to process the `.cabal` files and generate the Buck2 build rules. It also preprocesses `.cabal.in` files into `.cabal` files and a few other preprocessing jobs.
 
-Compared with Hadrian, the workflow differences are:
-* Hadrian doesn't have to re-configure if `.cabal.in` files are modified.
-* Hadrian doesn't have an explicit step to run if `.cabal` files are modified; on the other hand Buck2 is much faster. It might be possible to put some automation (or at least a build-time check) around this in the future.
+Compared with Hadrian, the main workflow difference is that Hadrian doesn't have an explicit step to run if `.cabal` files are modified; on the other hand Buck2 is much faster. It might be possible to put some automation (or at least a build-time check) around this in the future.
 
 ## The main pieces
 
-Installed:
-
-* [cabal-buck2](https://github.com/simonmar/cabal-buck2). Implements the `cabal buck2` external command. (TODO: which version / branch, eventually GHC will require a particular version).
-
 In the GHC source tree:
 
+* `utils/cabal-buck2` is a submodule pointing to [cabal-buck2](https://github.com/simonmar/cabal-buck2). This implements the `cabal buck2` command which is used by `generate-buck2.sh`.
 * `.buckconfig` where the top-level config goes. Mostly boilerplate but you can set some build settings in here, such as the optimisation levels for each stage.
-* `buck2/` is a clone of [haskell-buck2](https://github.com/simonmar/haskell-buck2), the Buck2 prelude and support code for building Haskell projects. This will need to be a proper submodule in due course.
+* `buck2/` is a submodule pointing to [haskell-buck2](https://github.com/simonmar/haskell-buck2), the Buck2 prelude and support code for building Haskell projects.
 * `gen/`: code for generating files at build-time, such as `GHC/Internal/PrimopWrappers.hs`, `AutoApply.cmm` and `DerivedConstants.h` (TODO: maybe we should move these next to the packages that use them, e.g. move the RTS-specific stuff into `rts/BUCK`)
 * `toolchains/`: support for [stages and toolchains](#stages-and-toolchains)
 * `cabal-buck2.bzl`: GHC-specific overrides to apply to the output of `cabal buck2` 
-* `cabal.project`, `cabal.project.stage1`: these tell `cabal buck2` what packages we're building, and flags to use.
-
-## Configure
-
-`./configure` produces values that get spliced into files in the tree, e.g. `@ProjectVersionForLib@` is spliced into `libraries/base.cabal.in` to produce `libraries/base.cabal`.
-
-Hadrian does this splicing at build time, so the user doesn't need to re-configure if they change `base.cabal.in`, but for Buck2 we'll need to go back to
-doing this in `./configure` because we need to process the `.cabal` files to generate the Buck2 rules.
+* `cabal.project`, `cabal.project.stage1.in`: these tell `cabal buck2` what packages we're building, and flags to use.
 
 ## Stages and toolchains
 
-To recap: there are three stages, corresponding to which GHC is used at each stage.
+To recap: the build has two stages, corresponding to which GHC is used:
 * stage 0: the bootstrap (installed) GHC
 * stage 1: the GHC built with stage 0, used to build the libraries
-* stage 2: the GHC built with stage 1. This is the binary we ship.
+
+When we say "the stage 1 compiler", we mean the GHC that was built during stage 0. Similarly, "the stage 2 compiler" is built during stage 1.
 
 Buck2 has a concept of a [toolchain](https://buck2.build/docs/concepts/toolchain/) which is the set of tools (executables) used to implement a rule. 
 In Starlark, the toolchain is itself a [rule](https://github.com/simonmar/haskell-buck2/blob/master/toolchains/haskell.bzl) that produces a record (`HaskellToolchainInfo`) containing the tools.
@@ -326,10 +377,3 @@ The important ones:
 
 Finally, there is a rule `toolchains//:rts` that gathers together 4 variants of the RTS (+/- threaded, +/- debug) into a single package by renaming the libraries produced by each individual variant to the ones GHC expects to find. This is implemented by code in `toolchains/rts.bzl`. (why only 4 variants? Because the other ways (+/- dynamic and +/- profiling) are handled separately by the prevailing build mode (`-m static` or `-m prof`). To build the final installer we'll need to combine all of these into a single packages, but that's a TODO for later.
 
-## Building the stage 1 libraries
-
-TODO
-
-# Open questions
-
-* Should `cabal-buck2` be a submodule and be built as part of the build, like Hadrian? Or otherwise we have to have a configure check for it.
