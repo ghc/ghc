@@ -1,0 +1,22 @@
+section: ghc-lib
+synopsis:
+  Add ``GHC.Driver.Main.hscWriteIfaceBeforeCodeGen`` and
+  ``GHC.Driver.Main.hscWriteIfaceAfterCafAnalysis``, which write the final
+  interface of a module before its code output.
+issues: #0
+mrs: !0
+description:
+  A client of the GHC API can now write a module's interface before the
+  module's code is output, and finish the code generation afterwards, for
+  instance from a ``runPhaseHook`` on the ``T_HscPostTc`` phase.
+  ``hscWriteIfaceBeforeCodeGen`` writes it right after tidying, without the
+  code generator's information (CAF information, LFInfo, tag signatures).
+  ``hscWriteIfaceAfterCafAnalysis`` writes the interface ``ghc -c`` writes: it
+  runs the code generation up to the end of the Cmm pipeline first and keeps
+  the module's Cmm until the code output. ``HscRecomp`` has the new fields
+  ``hscs_final_iface`` and ``hscs_code_output``: when the interface is set,
+  the backend phase writes none.
+
+  Under ``-fobject-determinism`` the backend draws its uniques from a supply
+  of its own, apart from the Cmm pipeline's, so object files change once
+  (local symbol names only).

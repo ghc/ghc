@@ -1,0 +1,8 @@
+before the code output: interface True, object False
+object after the compile: True
+interface unchanged since the early write: True
+2
+113
+10
+imported string literal
+[Circle 1.0,Rect 2.0 3.0]

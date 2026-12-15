@@ -542,7 +542,9 @@ runHscBackendPhase pipe_env hsc_env mod_name src_flavour location result = do
       HscRecomp { hscs_guts = cgguts,
                   hscs_mod_location = mod_location,
                   hscs_partial_iface = partial_iface,
-                  hscs_old_iface_hash = mb_old_iface_hash
+                  hscs_old_iface_hash = mb_old_iface_hash,
+                  hscs_final_iface = mb_final_iface,
+                  hscs_code_output = mb_code_output
                 }
         -> if not (backendGeneratesCode (backend dflags)) then
              panic "HscRecomp not relevant for NoBackend"
@@ -550,7 +552,11 @@ runHscBackendPhase pipe_env hsc_env mod_name src_flavour location result = do
              do
               output_fn <- phaseOutputFilenameNew next_phase pipe_env hsc_env (Just location)
               (outputFilename, mStub, foreign_files, stg_infos, cg_infos) <-
-                hscGenHardCode hsc_env cgguts mod_location output_fn
+                case mb_code_output of
+                  -- See Note [Writing the interface after CAF analysis]
+                  -- in GHC.Driver.Main.Compile
+                  Just code_output -> code_output output_fn
+                  Nothing -> hscGenHardCode hsc_env cgguts mod_location output_fn
 
               stub_o <- mapM (compileStub hsc_env) mStub
               foreign_os <-
@@ -560,10 +566,15 @@ runHscBackendPhase pipe_env hsc_env mod_name src_flavour location result = do
                     | gopt Opt_WriteIfSimplifiedCore dflags = (cg_foreign cgguts, cg_foreign_files cgguts)
                     | otherwise = (NoStubs, [])
 
-              final_iface <- mkFullIface hsc_env partial_iface stg_infos cg_infos iface_stubs iface_files
-
-              -- See Note [Writing interface files]
-              hscMaybeWriteIface logger dflags False final_iface mb_old_iface_hash mod_location
+              -- See Note [Writing the interface before code generation]
+              -- in GHC.Driver.Main.Compile
+              final_iface <- case mb_final_iface of
+                Just iface -> return iface
+                Nothing -> do
+                  iface <- mkFullIface hsc_env partial_iface stg_infos cg_infos iface_stubs iface_files
+                  -- See Note [Writing interface files]
+                  hscMaybeWriteIface logger dflags False iface mb_old_iface_hash mod_location
+                  return iface
               mlinkable <-
                 if gopt Opt_ByteCodeAndObjectCode dflags
                   then do
@@ -582,8 +593,12 @@ runHscBackendPhase pipe_env hsc_env mod_name src_flavour location result = do
               -- In interpreted mode the regular codeGen backend is not run so we
               -- generate a interface without codeGen info.
             do
-              final_iface <- mkFullIface hsc_env partial_iface Nothing Nothing NoStubs []
-              hscMaybeWriteIface logger dflags True final_iface mb_old_iface_hash location
+              final_iface <- case mb_final_iface of
+                Just iface -> return iface
+                Nothing -> do
+                  iface <- mkFullIface hsc_env partial_iface Nothing Nothing NoStubs []
+                  hscMaybeWriteIface logger dflags True iface mb_old_iface_hash location
+                  return iface
               bc <- generateAndWriteByteCodeLinkable hsc_env (mkCgInteractiveGuts cgguts) mod_location
               return ([], final_iface, emptyHomeModInfoLinkable { homeMod_bytecode = Just bc } , panic "interpreter")
 

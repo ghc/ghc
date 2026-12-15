@@ -53,6 +53,8 @@ module GHC.Driver.Main
     , loadIfaceByteCode
     , loadIfaceByteCodeLazy
     , hscMaybeWriteIface
+    , hscWriteIfaceBeforeCodeGen
+    , hscWriteIfaceAfterCafAnalysis
     , hscCompileCmmFile
     , hscGenHardCode
 

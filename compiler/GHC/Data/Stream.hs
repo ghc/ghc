@@ -7,7 +7,7 @@
 -- | Monadic streams
 module GHC.Data.Stream (
     Stream(..), StreamS(..), runStream, yield, liftIO, liftEff, hoistEff,
-    collect,  consume, fromList,
+    collect, collectWithResult, consume, fromList,
     map, mapM, mapAccumL_
   ) where
 
@@ -98,6 +98,14 @@ collect str = go [] (runStream str)
  where
   go acc (Done ()) = return (reverse acc)
   go acc (Effect m) = m >>= go acc
+  go acc (Yield a k) = go (a:acc) k
+
+-- | Run a Stream to its end: all its elements, in order, and its result.
+collectWithResult :: Monad m => Stream m a b -> m ([a], b)
+collectWithResult str = go [] (runStream str)
+ where
+  go acc (Done b)    = return (reverse acc, b)
+  go acc (Effect m)  = m >>= go acc
   go acc (Yield a k) = go (a:acc) k
 
 consume :: (Monad m, Monad n) => Stream m a b -> (forall a . m a -> n a) -> (a -> n ()) -> n b

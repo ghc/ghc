@@ -18,6 +18,10 @@ import GHC.Unit.Home.ModInfo
 import GHC.Unit.Module.ModGuts
 import GHC.Unit.Module.ModIface
 
+import GHC.ForeignSrcLang ( ForeignSrcLang )
+import GHC.Stg.EnforceEpt.TagSig ( StgCgInfos )
+import GHC.StgToCmm.Types ( CmmCgInfos )
+
 import GHC.Linker.Types ( Linkable, WholeCoreBindingsLinkable, linkableIsNativeCodeOnly, ModuleByteCode, LinkableWith )
 
 import GHC.Utils.Fingerprint
@@ -50,6 +54,16 @@ data HscBackendAction
           -- exists. Pass to `hscMaybeWriteIface` when writing the interface to
           -- avoid updating the existing interface when the interface isn't
           -- changed.
+        , hscs_final_iface    :: !(Maybe ModIface)
+          -- ^ The final interface, if it was made and written before code
+          -- generation by 'GHC.Driver.Main.hscWriteIfaceBeforeCodeGen' or
+          -- 'GHC.Driver.Main.hscWriteIfaceAfterCafAnalysis'. The backend then
+          -- writes no interface.
+        , hscs_code_output    :: !(Maybe (FilePath -> IO (FilePath, Maybe FilePath, [(ForeignSrcLang, FilePath)], Maybe StgCgInfos, Maybe CmmCgInfos)))
+          -- ^ The rest of the code generation, if
+          -- 'GHC.Driver.Main.hscWriteIfaceAfterCafAnalysis' ran its first part.
+          -- It takes the output file and returns what
+          -- 'GHC.Driver.Main.hscGenHardCode' returns.
         }
 
 -- | Linkables produced by @hscRecompStatus@. Might contain serialized core
@@ -68,7 +82,7 @@ instance Outputable HscRecompStatus where
 
 instance Outputable HscBackendAction where
   ppr (HscUpdate mi) = text "Update:" <+> (ppr (mi_module mi))
-  ppr (HscRecomp _ ml _mi _mf) = text "Recomp:" <+> ppr ml
+  ppr (HscRecomp _ ml _mi _mf _fi _co) = text "Recomp:" <+> ppr ml
 
 instance Outputable RecompLinkables where
   ppr (RecompLinkables l1 l2) = ppr l1 $$ ppr l2

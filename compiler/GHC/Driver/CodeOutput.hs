@@ -58,6 +58,7 @@ import GHC.Types.CostCentre
 import GHC.Types.ForeignStubs
 import GHC.Types.Unique.DSM
 import GHC.Types.Unique.Supply ( UniqueTag(..) )
+import GHC.Types.Unique ( uniqueTag )
 
 import System.IO
 import Data.Set (Set)
@@ -113,25 +114,76 @@ codeOutput logger tmpfs llvm_config dflags unit_state this_mod filenm location g
                 ; return cmm
                 }
 
-        ; let final_stream :: CgStream RawCmmGroup (ForeignStubs, a)
-              final_stream = do
+        ; let stream_w_ctors_dtors :: CgStream RawCmmGroup (ForeignStubs, a)
+              stream_w_ctors_dtors = do
                   { a <- linted_cmm_stream
                   ; let stubs = genForeignStubs a
                   ; emitInitializerDecls this_mod stubs
                   ; emitFinalizerDecls this_mod stubs
                   ; return (stubs, a) }
 
-        ; let dus1 = newTagDUniqSupply CodeGenTag dus0
+        ; let (dus1, out_stream) = splitOutputUniques dflags dus0 stream_w_ctors_dtors
         ; (stubs, a) <- case backendCodeOutput (backend dflags) of
              Just NcgCodeOutput  -> outputAsm logger dflags this_mod location filenm dus1
-                                              final_stream
-             Just ViaCCodeOutput -> outputC logger dflags filenm dus1 final_stream pkg_deps
-             Just LlvmCodeOutput -> outputLlvm logger llvm_config dflags filenm dus1 final_stream
-             Just JSCodeOutput   -> outputJS logger llvm_config dflags filenm final_stream
+                                              out_stream
+             Just ViaCCodeOutput -> outputC logger dflags filenm dus1 out_stream pkg_deps
+             Just LlvmCodeOutput -> outputLlvm logger llvm_config dflags filenm dus1 out_stream
+             Just JSCodeOutput   -> outputJS logger llvm_config dflags filenm stream_w_ctors_dtors
              Nothing             -> panic $ "backendCodeOutput: " ++ show (backend dflags) ++ " doesn't support code output"
         ; stubs_exist <- outputForeignStubs logger tmpfs dflags unit_state this_mod location stubs
         ; return (filenm, stubs_exist, foreign_fps, a)
         }
+
+-- | The supply the backend runs on, and the stream it consumes. Without
+--   object determinism both share the given supply. With it, the stream's
+--   own effects run on the given supply and the backend on a supply of its
+--   own.
+--
+-- See Note [The unique supplies of code output].
+splitOutputUniques :: DynFlags -> DUniqSupply -> CgStream RawCmmGroup a
+                   -> (DUniqSupply, CgStream RawCmmGroup a)
+splitOutputUniques dflags dus0 cmm_stream
+  | gopt Opt_ObjectDeterminism dflags = (backend_us, withOwnSupply cmm_us cmm_stream)
+  | otherwise                         = (cmm_us, cmm_stream)
+  where
+    cmm_us = newTagDUniqSupply CodeGenTag dus0
+    -- Starts where the stream's own uniques never get to.
+    backend_us = initDUniqSupply (uniqueTag CodeGenTag) (2 ^ (32 :: Int))
+
+-- | Run the stream's own effects on the given supply, and leave the
+--   consumer's supply to the consumer.
+withOwnSupply :: DUniqSupply -> CgStream a b -> CgStream a b
+withOwnSupply us0 str = Stream.Stream $ \f g ->
+  let go !_ (Stream.Done b)    = g b
+      go us (Stream.Yield a k) = Stream.Effect $ UDSMT $ \backend_us -> do
+        (a', backend_us') <- runUDSMT backend_us (f a)
+        return (Stream.Yield a' (go us k), backend_us')
+      go us (Stream.Effect m)  = Stream.Effect $ UDSMT $ \backend_us -> do
+        (k, us') <- runUDSMT us m
+        let !k' = go us' k
+        return (k', backend_us)
+  in go us0 (Stream.runStream str)
+
+{- Note [The unique supplies of code output]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Two parts of code output draw uniques: the stream of raw Cmm, which names
+local symbols of the object, and the backend, which consumes the stream group
+by group. With one supply shared between them, the stream's uniques depend on
+how many the backend drew before. 'hscWriteIfaceAfterCafAnalysis' runs the
+whole stream before the backend (Note [Writing the interface after CAF
+analysis] in GHC.Driver.Main.Compile), so its objects would differ from those
+of the normal, interleaved path.
+
+Under -fobject-determinism the two therefore draw from separate supplies
+('withOwnSupply'). The stream then draws the same uniques on both paths, and
+the objects are the same. The backend's supply starts at 2^32, which the
+stream never reaches; a separate tag would not keep them apart, because the
+backends retag what they draw with 'CodeGenTag'. Without the flag one supply
+is shared, as before.
+
+Running the whole stream before the backend on every path would also work,
+but keeps the module's Cmm live and is measurably slower.
+-}
 
 -- | See Note [Initializers and finalizers in Cmm] in GHC.Cmm.InitFini for details.
 emitInitializerDecls, emitFinalizerDecls :: Module -> ForeignStubs -> CgStream RawCmmGroup ()

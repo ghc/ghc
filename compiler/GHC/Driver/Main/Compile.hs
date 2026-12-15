@@ -21,6 +21,8 @@ module GHC.Driver.Main.Compile
     , loadIfaceByteCode
     , loadIfaceByteCodeLazy
     , hscMaybeWriteIface
+    , hscWriteIfaceBeforeCodeGen
+    , hscWriteIfaceAfterCafAnalysis
     , hscCompileCmmFile
     , hscGenHardCode
 
@@ -71,6 +73,7 @@ import GHC.StgToJS          ( stgToJS )
 import GHC.IfaceToCore  ( typecheckWholeCoreBindings )
 
 import GHC.Iface.Load   ( writeIface, flagsToIfCompression )
+import GHC.Iface.Make   ( mkFullIface )
 
 import qualified GHC.ByteCode.Serialize as ByteCode
 
@@ -401,6 +404,10 @@ Cases for which we generate simple interfaces:
    (units with module holes). It writes them indirectly by forcing the
    -fwrite-interface flag while setting backend to NoBackend.
 
+   * hscWriteIfaceBeforeCodeGen and hscWriteIfaceAfterCafAnalysis: when a
+   client asks for the final interface before code generation. See Note
+   [Writing the interface before code generation].
+
 Cases for which we generate full interfaces:
 
    * GHC.Driver.Pipeline.runPhase: when we must be compiling to regular hard
@@ -498,6 +505,123 @@ hscMaybeWriteIface logger dflags is_simple iface old_iface mod_location = do
         -- See Note [Strictness in ModIface]
         forceModIface iface
 
+-- | Make the final interface of a module that is to be compiled to code before
+-- its code generation, and write it (with -dynamic-too both interfaces). The
+-- returned action generates the code and writes no interface.
+-- See Note [Writing the interface before code generation].
+hscWriteIfaceBeforeCodeGen :: HscEnv -> HscBackendAction -> IO HscBackendAction
+hscWriteIfaceBeforeCodeGen hsc_env action = writeFinalIface hsc_env action Nothing
+
+-- | Like 'hscWriteIfaceBeforeCodeGen', but the interface is the one @ghc -c@
+-- writes: the code generation runs up to the end of the Cmm pipeline first,
+-- and the returned action does the rest of it.
+-- See Note [Writing the interface after CAF analysis].
+hscWriteIfaceAfterCafAnalysis :: HscEnv -> HscBackendAction -> IO HscBackendAction
+hscWriteIfaceAfterCafAnalysis hsc_env action = case action of
+  HscRecomp { hscs_final_iface = Nothing }
+    | backendWritesFiles (backend dflags)
+    , not (gopt Opt_OmitInterfacePragmas dflags)
+    -> do
+      (infos, code_output) <- genHardCode True hsc_env (hscs_guts action) (hscs_mod_location action)
+      writeFinalIface hsc_env action { hscs_code_output = Just code_output } infos
+  _ -> hscWriteIfaceBeforeCodeGen hsc_env action
+  where
+    dflags = hsc_dflags hsc_env
+
+-- | Make the final interface with the code generator's information, if given,
+-- and write it as a simple interface.
+writeFinalIface :: HscEnv -> HscBackendAction -> Maybe (StgCgInfos, CmmCgInfos)
+                -> IO HscBackendAction
+writeFinalIface hsc_env action infos = case action of
+  HscRecomp { hscs_final_iface = Nothing } -> do
+    let dflags = hsc_dflags hsc_env
+        cgguts = hscs_guts action
+        (stubs, foreign_files)
+          | gopt Opt_WriteIfSimplifiedCore dflags
+          = (cg_foreign cgguts, cg_foreign_files cgguts)
+          | otherwise
+          = (NoStubs, [])
+    iface <- mkFullIface hsc_env (hscs_partial_iface action) (fst <$> infos) (snd <$> infos)
+                         stubs foreign_files
+    hscMaybeWriteIface (hsc_logger hsc_env) dflags True iface
+                       (hscs_old_iface_hash action) (hscs_mod_location action)
+    return action { hscs_final_iface = Just iface }
+  _ -> return action
+
+{- Note [Writing the interface before code generation]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A build system can start compiling the modules that import M as soon as M's
+interface is on disk. Normally that is after M's code generation, because the
+full interface records what the code generator found (see Note [Conveying
+CAF-info and LFInfo between modules] in GHC.StgToCmm.Types).
+'hscWriteIfaceBeforeCodeGen' lets a client of the GHC API write the final
+interface earlier, after tidying, and generate the code afterwards:
+
+* The interface is the one the bytecode backend writes: 'mkFullIface' without
+  the code generator's information, so no CAF information, no LFInfo and no
+  tag signatures. Importers make their conservative assumptions instead, as
+  for an interface written with -fomit-interface-pragmas: an imported Id may
+  have CAF references, its LambdaFormInfo comes from its arity or its type
+  (Note [The LFInfo of Imported Ids] in GHC.StgToCmm.Closure), and its tag is
+  not known.
+
+* It is written as a simple interface ('hscMaybeWriteIface' with
+  @is_simple = True@), so with -dynamic-too the dynamic interface is written
+  at the same time, with the same contents.
+
+* The returned 'HscRecomp' carries the interface in 'hscs_final_iface'. The
+  backend phase ('runHscBackendPhase') then uses it as the module's interface
+  and writes no interface, for both ways of -dynamic-too.
+
+* If the compilation stops between the interface and the object, the object
+  is missing or older than the interface, and the recompilation check
+  ('checkObjects') compiles the module again.
+
+A client calls it on the result of the T_HscPostTc phase, for instance from a
+'runPhaseHook', and may then wait before it lets the backend phases run.
+'hscWriteIfaceAfterCafAnalysis' is used in the same way.
+-}
+
+{- Note [Writing the interface after CAF analysis]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+'hscWriteIfaceAfterCafAnalysis' writes the interface that @ghc -c@ writes, with
+the code generator's information, as early as that is known. The CAF
+information comes from the SRT pass at the end of the Cmm pipeline. On the
+normal path the code is generated as a stream: each top-level group goes
+through StgToCmm, the Cmm pipeline and the code output before the next one
+starts, so the information is complete only when the object is.
+
+So the code generation is cut where the raw Cmm goes into 'codeOutput'
+('genHardCode' with @cut = True@):
+
+* StgToCmm and the Cmm pipeline run to the end of the module and the groups
+  of raw Cmm are kept, in stream order. The stream's result is the
+  'CmmCgInfos'; the tag signatures ('StgCgInfos') come from the STG.
+* The interface is made from them, as on the normal path, and written as a
+  simple interface: with -dynamic-too the dynamic interface is the static
+  one, as with 'hscWriteIfaceBeforeCodeGen'.
+* The rest, 'codeOutput' of the kept groups, is left in 'hscs_code_output'
+  for the backend phase. It continues from the unique supply the stream left.
+  With -dynamic-too it belongs to the first backend run only: the dynamic run
+  generates its code again with 'hscGenHardCode', and the pipeline drops the
+  continuation before that run, so the kept Cmm is not live during it.
+
+Where the interface holds no code generator information (with
+-fomit-interface-pragmas, see 'mkFullIface') or the backend writes no files
+(bytecode), there is nothing to wait for: it is 'hscWriteIfaceBeforeCodeGen'.
+
+What the cut changes, compared with the normal path:
+
+* Memory: the module's raw Cmm is live at once, until the code output ends.
+* The dumps of StgToCmm and the Cmm pipeline come before those of the code
+  output, not interleaved with them; -ddump-timings has two "CodeGen" entries.
+* Uniques: the code output draws from what the Cmm pipeline left of the
+  supply after the whole module, not after each group. Without
+  -fobject-determinism the object may therefore differ from the one of the
+  normal path in the names of local symbols. With the flag the two objects are
+  the same: Note [The unique supplies of code output] in GHC.Driver.CodeOutput.
+-}
+
 
 --------------------------------------------------------------
 -- Safe Haskell
@@ -532,6 +656,17 @@ hscGenHardCode :: HscEnv -> CgGuts -> ModLocation -> FilePath
                -> IO (FilePath, Maybe FilePath, [(ForeignSrcLang, FilePath)], Maybe StgCgInfos, Maybe CmmCgInfos )
                 -- ^ @Just f@ <=> _stub.c is f
 hscGenHardCode hsc_env cgguts mod_loc output_filename = do
+        (_, code_output) <- genHardCode False hsc_env cgguts mod_loc
+        code_output output_filename
+
+-- | 'hscGenHardCode' up to the code output, which is returned as a
+-- continuation that takes the output file. With @cut@ the Cmm pipeline runs
+-- to the end of the module first, and the code generator's information is
+-- returned too. See Note [Writing the interface after CAF analysis].
+genHardCode :: Bool -> HscEnv -> CgGuts -> ModLocation
+            -> IO ( Maybe (StgCgInfos, CmmCgInfos)
+                  , FilePath -> IO (FilePath, Maybe FilePath, [(ForeignSrcLang, FilePath)], Maybe StgCgInfos, Maybe CmmCgInfos) )
+genHardCode cut hsc_env cgguts mod_loc = do
         let CgGuts{ cg_module   = this_mod,
                     cg_binds    = core_binds,
                     cg_ccs      = local_ccs
@@ -657,8 +792,9 @@ hscGenHardCode hsc_env cgguts mod_loc output_filename = do
         -- top-level function, so withTiming isn't very useful here.
         -- Hence we have one withTiming for the whole backend, the
         -- next withTiming after this will be "Assembler" (hard code only).
-        withTiming logger (text "CodeGen"<+>brackets (ppr this_mod)) (const ())
-         $ case backendCodeOutput (backend dflags) of
+        let code_gen :: IO a -> IO a
+            code_gen = withTiming logger (text "CodeGen"<+>brackets (ppr this_mod)) (const ())
+        case backendCodeOutput (backend dflags) of
             Just JSCodeOutput ->
               do
               let js_config = initStgToJSConfig dflags
@@ -678,41 +814,57 @@ hscGenHardCode hsc_env cgguts mod_loc output_filename = do
                   stub_c_exists = Nothing
                   foreign_fps   = []
 
-              putDumpFileMaybe logger Opt_D_dump_stg_final "Final STG:" FormatSTG
-                  (pprGenStgTopBindings (initStgPprOpts dflags) stg_binds)
+              return (Just (stg_cg_infos, cmm_cg_infos), \output_filename -> code_gen $ do
+                putDumpFileMaybe logger Opt_D_dump_stg_final "Final STG:" FormatSTG
+                    (pprGenStgTopBindings (initStgPprOpts dflags) stg_binds)
 
-              -- do the unfortunately effectual business
-              stgToJS logger js_config stg_binds tycons this_mod spt_entries foreign_stubs0 cost_centre_info output_filename
-              return (output_filename, stub_c_exists, foreign_fps, Just stg_cg_infos, Just cmm_cg_infos)
+                -- do the unfortunately effectual business
+                stgToJS logger js_config stg_binds tycons this_mod spt_entries foreign_stubs0 cost_centre_info output_filename
+                return (output_filename, stub_c_exists, foreign_fps, Just stg_cg_infos, Just cmm_cg_infos))
 
             Just _          ->
               do
-              cmms <- {-# SCC "StgToCmm" #-}
-                doCodeGen hsc_env this_mod mod_loc denv tycons
-                cost_centre_info
-                stg_binds
+              let rawcmms = do
+                    cmms <- {-# SCC "StgToCmm" #-}
+                      doCodeGen hsc_env this_mod mod_loc denv tycons
+                      cost_centre_info
+                      stg_binds
 
-              ------------------  Code output -----------------------
-              rawcmms0 <- {-# SCC "cmmToRawCmm" #-}
-                case cmmToRawCmmHook hooks of
-                  Nothing -> cmmToRawCmm logger profile cmms
-                  Just h  -> h dflags (Just this_mod) cmms
+                    ------------------  Code output -----------------------
+                    rawcmms0 <- {-# SCC "cmmToRawCmm" #-}
+                      case cmmToRawCmmHook hooks of
+                        Nothing -> cmmToRawCmm logger profile cmms
+                        Just h  -> h dflags (Just this_mod) cmms
 
-              let dump a = do
-                    unless (null a) $ putDumpFileMaybe logger Opt_D_dump_cmm_raw "Raw Cmm" FormatCMM (pdoc platform a)
-                    return a
-                  rawcmms1 = Stream.mapM (liftIO . dump) rawcmms0
+                    let dump a = do
+                          unless (null a) $ putDumpFileMaybe logger Opt_D_dump_cmm_raw "Raw Cmm" FormatCMM (pdoc platform a)
+                          return a
+                    return (Stream.mapM (liftIO . dump) rawcmms0)
 
-              let foreign_stubs st = foreign_stubs0
+                  foreign_stubs st = foreign_stubs0
                                      `appendStubC` prof_init
                                      `appendStubC` cgIPEStub st
 
-              (output_filename, (_stub_h_exists, stub_c_exists), foreign_fps, cmm_cg_infos)
-                  <- {-# SCC "codeOutput" #-}
-                    codeOutput logger tmpfs llvm_config dflags (hsc_units hsc_env) this_mod output_filename mod_loc
-                    foreign_stubs foreign_files dependencies (initDUniqSupply 'n' 0) rawcmms1
-              return  ( output_filename, stub_c_exists, foreign_fps
-                      , Just stg_cg_infos, Just cmm_cg_infos)
+                  code_output output_fn dus rawcmms1 = do
+                    (output_filename, (_stub_h_exists, stub_c_exists), foreign_fps, cmm_cg_infos)
+                        <- {-# SCC "codeOutput" #-}
+                          codeOutput logger tmpfs llvm_config dflags (hsc_units hsc_env) this_mod output_fn mod_loc
+                          foreign_stubs foreign_files dependencies dus rawcmms1
+                    return  ( output_filename, stub_c_exists, foreign_fps
+                            , Just stg_cg_infos, Just cmm_cg_infos)
+
+              if cut
+                then do
+                  -- See Note [Writing the interface after CAF analysis]
+                  ((groups, cmm_cg_infos), dus) <- code_gen $
+                    rawcmms >>= runUDSMT (initDUniqSupply 'n' 0) . Stream.collectWithResult
+                  return ( Just (stg_cg_infos, cmm_cg_infos)
+                         , \output_filename -> code_gen $ code_output output_filename dus
+                             (Stream.fromList groups >> return cmm_cg_infos) )
+                else
+                  return ( Nothing
+                         , \output_filename -> code_gen $
+                             rawcmms >>= code_output output_filename (initDUniqSupply 'n' 0) )
             Nothing -> panic $ "backendCodeOutput: " ++ show (backend dflags) ++ " doesn't support code output"
 
 

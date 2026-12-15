@@ -916,7 +916,12 @@ hscBackendPipeline pipe_env hsc_env mod_sum result =
       -- all the work has already been done in the first pipeline.
       when (gopt Opt_BuildDynamicToo (hsc_dflags hsc_env) && backendWritesFiles (backend (hsc_dflags hsc_env)) ) $ do
           let dflags' = setDynamicNow (hsc_dflags hsc_env) -- set "dynamicNow"
-          () <$ hscGenBackendPipeline pipe_env (hscSetFlags dflags' hsc_env) mod_sum result
+              -- The code output after CAF analysis is the static way's. See
+              -- Note [Writing the interface after CAF analysis] in GHC.Driver.Main.Compile
+              result_dyn = case result of
+                HscRecomp {} -> result { hscs_code_output = Nothing }
+                _            -> result
+          () <$ hscGenBackendPipeline pipe_env (hscSetFlags dflags' hsc_env) mod_sum result_dyn
       return res
   else
     case result of
