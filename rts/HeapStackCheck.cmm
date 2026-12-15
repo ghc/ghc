@@ -279,7 +279,7 @@ stg_maybe_gc_fail_pp (P_ arg1, P_ arg2, W_ fun)
 
 #define YIELD_TO_INTERPRETER                    \
     PRE_RETURN(ThreadSwitchExecutor, ThreadInterpret) \
-    jump stg_returnToSchedNotPaused [R1];
+    jump stg_returnToSched [R1];
 
 /* -----------------------------------------------------------------------------
    Heap checks in thunks/functions.

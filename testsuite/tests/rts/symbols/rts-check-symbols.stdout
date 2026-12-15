@@ -393,7 +393,6 @@ Observed> stg_restore_cccs_v32_info Data
 Observed> stg_restore_cccs_v64_info Data
 Observed> stg_returnToSched Code
 Observed> stg_returnToSchedButFirst Code
-Observed> stg_returnToSchedNotPaused Code
 Observed> stg_returnToStackTop Code
 Observed> stg_stack_save_entries Data
 Observed> stg_stack_underflow_frame_d_info Data
