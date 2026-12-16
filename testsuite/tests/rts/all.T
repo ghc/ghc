@@ -722,12 +722,17 @@ test('TestProddableBlockSet',
      , when(arch('wasm32'), skip) # the wasm RTS has no linker/ProddableBlocks.c
      ],
      multimod_compile_and_run, ['TestProddableBlockSet.c', '-no-hs-main'])
+
 test('T22859',
+     # The expected output assumes that the allocation limit handler, which
+     # runs in its own thread, finishes before the worker runs again. A
+     # context switch in between breaks that: see #28314.
      [js_skip,
-      # This test is vulnerable to changes in allocation behaviour, so we disable it in some ways
+      # wasm32 always context-switches: see Note [No timer on wasm32] in rts
       when(arch('wasm32'), skip),
-      omit_ways(llvm_ways + ['nonmoving_thr', 'nonmoving_thr_sanity'])],
-     compile_and_run, ['-with-rtsopts -A8K'])
+      # With -N2 the two threads run in parallel.
+      omit_ways(concurrent_ways)],
+     compile_and_run, ['-with-rtsopts "-A8K -C100"'])
 
 # Deadlock detection tests
 # A: check we can detect a partial deadlock that is not a system deadlock
