@@ -328,6 +328,13 @@ older protocol (e.g. `semaphore-compat-1.0`, which uses POSIX semaphores rather
 than Unix domain sockets). For such stages make mode is not used, see
 'askCompileMode': compiling a large package like `ghc` sequentially would be
 much slower than one-shot mode.
+
+Determinism:
+
+The modules of a `ghc --make` session share state, and the order in which they
+are compiled depends on timing. This must not affect the build products, or we
+would recompile needlessly in incremental builds. In particular see
+Note [Interface pragmas in make mode] in "Settings".
 -}
 
 -- | The way of the @ghc --make@ invocation which produces the objects of the

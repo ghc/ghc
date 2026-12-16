@@ -38,7 +38,8 @@ getExtraArgs :: Args
 getExtraArgs = expr flavour >>= extraArgs
 
 getArgs :: Args
-getArgs = mconcat [ defaultBuilderArgs, defaultPackageArgs, getExtraArgs ]
+getArgs = mconcat [ defaultBuilderArgs, defaultPackageArgs, getExtraArgs
+                  , ghcMakeInterfacePragmas ]
 
 -- | Is the current target a package compiled with @ghc --make@, i.e. does it
 -- produce a make stamp? See Note [GHC make mode] in "Rules.Compile".
@@ -48,6 +49,31 @@ getArgs = mconcat [ defaultBuilderArgs, defaultPackageArgs, getExtraArgs ]
 ghcMakeTarget :: Predicate
 ghcMakeTarget =
     builder (Ghc CompileHs) &&^ output ("**/" ++ makeStampPrefix ++ "*")
+
+-- | See Note [Interface pragmas in make mode].
+ghcMakeInterfacePragmas :: Args
+ghcMakeInterfacePragmas = ghcMakeTarget ? arg "-fno-ignore-interface-pragmas"
+
+{-
+Note [Interface pragmas in make mode]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+With -fignore-interface-pragmas (implied by -O0) GHC drops the unfoldings, rules
+etc. of the interfaces it loads. In `ghc --make`, interfaces of other packages
+are loaded once and then shared by all modules of the session (they live in the
+External Package State), so the flags of whichever module happens to load an
+interface first decide whether *all* modules get to see its unfoldings.
+
+This matters for packages which are built with -O0 but have performance critical
+modules with an `OPTIONS_GHC -O2` pragma, such as GHC.Data.StringBuffer in the
+`compiler` package of the `quick` flavour: these modules were compiled without
+any cross-package inlining, or with it, depending on the order in which modules
+were scheduled.
+
+So we pass -fno-ignore-interface-pragmas to every `ghc --make` invocation. It has
+to come after the arguments of the flavour, since a later -O0 would undo it. For
+the same reason a module with an `OPTIONS_GHC -O0` pragma must repeat the flag
+there (see GHC.Hs.Instances).
+-}
 
 getLibraryWays :: Ways
 getLibraryWays = expr flavour >>= libraryWays

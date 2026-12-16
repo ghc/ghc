@@ -6,7 +6,12 @@
 -- no matter what we do. Furthermore, they are incredibly slow to compile with
 -- optimisation (see #9557). Consequently we compile this with -O0.
 -- See #18254.
-{-# OPTIONS_GHC -O0 #-}
+--
+-- -O0 implies -fignore-interface-pragmas. Switch that off again: with --make, an
+-- interface which this module is the first to load would otherwise lack its
+-- unfoldings for all other modules, too. See Note [Interface pragmas in make mode]
+-- in hadrian/src/Settings.hs.
+{-# OPTIONS_GHC -O0 -fno-ignore-interface-pragmas #-}
 
 module GHC.Hs.Instances where
 
