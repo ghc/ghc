@@ -80,6 +80,11 @@ package ghc-internal
 package text
   flags: -simdutf
 
+-- As Hadrian builds it, without the executable that its tests use. That
+-- executable needs optparse-applicative, which isn't one of GHC's packages.
+package haskeline
+  flags: -examples
+
 -- As Hadrian builds them at stage1 (not cross-compiling).
 package ghc
   flags: +internal-interpreter
