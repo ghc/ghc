@@ -1,8 +1,3 @@
--- We don't to strictness analysis on this file to avoid turning loopy unsafe
--- equality terms below to actual loops. Details in (U5) of
--- Note [Implementing unsafeCoerce]
-{-# OPTIONS_GHC -fno-strictness #-}
-
 {-# OPTIONS_GHC -fdefines-known-key-names #-}
     -- Defines unsafeEqualityProof etc
 
@@ -149,19 +144,23 @@ several ways
 
 (U5) The definition of unsafeEqualityProof in GHC.Internal.Unsafe.Coerce
      looks very strange:
-        unsafeEqualityProof = case unsafeEqualityProof @a @b of
-                                 UnsafeRefl -> UnsafeRefl
+        unsafeEqualityProof = lazy (case unsafeEqualityProof @a @b of
+                                       UnsafeRefl -> UnsafeRefl)
 
-     It looks recursive!  But the above-mentioned CoreToStg
-     transform will change it to
+     We want to end up with
         unsafeEqualityProof = UnsafeRefl
-     And that is exactly the code we want!  For example, if we say
+     so that if (unusually) we say:
         f unsafeEqualityProof
-     we want to pass an UnsafeRefl constructor to f.
+     we want to pass an UnsafeRefl constructor to `f`.
 
-     We turn off strictness analysis in this module, otherwise
-     the strictness analyser will mark unsafeEqualityProof as
-     bottom, which is utterly wrong.
+     But the definition { unsafeEqualityProof = UnsafeRefl } is ill-typed
+           LHS :: UnsafeEquality a b, but RHS :: UnsafeEquality a a
+     We fix that using unsafeEqualityProof -- which CoreToStg will eliminate,
+     via (U2).
+
+     Alas, now the definition is recursive, and the strictness analyser will
+     rightly discover that it diverges.  We stop it doing so by wrapping the
+     whole thing in `lazy`; see Note [lazyId magic] in GHC.Builtin.WiredIn.Ids.
 
 (U6) The UnsafeEquality data type is also special in one way.
      Consider this piece of Core
@@ -255,7 +254,7 @@ data UnsafeEquality a b where
 {-# NOINLINE unsafeEqualityProof #-}
 unsafeEqualityProof :: forall a b . UnsafeEquality a b
 -- See (U5) of Note [Implementing unsafeCoerce]
-unsafeEqualityProof = case unsafeEqualityProof @a @b of UnsafeRefl -> UnsafeRefl
+unsafeEqualityProof = lazy (case unsafeEqualityProof @a @b of UnsafeRefl -> UnsafeRefl)
 
 {-# INLINE [1] unsafeCoerce #-}
 -- The INLINE will almost certainly happen automatically, but it's almost
