@@ -64,6 +64,7 @@ import GHC.Internal.Data.Functor ((<$>))
 import GHC.Internal.Data.Functor.Const (Const(..))
 import GHC.Internal.Data.Typeable (Typeable)
 import GHC.Internal.Data.Data (Data)
+import GHC.Internal.Fingerprint ()
 import GHC.Generics( Generic, Generic1 )
 import GHC.Internal.Functor.ZipList (ZipList(..))
 
