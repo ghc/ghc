@@ -78,6 +78,11 @@ package ghc
 package ghc-bin
   flags: +interpreter +threaded
 
+-- As Hadrian builds it, without the executable that its tests use. That
+-- executable needs optparse-applicative, which isn't one of GHC's packages.
+package haskeline
+  flags: -examples
+
 -- As Hadrian builds it, with its resources in GHC's libdir.
 package haddock-api
   flags: +in-ghc-tree
