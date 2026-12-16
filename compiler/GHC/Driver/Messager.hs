@@ -18,18 +18,24 @@ import GHC.Utils.Outputable
 import GHC.Utils.Error
 import GHC.Unit.State
 import GHC.Driver.DynFlags (verbosity)
+import GHC.Unit.Module.ModIface (ModIface)
 
 data Messager =
   Messager
   { messageStart :: StartMessage (IO ())
+  , messageDone :: DoneMessage (IO ())
   }
 
 type StartMessage a = HscEnv -> (Int,Int) -> RecompileRequired -> ModuleGraphNode -> a
+type DoneMessage a = HscEnv -> (Int,Int) -> ModuleGraphNode ->  Maybe ModIface -> a
 
 
 --------------------------------------------------------------
 -- Progress displayers.
 --------------------------------------------------------------
+
+noopMsg :: Messager
+noopMsg = Messager (\_ _ _ _ -> pure ()) (\_ _ _ _ -> pure ())
 
 oneShotMsg :: Logger -> RecompileRequired -> IO ()
 oneShotMsg logger recomp =
@@ -38,9 +44,9 @@ oneShotMsg logger recomp =
         NeedsRecompile _ -> return ()
 
 batchMsg :: Messager
-batchMsg = Messager $ batchMsgWith (\_ _ _ _ -> empty)
+batchMsg = noopMsg { messageStart = batchMsgWith (\_ _ _ _ -> empty) }
 batchMultiMsg :: Messager
-batchMultiMsg = Messager $ batchMsgWith (\_ _ _ node -> brackets (ppr (mgNodeUnitId node)))
+batchMultiMsg = noopMsg { messageStart = batchMsgWith (\_ _ _ node -> brackets (ppr (mgNodeUnitId node))) }
 
 batchMsgWith :: StartMessage SDoc -> StartMessage (IO ())
 batchMsgWith extra hsc_env_start mod_index recomp node =
@@ -91,7 +97,10 @@ backpackProgressMsg level logger msg =
 -- a carbon copy of 'batchMsg' but calling 'backpackProgressMsg', which
 -- handles indentation.
 mkBackpackMsg :: Int -> Messager
-mkBackpackMsg level = Messager $ \hsc_env mod_index recomp node ->
+mkBackpackMsg level = noopMsg {messageStart = mkBackpackMsg' level}
+
+mkBackpackMsg' :: Int -> StartMessage (IO ())
+mkBackpackMsg' level = \hsc_env mod_index recomp node ->
       let dflags = hsc_dflags hsc_env
           logger = hsc_logger hsc_env
           state = hsc_units hsc_env
