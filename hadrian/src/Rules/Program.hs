@@ -88,9 +88,13 @@ buildProgram bin ctx@(Context{..}) rs = do
 buildBinary :: [(Resource, Int)] -> FilePath -> Context -> Action ()
 buildBinary rs bin context@Context {..} = do
     needLibrary =<< contextDependencies context
-    when (stage > stage0InTree) $ do
-        ways <- getLibraryWays stage <> getRtsWays stage
-        needLibrary [ (rtsContext stage) { way = w } | w <- Set.toList ways ]
+
+    -- When building ghc, all rts flavours are runtime dependencies: ghc builds
+    -- programs that link with those rts flavours.
+    when (package == ghc) $ do
+        rtsWays' <- getRtsWays stage
+        needLibrary [ (rtsContext stage) { way = w } | w <- Set.toList rtsWays' ]
+
     asmSrcs <- interpretInContext context (getContextData asmSrcs)
     asmObjs <- mapM (objectPath context) asmSrcs
     cSrcs   <- interpretInContext context (getContextData cSrcs)

@@ -40,11 +40,14 @@ getExtraArgs = expr flavour >>= extraArgs
 getArgs :: Args
 getArgs = mconcat [ defaultBuilderArgs, defaultPackageArgs, getExtraArgs ]
 
+-- | Get all the ways that libraries will be built for a given stage.
+-- You may want to use 'Rules.Package.getPackageWays' instead.
 getLibraryWays :: Stage -> Action (Set Way)
 getLibraryWays stage = do
   f <- flavour
   libraryWays f stage
 
+-- | Get all the ways that the RTS will be built for a given stage.
 getRtsWays :: Stage -> Action (Set Way)
 getRtsWays stage = do
   f <- flavour

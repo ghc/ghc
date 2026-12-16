@@ -9,10 +9,10 @@ import Packages
 import Settings.Builders.Common
 import qualified Settings.Builders.Common as S
 import Control.Exception (assert)
-import qualified Data.Set as Set
 import Settings.Program (programContext)
 import GHC.Toolchain (ccLinkProgram, tgtCCompilerLink, targetPlatformTriple)
 import GHC.Toolchain.Program (prgFlags)
+import Rules.Package
 
 cabalBuilderArgs :: Args
 cabalBuilderArgs = cabalSetupArgs <> cabalInstallArgs
@@ -125,7 +125,7 @@ commonCabalArgs stage = do
             , withBuilderArgs (Ghc CompileHs stage)
             , withBuilderArgs (GhcPkg Update stage)
             , bootPackageDatabaseArgs
-            , libraryArgs
+            , packageArgs
             , bootPackageConstraints
             , notStage0 ? with (Ld stage)
             , with Alex
@@ -137,13 +137,10 @@ commonCabalArgs stage = do
 -- TODO: should `elem` be `wayUnit`?
 -- This approach still doesn't work. Previously libraries were build only in the
 -- Default flavours and not using context.
-libraryArgs :: Args
-libraryArgs = do
-    stage <- getStage
-    flavourWays <- expr (getLibraryWays stage)
-    contextWay  <- getWay
-    let ways = Set.insert contextWay flavourWays
-        hasVanilla = vanilla `elem` ways
+packageArgs :: Args
+packageArgs = do
+    ways <- getPackageWays
+    let hasVanilla = vanilla `elem` ways
         hasProfiling = any (wayUnit Profiling) ways
         hasProfilingShared = profilingDynamic `elem` ways
         hasDynamic = any (wayUnit Dynamic) ways

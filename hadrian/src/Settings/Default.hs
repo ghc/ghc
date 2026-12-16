@@ -231,22 +231,18 @@ defaultRtsWays ::  Stage -> Action (Set Way)
 defaultRtsWays stage = do
   threadedRts <- targetSupportsThreadedRts stage
   sharedLibs <- targetSupportsSharedLibs stage
-  let notStage0 = case stage of
-        Stage0{} -> False
-        _ -> True
-  return $ Set.fromList $ concat $ concat
-      [ [[vanilla]]
-      , [ [ profiling, debugProfiling, debug ]
-        | notStage0
-        ]
+  return $ case stage of
+    Stage0{} -> Set.empty -- Don't build a stage0 rts
+    _ -> Set.fromList $ concat $ concat
+      [ [ [ vanilla, profiling, debugProfiling, debug ] ]
       , [ [threaded, threadedProfiling, threadedDebugProfiling, threadedDebug]
-        | notStage0 && threadedRts
+        | threadedRts
         ]
       , [ [dynamic, profilingDynamic, debugDynamic, debugProfilingDynamic]
-        | notStage0 && sharedLibs
+        | sharedLibs
         ]
       , [ [threadedDynamic, threadedDebugDynamic, threadedProfilingDynamic, threadedDebugProfilingDynamic]
-        | notStage0 && threadedRts && sharedLibs
+        | threadedRts && sharedLibs
         ]
       ]
 

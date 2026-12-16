@@ -90,6 +90,7 @@ executable hadrian
                        , Rules.Library
                        , Rules.Lint
                        , Rules.Nofib
+                       , Rules.Package
                        , Rules.Program
                        , Rules.Register
                        , Rules.Rts

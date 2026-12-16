@@ -20,7 +20,6 @@ import Target
 import Utilities
 import Data.Time.Clock
 import Rules.Generate (generatedDependencies)
-import Oracles.Flag
 import Way.Type (wayToUnits)
 
 
@@ -128,8 +127,13 @@ files etc.
 
 buildPackage :: FilePath -> FilePath -> Action ()
 buildPackage root fp = do
-  l@(BuildPath _ stage _ (PkgStamp _ _ _ way)) <- parsePath (parseStampPath root) "<.stamp parser>" fp
+  l <- parsePath (parseStampPath root) "<.stamp parser>" fp
   let ctx = stampContext l
+      pkg = Context.package ctx
+
+  when (not (isLibrary pkg)) $ fail $
+    "buildPackage: package " ++ pkgName pkg ++ " is not a library."
+
   srcs <- hsSources ctx
   gens <- interpretInContext ctx generatedDependencies
 
@@ -141,15 +145,11 @@ buildPackage root fp = do
   -- we restamp it because a dependency changes.
   time <- liftIO $ getCurrentTime
   writeFileAtomic fp (show time)
-  ways <- getLibraryWays stage
-  let hasVanilla = elem vanilla ways
-      hasDynamic = elem dynamic ways
-  support <- targetSupportsSharedLibs stage
-  when ((hasVanilla && hasDynamic) &&
-        support && way == vanilla) $ do
-    stamp <- (pkgStampFile (ctx { way = dynamic }))
-    writeFileAtomic stamp (show time)
 
+  -- Note that use of --dynamic-too may result in other ways being built, but we
+  -- don't attempt to anticipate that and don't produce extra stamp files here.
+  -- Instead we expect future `need`s of stamp files to automatically discover
+  -- files produced by --dynamic-too and avoid actually building anything.
 
 
 -- * Helpers

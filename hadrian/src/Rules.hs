@@ -32,6 +32,7 @@ import Settings
 import Settings.Program (programContext)
 import Target
 import UserSettings
+import Rules.Package (packageWays)
 
 -- | This rule calls 'need' on all top-level build targets that Hadrian builds
 -- by default, respecting the 'finalStage' flag.
@@ -88,8 +89,7 @@ packageTargets stage pkg = do
     then return [] -- Skip inactive packages.
     else if isLibrary pkg
         then do -- Collect all targets of a library package.
-            let pkgWays = if pkg `elem` [rts, libffi] then getRtsWays else getLibraryWays
-            ways  <- pkgWays stage
+            ways  <- packageWays stage pkg
             libs  <- mapM (\w -> pkgLibraryFile (Context stage pkg w (error "unused"))) (Set.toList ways)
             more  <- Rules.Library.libraryTargets context
             setupConfig <- pkgSetupConfigFile context

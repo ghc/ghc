@@ -15,6 +15,7 @@ import Target
 import Utilities
 
 import qualified Text.Parsec as Parsec
+import Rules.Package (packageWays)
 
 -- * Rules for building objects and Haskell interface files
 
@@ -64,14 +65,22 @@ compilePackage rs = do
 
           b@(BuildPath _root stage _path _o)
             <- parsePath (parseBuildObject root) "<object file path parser>" dyn_o
-          p <- targetSupportsSharedLibs stage
-          if p
+
+          -- Assert the target supports dynamic way.
+          targetSupportsDynamic <- targetSupportsSharedLibs stage
+          when (not targetSupportsDynamic) $ fail $ "Target does not support dynamic way."
+
+          -- This rule is for the dynamic way, but if we also expect the static
+          -- way to be `need`ed, then we `need` the static .o/.hi files and
+          -- expect the GHC builder to also poduce .dyn_o/.dyn_hi via
+          -- `--dynamic-too`.
+          let ctx = objectContext b
+              wayStatic = removeWayUnit Dynamic $ C.way ctx
+          willNeedStaticWay <- elem wayStatic <$> packageWays (C.stage ctx) (C.package ctx)
+          if willNeedStaticWay
             then do
-               let ctx = objectContext b
-                   way = removeWayUnit Dynamic $ C.way ctx
-               -- We `need` ".o/.hi" because GHC is called with `-dynamic-too`
-               -- and builds ".dyn_o/.dyn_hi" too.
-               changed <- needHasChanged [dyn_o -<.> osuf way, dyn_o -<.> hisuf way]
+               -- We `need` ".o/.hi" expecting GHC to be called with `-dynamic-too`.
+               changed <- needHasChanged [dyn_o -<.> osuf wayStatic, dyn_o -<.> hisuf wayStatic]
 
                -- If for some reason a previous Hadrian execution has been
                -- interrupted after the rule for .o/.hi generation has completed

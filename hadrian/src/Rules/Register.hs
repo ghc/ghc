@@ -11,6 +11,7 @@ import Hadrian.BuildPath
 import Hadrian.Expression
 import Hadrian.Haskell.Cabal
 import Packages
+import Rules.Package
 import Settings
 import Target
 import Utilities
@@ -138,7 +139,7 @@ buildConfFinal :: [(Resource, Int)] -> Context -> FilePath -> Action ()
 buildConfFinal rs context@Context {..} _conf = do
     depPkgIds <- cabalDependencies context
     ensureConfigured context
-    ways <- getLibraryWays stage <> if package `elem` [rts, libffi] then getRtsWays stage else mempty
+    ways <- packageWays stage package
     stamps <- mapM pkgStampFile [ context { way = w } | w <- Set.toList ways ]
     confs <- mapM (\pkgId -> packageDbPath (PackageDbLoc stage Final) <&> (-/- pkgId <.> "conf")) depPkgIds
     -- Important to need these together to avoid introducing a linearisation. This is not the most critical place

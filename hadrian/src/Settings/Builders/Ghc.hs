@@ -12,6 +12,7 @@ import Settings.Warnings
 import qualified Context as Context
 import qualified Data.Set as Set
 import Data.Version.Extra
+import Rules.Package (getPackageWays)
 
 ghcBuilderArgs :: Args
 ghcBuilderArgs = mconcat
@@ -30,8 +31,17 @@ toolArgs = do
 
 compileAndLinkHs :: Args
 compileAndLinkHs = (builder (Ghc CompileHs) ||^ builder (Ghc LinkHs)) ? do
-    stage <- getStage
-    ways <- expr (getLibraryWays stage)
+    ways <- getPackageWays
+
+    -- Assert the context way is in ways
+    ctxWay <- getWay
+    when (Set.notMember ctxWay ways) $ do
+      pkg <- getPackage
+      expr $ fail $
+        "compileAndLinkHs: " ++ pkgName pkg ++ ": "
+        ++ "way (" ++ show ctxWay ++ ") is not one of the package ways (" ++ show (Set.toList ways) ++ "). "
+        ++ "We're either compiling in the wrong way or `getPackageWays` is not accurate."
+
     useColor <- shakeColor <$> expr getShakeOptions
     let hasVanilla = elem vanilla ways
         hasDynamic = elem dynamic ways
@@ -164,8 +174,7 @@ ghcLinkArgs = builder (Ghc LinkHs) ? do
 
 findHsDependencies :: Args
 findHsDependencies = builder (Ghc FindHsDependencies) ? do
-    stage <- getStage
-    ways <- expr (getLibraryWays stage)
+    ways <- getPackageWays
     mconcat [ arg "-M"
             , arg "-include-cpp-deps"
             , commonGhcArgs
