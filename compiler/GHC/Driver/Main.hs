@@ -64,6 +64,7 @@ module GHC.Driver.Main
 
     -- * Running passes separately
     , hscRecompStatus
+    , reportHscRecompStatus
     , hscParse
     , hscTypecheckRename
     , hscTypecheckRenameWithDiagnostics

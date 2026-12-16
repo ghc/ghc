@@ -740,8 +740,9 @@ runHscPhase pipe_env hsc_env0 input_fn src_flavour = do
 
 
 
-  status <- hscRecompStatus (Just msg) hsc_env' mod_summary
-                        Nothing emptyHomeModInfoLinkable (1, 1)
+  status <- hscRecompStatus hsc_env' mod_summary
+                        Nothing emptyHomeModInfoLinkable
+  reportHscRecompStatus (Just msg) hsc_env' mod_summary (1, 1) status
 
   return (hsc_env', mod_summary, status)
 

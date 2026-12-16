@@ -248,8 +248,9 @@ compileOne' mHscMessage
    -- Initialise plugins here for any plugins enabled locally for a module.
    plugin_hsc_env <- initializePlugins hsc_env
    let pipe_env = mkPipeEnv NoStop input_fn Nothing pipelineOutput
-   status <- hscRecompStatus mHscMessage plugin_hsc_env upd_summary
-                mb_old_iface mb_old_linkable (mod_index, nmods)
+   status <- hscRecompStatus plugin_hsc_env upd_summary
+                mb_old_iface mb_old_linkable
+   reportHscRecompStatus mHscMessage plugin_hsc_env upd_summary (mod_index, nmods) status
    let pipeline = hscPipeline pipe_env (setDumpPrefix pipe_env plugin_hsc_env, upd_summary, status)
    (iface, linkable) <- runPipeline (hsc_hooks plugin_hsc_env) pipeline
    -- See Note [ModDetails and --make mode]

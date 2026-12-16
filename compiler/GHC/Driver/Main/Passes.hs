@@ -18,6 +18,7 @@ module GHC.Driver.Main.Passes
 
     -- * Running passes separately
     , hscRecompStatus
+    , reportHscRecompStatus
     , hscParse
     , hscParse'
     , tcRnModule'
@@ -559,21 +560,14 @@ This is the only thing that isn't caught by the type-system.
 -- | Do the recompilation avoidance checks for both one-shot and --make modes
 -- This function is the *only* place in the compiler where we decide whether to
 -- recompile a module or not!
-hscRecompStatus :: Maybe Messager
-                -> HscEnv
+hscRecompStatus :: HscEnv
                 -> ModSummary
                 -> Maybe ModIface
                 -> HomeModLinkable
-                -> (Int,Int)
                 -> IO HscRecompStatus
 hscRecompStatus
-    mHscMessage hsc_env mod_summary mb_old_iface old_linkable mod_index
+    hsc_env mod_summary mb_old_iface old_linkable
   = do
-    let
-        msg what = case mHscMessage of
-          Just hscMessage -> hscMessage hsc_env mod_index what (ModuleNode [] (ModuleNodeCompile mod_summary))
-          Nothing -> return ()
-
     -- First check to see if the interface file agrees with the
     -- source file.
     --
@@ -585,17 +579,14 @@ hscRecompStatus
              liftIO $ checkOldIface hsc_env mod_summary mb_old_iface
     case recomp_if_result of
       OutOfDateItem reason mb_checked_iface -> do
-        msg $ NeedsRecompile reason
         return $ HscRecompNeeded (fmap mi_iface_hash mb_checked_iface) reason
       UpToDateItem checked_iface -> do
         let lcl_dflags = ms_hspp_opts mod_summary
         if | not (backendGeneratesCode (backend lcl_dflags)) -> do
                -- No need for a linkable, we're good to go
-               msg UpToDate
                return $ HscUpToDate checked_iface emptyRecompLinkables
            | not (backendGeneratesCodeForHsBoot (backend lcl_dflags))
            , IsBoot <- isBootSummary mod_summary -> do
-               msg UpToDate
                return $ HscUpToDate checked_iface emptyRecompLinkables
 
            | otherwise -> do
@@ -665,11 +656,24 @@ hscRecompStatus
                         | otherwise -> pprPanic "hscRecompStatus" (text $ show $ backend lcl_dflags)
                case recomp_linkable_result of
                  UpToDateItem linkable -> do
-                   msg $ UpToDate
                    return $ HscUpToDate checked_iface linkable
                  OutOfDateItem reason _ -> do
-                   msg $ NeedsRecompile reason
                    return $ HscRecompNeeded (Just $ mi_iface_hash $ checked_iface) reason
+
+reportHscRecompStatus :: Maybe Messager
+                -> HscEnv
+                -> ModSummary
+                -> (Int,Int)
+                -> HscRecompStatus
+                -> IO ()
+reportHscRecompStatus mHscMessage hsc_env mod_summary mod_index hscRecompStatus =
+  case mHscMessage of
+          Just hscMessage -> hscMessage hsc_env mod_index what (ModuleNode [] (ModuleNodeCompile mod_summary))
+          _ -> return ()
+    where
+      what = case hscRecompStatus of
+        HscRecompNeeded _ reason -> NeedsRecompile reason
+        HscUpToDate{} -> UpToDate
 
 -- | Prefer requires both arguments to be up-to-date.
 -- but prefers to use the second argument.
