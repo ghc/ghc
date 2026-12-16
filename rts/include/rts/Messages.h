@@ -110,3 +110,6 @@ extern RTS_PUBLIC RtsMsgFunction rtsSysErrorMsgFn;
 RTS_PUBLIC void rtsBadAlignmentBarf(void) STG_NORETURN;
 RTS_PUBLIC void rtsOutOfBoundsAccess(const char *op, StgInt index, StgInt count, StgWord size, const char *module) STG_NORETURN;
 RTS_PUBLIC void rtsMemcpyRangeOverlap(const char *op, const char *module) STG_NORETURN;
+
+/* Used by ASSERT_BOUNDS in Cmm.h */
+RTS_PUBLIC void rtsBoundsAssertFail(const char *filename, unsigned int linenum) STG_NORETURN;

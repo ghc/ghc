@@ -88,8 +88,6 @@ import CLOSURE stg_sel_0_upd_info;
 import CLOSURE ghc_hs_iface;
 #endif
 
-#define ASSERT_IN_BOUNDS(ind, sz) ASSERT(ind < sz)
-
 /*-----------------------------------------------------------------------------
   Array Primitives
 
@@ -501,7 +499,7 @@ stg_casIntArrayzh( gcptr arr, W_ ind, W_ old, W_ new )
 {
     W_ p, h;
 
-    ASSERT_IN_BOUNDS(ind + WDS(1) - 1, StgArrBytes_bytes(arr));
+    ASSERT_IN_BOUNDS(ind, StgArrBytes_bytes(arr) / SIZEOF_W);
     p = arr + SIZEOF_StgArrBytes + WDS(ind);
     (h) = prim %cmpxchgW(p, old, new);
 
@@ -529,7 +527,7 @@ stg_casInt16Arrayzh( gcptr arr, W_ ind, I16 old, I16 new )
     W_ p;
     I16 h;
 
-    ASSERT_IN_BOUNDS(ind + 1, StgArrBytes_bytes(arr));
+    ASSERT_IN_BOUNDS(ind, StgArrBytes_bytes(arr) / 2);
     p = arr + SIZEOF_StgArrBytes + ind*2;
     (h) = prim %cmpxchg16(p, old, new);
 
@@ -543,7 +541,7 @@ stg_casInt32Arrayzh( gcptr arr, W_ ind, I32 old, I32 new )
     W_ p;
     I32 h;
 
-    ASSERT_IN_BOUNDS(ind + 3, StgArrBytes_bytes(arr));
+    ASSERT_IN_BOUNDS(ind, StgArrBytes_bytes(arr) / 4);
     p = arr + SIZEOF_StgArrBytes + ind*4;
     (h) = prim %cmpxchg32(p, old, new);
 
@@ -557,7 +555,7 @@ stg_casInt64Arrayzh( gcptr arr, W_ ind, I64 old, I64 new )
     W_ p;
     I64 h;
 
-    ASSERT_IN_BOUNDS(ind + 7, StgArrBytes_bytes(arr));
+    ASSERT_IN_BOUNDS(ind, StgArrBytes_bytes(arr) / 8);
     p = arr + SIZEOF_StgArrBytes + ind*8;
     (h) = prim %cmpxchg64(p, old, new);
 
@@ -736,6 +734,9 @@ stg_copySmallArrayzh ( gcptr src, W_ src_off, gcptr dst, W_ dst_off, W_ n)
 {
     W_ dst_p, src_p, bytes;
 
+    ASSERT_RANGE_IN_BOUNDS(src_off, n, StgSmallMutArrPtrs_ptrs(src));
+    ASSERT_RANGE_IN_BOUNDS(dst_off, n, StgSmallMutArrPtrs_ptrs(dst));
+
     if (n > 0) {
         IF_NONMOVING_WRITE_BARRIER_ENABLED {
             call stg_copyArray_barrier(SIZEOF_StgSmallMutArrPtrs,
@@ -744,8 +745,6 @@ stg_copySmallArrayzh ( gcptr src, W_ src_off, gcptr dst, W_ dst_off, W_ n)
 
         SET_INFO(dst, stg_SMALL_MUT_ARR_PTRS_DIRTY_info);
 
-        ASSERT_IN_BOUNDS(dst_off + n - 1, StgSmallMutArrPtrs_ptrs(dst));
-        ASSERT_IN_BOUNDS(src_off + n - 1, StgSmallMutArrPtrs_ptrs(src));
         dst_p = dst + SIZEOF_StgSmallMutArrPtrs + WDS(dst_off);
         src_p = src + SIZEOF_StgSmallMutArrPtrs + WDS(src_off);
         bytes = WDS(n);
@@ -759,6 +758,9 @@ stg_copySmallMutableArrayzh ( gcptr src, W_ src_off, gcptr dst, W_ dst_off, W_ n
 {
     W_ dst_p, src_p, bytes;
 
+    ASSERT_RANGE_IN_BOUNDS(src_off, n, StgSmallMutArrPtrs_ptrs(src));
+    ASSERT_RANGE_IN_BOUNDS(dst_off, n, StgSmallMutArrPtrs_ptrs(dst));
+
     if (n > 0) {
         IF_NONMOVING_WRITE_BARRIER_ENABLED {
             call stg_copyArray_barrier(SIZEOF_StgSmallMutArrPtrs,
@@ -767,8 +769,6 @@ stg_copySmallMutableArrayzh ( gcptr src, W_ src_off, gcptr dst, W_ dst_off, W_ n
 
         SET_INFO(dst, stg_SMALL_MUT_ARR_PTRS_DIRTY_info);
 
-        ASSERT_IN_BOUNDS(dst_off + n - 1, StgSmallMutArrPtrs_ptrs(dst));
-        ASSERT_IN_BOUNDS(src_off + n - 1, StgSmallMutArrPtrs_ptrs(src));
         dst_p = dst + SIZEOF_StgSmallMutArrPtrs + WDS(dst_off);
         src_p = src + SIZEOF_StgSmallMutArrPtrs + WDS(src_off);
         bytes = WDS(n);

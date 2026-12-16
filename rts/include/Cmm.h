@@ -231,6 +231,26 @@
 #define ASSERT(p) /* nothing */
 #endif
 
+/* Assert a precondition on the indices passed to an array primop. Unlike a
+ * failed ASSERT, a failure is reported as an error in the calling code. */
+#if defined(ASSERTS_ENABLED)
+#define ASSERT_BOUNDS(predicate)                \
+        if (predicate) {                        \
+            /*null*/;                           \
+        } else {                                \
+            foreign "C" rtsBoundsAssertFail(__FILE__, __LINE__) never returns; \
+        }
+#else
+#define ASSERT_BOUNDS(p) /* nothing */
+#endif
+
+/* ind is an index into an array of sz elements. */
+#define ASSERT_IN_BOUNDS(ind, sz) ASSERT_BOUNDS((ind) < (sz))
+
+/* The n elements starting at index off lie within an array of sz elements. */
+#define ASSERT_RANGE_IN_BOUNDS(off, n, sz) \
+    ASSERT_BOUNDS((n) == 0 || ((n) <= (sz) && (off) <= (sz) - (n)))
+
 #if defined(DEBUG)
 #define DEBUG_ONLY(s) s
 #else
@@ -846,6 +866,8 @@
     W_ words, size;                                            \
     gcptr dst, dst_p, src_p;                                   \
                                                                \
+    ASSERT_RANGE_IN_BOUNDS(offset, n, StgMutArrPtrs_ptrs(src)); \
+                                                               \
     again: MAYBE_GC(again);                                    \
                                                                \
     size = n + mutArrPtrsCardWords(n);                         \
@@ -867,6 +889,9 @@
 
 #define copyArray(src, src_off, dst, dst_off, n)                  \
   W_ dst_elems_p, dst_p, src_p, bytes;                            \
+                                                                  \
+    ASSERT_RANGE_IN_BOUNDS(src_off, n, StgMutArrPtrs_ptrs(src));  \
+    ASSERT_RANGE_IN_BOUNDS(dst_off, n, StgMutArrPtrs_ptrs(dst));  \
                                                                   \
     if ((n) != 0) {                                               \
         IF_NONMOVING_WRITE_BARRIER_ENABLED {                      \
@@ -890,6 +915,9 @@
 
 #define copyMutableArray(src, src_off, dst, dst_off, n)           \
   W_ dst_elems_p, dst_p, src_p, bytes;                            \
+                                                                  \
+    ASSERT_RANGE_IN_BOUNDS(src_off, n, StgMutArrPtrs_ptrs(src));  \
+    ASSERT_RANGE_IN_BOUNDS(dst_off, n, StgMutArrPtrs_ptrs(dst));  \
                                                                   \
     if ((n) != 0) {                                               \
         IF_NONMOVING_WRITE_BARRIER_ENABLED {                      \
@@ -942,6 +970,8 @@
 #define cloneSmallArray(info, src, offset, n)                  \
     W_ words, size;                                            \
     gcptr dst, dst_p, src_p;                                   \
+                                                               \
+    ASSERT_RANGE_IN_BOUNDS(offset, n, StgSmallMutArrPtrs_ptrs(src)); \
                                                                \
     again: MAYBE_GC(again);                                    \
                                                                \

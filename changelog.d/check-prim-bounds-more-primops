@@ -8,4 +8,9 @@ description: {
   ``casSmallArray#`` and the ``clone``, ``freeze`` and ``thaw`` primops for
   ``Array#`` and ``SmallArray#``. Previously an out-of-bounds use of these
   primops went undetected.
+
+  The debug RTS now also asserts the bounds of the out-of-line ``copyArray#``,
+  ``copyMutableArray#``, ``clone``, ``freeze`` and ``thaw`` primops. A failed
+  bounds assertion is reported as an error in the calling code rather than as
+  a bug in GHC.
 }

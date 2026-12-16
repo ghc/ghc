@@ -32,6 +32,16 @@ check_bounds_test('CheckOverlapCopyByteArray')
 check_bounds_test('CheckOverlapCopyAddrToByteArray')
 check_bounds_test('T26958')
 
+def bounds_assert_msg_only(s):
+    m = re.search(r'Out-of-bounds array access.*?library code\.\n', s, re.S)
+    return re.sub(r'file \S+, line \d+', 'file <file>, line <line>', m.group(0)) if m else s
+
+# The debug RTS checks out-of-line array primops without -fcheck-prim-bounds.
+test('T21958',
+     [only_ways(['normal']), js_skip, exit_code(127 if opsys('mingw32') else 134),
+      normalise_errmsg_fun(bounds_assert_msg_only)],
+     compile_and_run, ['-debug'])
+
 # Unlike the check_bounds_test cases above, these tests pin down the exact
 # -fcheck-prim-bounds error message. Keep only the message itself: its
 # "<prog>: " prefix depends on the binary's path, and the shell may add a line

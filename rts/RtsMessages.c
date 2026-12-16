@@ -390,6 +390,18 @@ rtsOutOfBoundsAccess(const char *op, StgInt index, StgInt count, StgWord size, c
 }
 
 void
+rtsBoundsAssertFail(const char *filename, unsigned int linenum)
+{
+    errorBelch("Out-of-bounds array access detected by an RTS assertion: "
+               "file %s, line %u\n"
+               "This is usually caused by incorrect use of unsafe primops "
+               "in user or library code.",
+               filename, linenum);
+    printStackTrace();
+    flushEventLogAndAbort();
+}
+
+void
 rtsMemcpyRangeOverlap(const char *op, const char *module)
 {
     errorBelch("-fcheck-prim-bounds check failed: %s in module %s:\n"

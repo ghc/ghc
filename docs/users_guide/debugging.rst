@@ -1199,6 +1199,11 @@ Checking for consistency
     functions a symbol: without one, the debugger shows ``??`` or an unrelated
     name.
 
+    Independently of this flag, the debug RTS (:ghc-flag:`-debug`) checks
+    array primops that are implemented in the RTS, such as ``casArray#`` or
+    ``cloneArray#`` with a non-constant length. This needs no recompilation,
+    so it also covers libraries built without ``-fcheck-prim-bounds``.
+
     Note that this is only intended to be used as a debugging measure, not as
     the primary means of catching out-of-bounds accesses.
 

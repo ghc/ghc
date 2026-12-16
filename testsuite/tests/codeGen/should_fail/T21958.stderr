@@ -1,0 +1,2 @@
+Out-of-bounds array access detected by an RTS assertion: file <file>, line <line>
+This is usually caused by incorrect use of unsafe primops in user or library code.
