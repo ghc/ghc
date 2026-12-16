@@ -61,7 +61,8 @@ compileAndLinkHs = (builder (Ghc CompileHs) ||^ builder (Ghc LinkHs)) ? do
             , ghcLinkArgs
             , defaultGhcWarningsArgs
             , builder (Ghc CompileHs) ? if makeMode
-                then mconcat
+                then notM ghcMultiUnitTarget ? mconcat
+                  -- N.B. Rules.Compile.buildWithGhcMulti passes the same flags.
                   [ arg "--make"
                   , arg "-no-link"
                     -- N.B. Target.trackArgument ignores these arguments.
@@ -69,6 +70,14 @@ compileAndLinkHs = (builder (Ghc CompileHs) ||^ builder (Ghc LinkHs)) ? do
                       =<< expr jobServerIdentifier
                   ]
                 else arg "-c"
+              -- Units in the same session don't learn about each other's hidden
+              -- and reexported modules from the package database.
+            , ghcMultiUnitTarget ? mconcat
+                  [ concatMap (\m -> ["-hidden-module", m])
+                      <$> getContextData otherModules
+                  , concatMap (\m -> ["-reexported-module", m])
+                      <$> getContextData reexportModules
+                  ]
             , hieFiles stage ? builder (Ghc CompileHs) ? mconcat
                   [ arg "-fwrite-ide-info"
                   , arg "-hiedir", arg hie_path

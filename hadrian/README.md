@@ -100,14 +100,17 @@ Stage2 GHC.
 
 * `--skip-depends`: skips rebuilding Haskell module dependency files.
 
-* `--compile-mode={oneshot,make}`: choose how GHC is run to compile Haskell
+* `--compile-mode={oneshot,make,multi}`: choose how GHC is run to compile Haskell
   modules. This is experimental, and only affects how things are built, not what
   is built. The mode is remembered in the build root, like the flavour.
 
     * `oneshot` (default): one `ghc -c` per module, scheduled by Hadrian.
     * `make`: one `ghc --make` per package and way.
+    * `multi`: one `ghc --make` per stage and way, with all packages above `base`
+      as home units, so that GHC can schedule modules across packages. Note that
+      this compiles all packages of a stage even if you only ask for one of them.
 
-  In `make` mode Hadrian acts as a jobserver (`-jsem`), so that all GHC
+  In the latter two modes Hadrian acts as a jobserver (`-jsem`), so that all GHC
   processes together compile at most `-j` modules at a time. Stages whose
   compiler speaks an incompatible jobserver protocol (typically the boot
   compiler) keep using `oneshot`. Arguments which depend on the input file of a

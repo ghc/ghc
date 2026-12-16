@@ -1,13 +1,18 @@
+{-# LANGUAGE TypeFamilies #-}
 {-# LANGUAGE GADTs #-}
 
 module Rules.Compile (compilePackage) where
 
 import Data.Time.Clock (getCurrentTime)
+import Development.Shake.Classes
+import GHC.ResponseFile (escapeArgs)
 import qualified System.Directory as IO
 
 import Hadrian.BuildPath
+import Hadrian.Builder (BuildInfo (..))
+import Hadrian.Oracles.ArgsHash (trackArgsHash)
 import Hadrian.Oracles.TextFile
-import Hadrian.Semaphore (withJobServerToken)
+import Hadrian.Semaphore (jobServerIdentifier, withJobServerToken)
 
 import Base
 import CommandLine (CompileMode (..))
@@ -16,11 +21,14 @@ import Expression
 import Oracles.Flag (targetSupportsSharedLibs)
 import Oracles.Flavour (askCompileMode)
 import Oracles.ModuleFiles (hsSources)
+import Packages
 import Rules.Generate
 import Settings
+import Settings.Program (programContext)
 import Target
 import Utilities
 
+import qualified Data.Set    as Set
 import qualified Text.Parsec as Parsec
 
 -- * Rules for building objects and Haskell interface files
@@ -31,6 +39,10 @@ compilePackage rs = do
 
     -- See Note [GHC make mode]
     root -/- ("**/build/" ++ makeStampPrefix ++ "*") %> buildWithGhcMake rs
+
+    -- See Note [Multiple home unit sessions]
+    root -/- ("*/" ++ multiStampPrefix ++ "*") %> buildWithGhcMulti rs
+    void $ addOracle $ \(MultiUnits key) -> uncurry computeMultiUnits key
 
     -- We match all file paths that look like:
     --   <root>/...stuffs.../build/...stuffs.../<something>.<suffix>
@@ -233,6 +245,12 @@ compileHsObjectAndHi rs objpath = do
   askCompileMode stage >>= \case
     CompileOneShot -> compileOneShot ctx
     CompileMake    -> compileWithGhcMake ctx
+    CompileMulti   -> do
+      mway      <- makeModeWay ctx
+      inSession <- isMultiUnit ctx { C.way = mway }
+      if inSession
+        then needMakeStamp =<< multiStampFile stage mway
+        else compileWithGhcMake ctx
   where
    -- See Note [GHC make mode]
    compileWithGhcMake ctx = do
@@ -336,6 +354,140 @@ are compiled depends on timing. This must not affect the build products, or we
 would recompile needlessly in incremental builds. In particular see
 Note [Interface pragmas in make mode] in "Settings".
 -}
+
+{-
+Note [Multiple home unit sessions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+With `--compile-mode=make` (see Note [GHC make mode]) a package can only be
+compiled once all modules of all its dependencies have been. With
+`--compile-mode=multi` we instead compile (almost) all packages of a stage in a
+single `ghc --make` session with multiple home units, so that GHC can schedule
+modules across package boundaries:
+
+    ghc --make -no-link -jsem SEM -unit @<unit args 1> -unit @<unit args 2> ...
+
+* There is one session per stage and way, whose stamp file is 'multiStampFile'.
+  Objects and interfaces of the packages in the session need that stamp.
+
+* The arguments of a unit are those which we would use to compile the package on
+  its own, minus the ones which concern the whole session. They are put into a
+  response file, see 'multiUnitFile'.
+
+* The packages in a session are determined by 'computeMultiUnits'. They are fixed,
+  rather than e.g. being those which are needed and ready at some point, since GHC
+  requires that no package outside of the session depends on one inside of it.
+  `base` and its dependencies are not part of the session: they are (almost) a
+  chain, so there is not much parallelism to gain, and GHC treats them specially.
+  They are compiled as in `--compile-mode=make`, as are packages which aren't part
+  of the stage proper (e.g. the programs for the testsuite).
+
+* The session needs the sources and generated files of all its packages, but not
+  the interface files of any of them. It relies on the inplace package database:
+  packages can be registered there before they are built.
+
+The downside is that everything in the session is compiled even if only a single
+package was asked for, and that a failure affects all packages.
+-}
+
+-- | The packages in the multiple home unit session of the given stage and way.
+-- See Note [Multiple home unit sessions].
+newtype MultiUnits = MultiUnits (Stage, Way)
+    deriving (Binary, Eq, Hashable, NFData, Show)
+type instance RuleResult MultiUnits = [Package]
+
+-- | Packages which are never part of a multiple home unit session: @base@ and its
+-- dependencies.
+notMultiUnits :: [Package]
+notMultiUnits = [rts, ghcPrim, ghcInternal, base]
+
+-- | Is this context compiled by the multiple home unit session of its way?
+--
+-- N.B. We must not query 'multiUnits' for 'notMultiUnits': it needs to configure
+-- all packages, and configuring @base@ needs the objects of @ghc-internal@ (see
+-- 'Hadrian.Haskell.Cabal.Parse.configurePackage' and #24436).
+isMultiUnit :: Context -> Action Bool
+isMultiUnit ctx
+    | C.package ctx `elem` notMultiUnits = return False
+    | otherwise = (C.package ctx `elem`) <$> multiUnits (C.stage ctx) (C.way ctx)
+
+multiUnits :: Stage -> Way -> Action [Package]
+multiUnits stage way = askOracle $ MultiUnits (stage, way)
+
+computeMultiUnits :: Stage -> Way -> Action [Package]
+computeMultiUnits stage way = do
+    -- N.B. 'stagePackages' may contain duplicates, which GHC rejects.
+    pkgs <- filter (`notElem` notMultiUnits) . nubOrd <$> stagePackages stage
+    filterM inSession pkgs
+  where
+    inSession pkg = do
+        let ctx = Context stage pkg vanilla Inplace
+        ways <- if isLibrary pkg
+            then Set.toList <$> interpretInContext ctx getLibraryWays
+            else (:[]) . C.way <$> programContext stage pkg
+        makeWays <- mapM (\w -> makeModeWay ctx { C.way = w }) ways
+        if way `notElem` makeWays then return False else
+            not . null <$> hsSources ctx
+
+-- | Compile the Haskell modules of all packages in a multiple home unit session,
+-- and write its stamp. See Note [Multiple home unit sessions].
+buildWithGhcMulti :: [(Resource, Int)] -> FilePath -> Action ()
+buildWithGhcMulti rs stamp = do
+    root <- buildRoot
+    (stage, way) <- parsePath (parseMultiStamp root) "<ghc multi stamp path parser>" stamp
+    pkgs <- multiUnits stage way
+    let ctxs = [ Context stage pkg way Inplace | pkg <- pkgs ]
+    bPaths <- mapM buildPath ctxs
+
+    need . concat =<< forP ctxs makeModeSources
+    need . nubOrd . concat =<< forP ctxs (makeModeDependencies bPaths)
+    allowInterfaces way
+
+    units <- forM ctxs $ \ctx -> do
+        srcs     <- hsSources ctx
+        unitFile <- multiUnitFile ctx
+        let tgt = target ctx (Ghc CompileHs stage) srcs [unitFile]
+        -- Rerun this rule if the arguments change.
+        trackArgsHash tgt
+        (rtsArgs, args) <- splitRtsArgs <$> interpret tgt getArgs
+        -- N.B. GHC ignores RTS options in these files.
+        writeFileChanged unitFile $ escapeArgs (args ++ srcs)
+        return (rtsArgs, unitFile)
+
+    sem <- jobServerIdentifier
+    let ghc = Ghc CompileHs stage
+        sessionArgs = concat
+            [ [ "--make", "-no-link" ]
+            , maybe [] (\s -> ["-jsem", s]) sem
+            , concat $ nubOrd $ map fst units
+            , concat [ ["-unit", '@' : f] | (_, f) <- units ] ]
+    needBuilders [ghc]
+    putProgressInfo $ "| Run Ghc --make with " ++ show (length units)
+                   ++ " home units => " ++ stamp
+    withJobServerToken $ quietly $ runBuilderWith ghc $ BuildInfo
+        { buildArgs      = sessionArgs
+        , buildInputs    = []
+        , buildOutputs   = [stamp]
+        , buildOptions   = []
+        , buildResources = rs }
+    writeMakeStamp stamp
+
+-- | Separate the RTS options (including @+RTS@ and @-RTS@) from other arguments.
+splitRtsArgs :: [String] -> ([String], [String])
+splitRtsArgs args = case break (== "+RTS") args of
+    (_, [])     -> ([], args)
+    (xs, ys)    -> (rts1 ++ take 1 rest ++ rts2, xs ++ zs)
+      where
+        (rts1, rest) = break (== "-RTS") ys
+        (rts2, zs)   = splitRtsArgs (drop 1 rest)
+
+-- | Parse the path of a 'multiStampFile'.
+parseMultiStamp :: FilePath -> Parsec.Parsec String () (Stage, Way)
+parseMultiStamp root = do
+    _     <- Parsec.string root *> Parsec.optional (Parsec.char '/')
+    stage <- parseStage
+    _     <- Parsec.char '/' *> Parsec.string multiStampPrefix
+    way   <- parseWaySuffix vanilla
+    return (stage, way)
 
 -- | The way of the @ghc --make@ invocation which produces the objects of the
 -- given context. See Note [GHC make mode].

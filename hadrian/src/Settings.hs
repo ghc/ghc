@@ -8,7 +8,8 @@ module Settings (
     queryBuildTarget, queryHostTarget,
     queryBuild, queryHost,
     queryArch, queryOS, queryVendor,
-    flavourFileRules, getCompileMode, ghcMakeTarget
+    flavourFileRules, getCompileMode, ghcMakeTarget,
+    ghcMultiUnitTarget
     ) where
 
 import CommandLine
@@ -42,13 +43,20 @@ getArgs = mconcat [ defaultBuilderArgs, defaultPackageArgs, getExtraArgs
                   , ghcMakeInterfacePragmas ]
 
 -- | Is the current target a package compiled with @ghc --make@, i.e. does it
--- produce a make stamp? See Note [GHC make mode] in "Rules.Compile".
+-- produce a make stamp, or the arguments for a unit of a multiple home unit
+-- session? See Note [GHC make mode] in "Rules.Compile".
 --
 -- N.B. We can't decide this from the stage alone: assembly and JavaScript
 -- sources are compiled with the @Ghc CompileHs@ builder too.
 ghcMakeTarget :: Predicate
-ghcMakeTarget =
-    builder (Ghc CompileHs) &&^ output ("**/" ++ makeStampPrefix ++ "*")
+ghcMakeTarget = builder (Ghc CompileHs) &&^
+    (output ("**/" ++ makeStampPrefix ++ "*") ||^ ghcMultiUnitTarget)
+
+-- | Are we computing the arguments for a unit of a multiple home unit session?
+-- See Note [Multiple home unit sessions] in "Rules.Compile".
+ghcMultiUnitTarget :: Predicate
+ghcMultiUnitTarget =
+    builder (Ghc CompileHs) &&^ output ("**/" ++ multiUnitPrefix ++ "*")
 
 -- | See Note [Interface pragmas in make mode].
 ghcMakeInterfacePragmas :: Args

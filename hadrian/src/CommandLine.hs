@@ -29,6 +29,7 @@ import qualified Data.Set as Set
 data CompileMode
     = CompileOneShot -- ^ One @ghc -c@ per module.
     | CompileMake    -- ^ One @ghc --make@ per package and way.
+    | CompileMulti   -- ^ One @ghc --make@ with multiple home units per stage and way.
     deriving (Bounded, Enum, Eq, Generic, Show)
 
 instance Binary   CompileMode
@@ -40,6 +41,7 @@ compileModeString :: CompileMode -> String
 compileModeString = \case
     CompileOneShot -> "oneshot"
     CompileMake    -> "make"
+    CompileMulti   -> "multi"
 
 parseCompileMode :: String -> Maybe CompileMode
 parseCompileMode s = find ((== lower s) . compileModeString) [minBound ..]
@@ -325,7 +327,7 @@ optDescrs =
     , Option [] ["bignum"] (OptArg readBignum "BACKEND")
       "Select bignum backend: native, gmp (default)."
     , Option [] ["compile-mode"] (ReqArg readCompileMode "MODE")
-      "How to run GHC on Haskell modules: oneshot (default) or make."
+      "How to run GHC on Haskell modules: oneshot (default), make or multi."
     , Option [] ["progress-info"] (ReqArg readProgressInfo "STYLE")
       "Progress info style (None, Brief, Normal or Unicorn)."
     , Option [] ["docs"] (ReqArg readDocsArg "TARGET")

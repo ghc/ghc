@@ -10,7 +10,7 @@ module Context (
     pkgHaddockFile, pkgRegisteredLibraryFile, pkgRegisteredLibraryFileName,
     pkgLibraryFile,
     pkgConfFile, pkgStampFile, pkgMakeStampFile, makeStampPrefix,
-    resourcePath, objectPath, contextPath, getContextPath, libPath, distDir,
+    multiStampFile, multiUnitFile, multiStampPrefix, multiUnitPrefix, resourcePath, objectPath, contextPath, getContextPath, libPath, distDir,
     distDynDir,
     haddockStatsFilesDir, ensureConfigured, autogenPath, rtsContext, rtsBuildPath
     ) where
@@ -181,6 +181,27 @@ pkgMakeStampFile c@Context{..} =
 -- | File name prefix of 'pkgMakeStampFile'.
 makeStampPrefix :: String
 makeStampPrefix = ".ghc-make"
+
+-- | Path to the stamp file of the multiple home unit session for the given stage
+-- and way, e.g. @_build/stage1/.ghc-multi_p@. It records that the Haskell modules
+-- of all packages in the session have been compiled.
+-- See Note [Multiple home unit sessions] in "Rules.Compile".
+multiStampFile :: Stage -> Way -> Action FilePath
+multiStampFile stage way = do
+    root <- buildRoot
+    return $ root -/- stageString stage -/- (multiStampPrefix ++ waySuffix way)
+
+-- | Path to the response file with the arguments for the given 'Context' in a
+-- multiple home unit session, e.g.
+-- @_build/stage1/libraries/text/build/.ghc-unit-args_p@.
+multiUnitFile :: Context -> Action FilePath
+multiUnitFile c@Context{..} =
+    buildPath c <&> (-/- (multiUnitPrefix ++ waySuffix way))
+
+-- | File name prefixes of 'multiStampFile' and 'multiUnitFile'.
+multiStampPrefix, multiUnitPrefix :: String
+multiStampPrefix = ".ghc-multi"
+multiUnitPrefix  = ".ghc-unit-args"
 
 
 -- | Given a 'Context' and a 'FilePath' to a source file, compute the 'FilePath'
