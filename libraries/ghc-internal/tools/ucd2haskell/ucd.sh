@@ -12,8 +12,8 @@ VERIFY_CHECKSUM=y
 
 # Filename:checksum
 FILES="\
-  ucd/DerivedCoreProperties.txt:f55d0db69123431a7317868725b1fcbf1eab6b265d756d1bd7f0f6d9f9ee108b \
-  ucd/UnicodeData.txt:2fc713e6a31a87c4850a37fe2caffa4218180fadb5de86b43a143ddb4581fb86"
+  ucd/DerivedCoreProperties.txt:09c928886a178fcafd93c29e4bd59073a058e5a100b716d425cb563ab50f68c9 \
+  ucd/UnicodeData.txt:0736451de439ae7baf1425136617da495e09ee5afbe6e394374db7009ea08950"
 
 # Download the files
 
