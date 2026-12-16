@@ -1,56 +1,12 @@
-[cells]
-  root = .
-  prelude = buck2/prelude
-  toolchains = toolchains
-  # haskell-buck2's own toolchains, a cell so that it isn't part of //...
-  haskell-toolchains = buck2/toolchains
-  third-party-haskell = third-party/haskell
-  none = none
-  # exclude this from buck2 build //...
-  example = buck2/example
+# -----------------------------------------------------------------------------
+# GHC build settings
 
-[cell_aliases]
-  config = prelude
-  ovr_config = prelude
-  fbcode = none
-  fbsource = none
-  buck = none
-
-[project]
-  # The sources of cabal-buck2 aren't part of GHC's build, which only runs the
-  # cabal-buck2 program. They have their own BUCK files, which need files
-  # that only cabal-buck2's own build generates, and they have a submodule
-  # with another copy of haskell-buck2.
-  ignore = utils/cabal-buck2
-
-[parser]
-  target_platform_detector_spec = target:root//...->prelude//platforms:default \
-    target:prelude//...->prelude//platforms:default \
-    target:toolchains//...->prelude//platforms:default \
-    target:third-party-haskell//...->prelude//platforms:default
-
-[build]
-  execution_platforms = toolchains//:exec
-
-[cfg]
-  # What configurations are named by (the names of these constraints'
-  # values), as in cfg:opt-clang-stage1: see buck2/prelude/cfg/modifier/name.bzl.
-  named_constraint_settings = root//buck2/constraints:build_mode, \
-    root//buck2/constraints:linking, \
-    root//buck2/constraints:libraries, \
-    prelude//cfg/exec_platform/marker:is_exec_platform, \
-    root//buck2/constraints:profiling, \
-    root//buck2/constraints:sanitizer, \
-    root//buck2/constraints:compiler, \
-    toolchains//:ghc_stage, \
-    toolchains//:rts_threaded, \
-    toolchains//:rts_debug, \
-    toolchains//:rts_dynamic
+# Preferably set these in .buckconfig.local instead of modifying this
+# file directly. There are two headings: [ghc] for settings specific
+# to the GHC build, and [haskell] for Buck2 build settings that apply
+# to Haskell in general.
 
 [ghc]
-  # Settings for the GHC build. Preferably set these in
-  # .buckconfig.local instead of modifying this file directly.
-
   # The mode of each stage, eg.:
   #
   #   stage0 = opt, static
@@ -100,7 +56,6 @@
   #   profiling_detail = late-toplevel
   #   profiling_detail = toplevel-functions
 
-
   # Whether stage1 is frozen (default: false), as with Hadrian's
   # --freeze1. When it is frozen, the stage1 toolchain runs copies of
   # the stage1 GHC and the other programs that are built with the ghc
@@ -115,3 +70,91 @@
   # See toolchains/freeze.bzl.
   #
   #   freeze1 = true
+
+[haskell]
+  # Extra flags
+  #
+  # You can add extra flags to compiles and links for the whole
+  # build. These flags will come early on the command line, so they
+  # will be overriden by target-specific flags.
+  #
+  #   compiler_flags = -I/opt/homebrew/include
+  #   linker_flags = -L/opt/homebrew/lib -L/opt/zlib/lib
+
+  # Per-module compilation
+  #
+  # See "Per-module compilation" in buck2/README.md for details.
+  #
+  # Use per-module for all targets:
+  #
+  #   compile_granularity = module
+  #
+  # By default per-module compiles use the persistent worker. To disable it:
+  #
+  #   per_module_worker = none
+  #
+  # Configure the persistent worker (see buck2/README.md):
+  #
+  #   per_module_worker_rts_options = -A64m -n4m -qn8 -I5
+  #   per_module_worker_sessions = 8
+  #   per_module_worker_session_mode = make
+
+  # For the GHC build, these are the best default settings. You can
+  # override them in .buckconfig.local if you wish:
+  compile_granularity = module
+  per_module_worker = none
+
+# -----------------------------------------------------------------------------
+# Buck2 settings
+
+# You probably don't want to modify any of these.
+
+[cells]
+  root = .
+  prelude = buck2/prelude
+  toolchains = toolchains
+  # haskell-buck2's own toolchains, a cell so that it isn't part of //...
+  haskell-toolchains = buck2/toolchains
+  third-party-haskell = third-party/haskell
+  none = none
+  # exclude this from buck2 build //...
+  example = buck2/example
+
+[cell_aliases]
+  config = prelude
+  ovr_config = prelude
+  fbcode = none
+  fbsource = none
+  buck = none
+
+[project]
+  # The sources of cabal-buck2 aren't part of GHC's build, which only runs the
+  # cabal-buck2 program. They have their own BUCK files, which need files
+  # that only cabal-buck2's own build generates, and they have a submodule
+  # with another copy of haskell-buck2.
+  ignore = utils/cabal-buck2
+
+[parser]
+  target_platform_detector_spec = target:root//...->prelude//platforms:default \
+    target:prelude//...->prelude//platforms:default \
+    target:toolchains//...->prelude//platforms:default \
+    target:third-party-haskell//...->prelude//platforms:default
+
+[build]
+  execution_platforms = toolchains//:exec
+
+[cfg]
+  # What configurations are named by (the names of these constraints'
+  # values), as in cfg:opt-clang-stage1: see buck2/prelude/cfg/modifier/name.bzl.
+  named_constraint_settings = root//buck2/constraints:build_mode, \
+    root//buck2/constraints:linking, \
+    root//buck2/constraints:libraries, \
+    prelude//cfg/exec_platform/marker:is_exec_platform, \
+    root//buck2/constraints:profiling, \
+    root//buck2/constraints:sanitizer, \
+    root//buck2/constraints:compiler, \
+    toolchains//:ghc_stage, \
+    toolchains//:rts_threaded, \
+    toolchains//:rts_debug, \
+    toolchains//:rts_dynamic
+
