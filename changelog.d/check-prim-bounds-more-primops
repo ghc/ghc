@@ -1,0 +1,11 @@
+section: codegen
+synopsis: ``-fcheck-prim-bounds`` now checks ``casArray#``, ``cloneArray#`` and related primops
+issues: #21958
+mrs: !16130
+
+description: {
+  :ghc-flag:`-fcheck-prim-bounds` now also instruments ``casArray#``,
+  ``casSmallArray#`` and the ``clone``, ``freeze`` and ``thaw`` primops for
+  ``Array#`` and ``SmallArray#``. Previously an out-of-bounds use of these
+  primops went undetected.
+}

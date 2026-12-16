@@ -192,11 +192,25 @@ testArraysOfSize (size@(I# size#)) = do
     IO $ \s0 -> case casArray# arrM# i# 0 7 s0 of
       (# s1, _, _ #) -> (# s1, () #)
 
+  -- test clone ops with a literal length, which are inlined
+  forM_ [0 .. size - 2] $ \(I# i#) -> do
+    when (I# (sizeofArray# (cloneArray# arrF# i# 2#)) /= 2) $
+      fail "cloneArray#"
+    IO $ \s0 -> case thawArray# arrF# i# 2# s0 of
+      (# s1, _ #) -> (# s1, () #)
+
   -- test valid range ops
   forM_ [0..size] $ \rangeLen@(I# rangeLen#) -> do
     let ixs | rangeLen == 0 = [-4 .. size + 4] -- empty ranges are not out-of-bounds
             | otherwise     = [0 .. size - rangeLen]
     forM_ ixs $ \(i@(I# i#)) -> do
+      -- These are out-of-line, as the length is not a literal.
+      when (I# (sizeofArray# (cloneArray# arrF# i# rangeLen#)) /= rangeLen) $
+        fail "cloneArray#"
+      IO $ \s0 -> case cloneMutableArray# arrM# i# rangeLen# s0 of
+        (# s1, _ #) -> case freezeArray# arrM# i# rangeLen# s1 of
+          (# s2, _ #) -> case thawArray# arrF# i# rangeLen# s2 of
+            (# s3, _ #) -> (# s3, () #)
       forM_ ixs $ \(j@(I# j#)) -> do
         wrapEffect (copyArray# arrF# i# arrM# j# rangeLen#)
         wrapEffect (copyMutableArray# arrM# i# arrM# j# rangeLen#)
@@ -227,11 +241,25 @@ testSmallArraysOfSize (size@(I# size#)) = do
     IO $ \s0 -> case casSmallArray# arrM# i# 0 7 s0 of
       (# s1, _, _ #) -> (# s1, () #)
 
+  -- test clone ops with a literal length, which are inlined
+  forM_ [0 .. size - 2] $ \(I# i#) -> do
+    when (I# (sizeofSmallArray# (cloneSmallArray# arrF# i# 2#)) /= 2) $
+      fail "cloneSmallArray#"
+    IO $ \s0 -> case thawSmallArray# arrF# i# 2# s0 of
+      (# s1, _ #) -> (# s1, () #)
+
   -- test valid range ops
   forM_ [0..size] $ \rangeLen@(I# rangeLen#) -> do
     let ixs | rangeLen == 0 = [-4 .. size + 4] -- empty ranges are not out-of-bounds
             | otherwise     = [0 .. size - rangeLen]
     forM_ ixs $ \(i@(I# i#)) -> do
+      -- These are out-of-line, as the length is not a literal.
+      when (I# (sizeofSmallArray# (cloneSmallArray# arrF# i# rangeLen#)) /= rangeLen) $
+        fail "cloneSmallArray#"
+      IO $ \s0 -> case cloneSmallMutableArray# arrM# i# rangeLen# s0 of
+        (# s1, _ #) -> case freezeSmallArray# arrM# i# rangeLen# s1 of
+          (# s2, _ #) -> case thawSmallArray# arrF# i# rangeLen# s2 of
+            (# s3, _ #) -> (# s3, () #)
       forM_ ixs $ \(j@(I# j#)) -> do
         wrapEffect (copySmallArray# arrF# i# arrM# j# rangeLen#)
         wrapEffect (copySmallMutableArray# arrM# i# arrM# j# rangeLen#)

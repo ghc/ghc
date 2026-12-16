@@ -210,26 +210,26 @@ emitPrimOp cfg primop =
   CloneArrayOp -> \case
     [src, src_off, (CmmLit (CmmInt n w))]
       | wordsToBytes platform (asUnsigned w n) <= max_inl_alloc_size
-      -> inlinePrimop $ \ [res] -> emitCloneArray mkMAP_FROZEN_CLEAN_infoLabel res src src_off (fromInteger n)
-    args -> externalPrimop primop args
+      -> inlinePrimop $ \ [res] -> emitCloneArray primop mkMAP_FROZEN_CLEAN_infoLabel res src src_off (fromInteger n)
+    args -> externalRangePrimop (ptrArraySize platform profile) args
 
   CloneMutableArrayOp -> \case
     [src, src_off, (CmmLit (CmmInt n w))]
       | wordsToBytes platform (asUnsigned w n) <= max_inl_alloc_size
-      -> inlinePrimop $ \ [res] -> emitCloneArray mkMAP_DIRTY_infoLabel res src src_off (fromInteger n)
-    args -> externalPrimop primop args
+      -> inlinePrimop $ \ [res] -> emitCloneArray primop mkMAP_DIRTY_infoLabel res src src_off (fromInteger n)
+    args -> externalRangePrimop (ptrArraySize platform profile) args
 
   FreezeArrayOp -> \case
     [src, src_off, (CmmLit (CmmInt n w))]
       | wordsToBytes platform (asUnsigned w n) <= max_inl_alloc_size
-      -> inlinePrimop $ \ [res] -> emitCloneArray mkMAP_FROZEN_CLEAN_infoLabel res src src_off (fromInteger n)
-    args -> externalPrimop primop args
+      -> inlinePrimop $ \ [res] -> emitCloneArray primop mkMAP_FROZEN_CLEAN_infoLabel res src src_off (fromInteger n)
+    args -> externalRangePrimop (ptrArraySize platform profile) args
 
   ThawArrayOp -> \case
     [src, src_off, (CmmLit (CmmInt n w))]
       | wordsToBytes platform (asUnsigned w n) <= max_inl_alloc_size
-      -> inlinePrimop $ \ [res] -> emitCloneArray mkMAP_DIRTY_infoLabel res src src_off (fromInteger n)
-    args -> externalPrimop primop args
+      -> inlinePrimop $ \ [res] -> emitCloneArray primop mkMAP_DIRTY_infoLabel res src src_off (fromInteger n)
+    args -> externalRangePrimop (ptrArraySize platform profile) args
 
   NewSmallArrayOp -> \case
     [(CmmLit (CmmInt n w)), init]
@@ -271,26 +271,26 @@ emitPrimOp cfg primop =
   CloneSmallArrayOp -> \case
     [src, src_off, (CmmLit (CmmInt n w))]
       | wordsToBytes platform (asUnsigned w n) <= max_inl_alloc_size
-      -> inlinePrimop $ \ [res] -> emitCloneSmallArray mkSMAP_FROZEN_CLEAN_infoLabel res src src_off (fromInteger n)
-    args -> externalPrimop primop args
+      -> inlinePrimop $ \ [res] -> emitCloneSmallArray primop mkSMAP_FROZEN_CLEAN_infoLabel res src src_off (fromInteger n)
+    args -> externalRangePrimop (smallPtrArraySize platform profile) args
 
   CloneSmallMutableArrayOp -> \case
     [src, src_off, (CmmLit (CmmInt n w))]
       | wordsToBytes platform (asUnsigned w n) <= max_inl_alloc_size
-      -> inlinePrimop $ \ [res] -> emitCloneSmallArray mkSMAP_DIRTY_infoLabel res src src_off (fromInteger n)
-    args -> externalPrimop primop args
+      -> inlinePrimop $ \ [res] -> emitCloneSmallArray primop mkSMAP_DIRTY_infoLabel res src src_off (fromInteger n)
+    args -> externalRangePrimop (smallPtrArraySize platform profile) args
 
   FreezeSmallArrayOp -> \case
     [src, src_off, (CmmLit (CmmInt n w))]
       | wordsToBytes platform (asUnsigned w n) <= max_inl_alloc_size
-      -> inlinePrimop $ \ [res] -> emitCloneSmallArray mkSMAP_FROZEN_CLEAN_infoLabel res src src_off (fromInteger n)
-    args -> externalPrimop primop args
+      -> inlinePrimop $ \ [res] -> emitCloneSmallArray primop mkSMAP_FROZEN_CLEAN_infoLabel res src src_off (fromInteger n)
+    args -> externalRangePrimop (smallPtrArraySize platform profile) args
 
   ThawSmallArrayOp -> \case
     [src, src_off, (CmmLit (CmmInt n w))]
       | wordsToBytes platform (asUnsigned w n) <= max_inl_alloc_size
-      -> inlinePrimop $ \ [res] -> emitCloneSmallArray mkSMAP_DIRTY_infoLabel res src src_off (fromInteger n)
-    args -> externalPrimop primop args
+      -> inlinePrimop $ \ [res] -> emitCloneSmallArray primop mkSMAP_DIRTY_infoLabel res src src_off (fromInteger n)
+    args -> externalRangePrimop (smallPtrArraySize platform profile) args
 
 -- First we handle various awkward cases specially.
 
@@ -1756,9 +1756,9 @@ emitPrimOp cfg primop =
 -- TODO compiler need not know about these
 
   UnsafeThawArrayOp -> alwaysExternal
-  CasArrayOp -> alwaysExternal
+  CasArrayOp -> externalIndexPrimop doPtrArrayBoundsCheck
   UnsafeThawSmallArrayOp -> alwaysExternal
-  CasSmallArrayOp -> alwaysExternal
+  CasSmallArrayOp -> externalIndexPrimop doSmallPtrArrayBoundsCheck
   NewPinnedByteArrayOp_Char -> alwaysExternal
   NewAlignedPinnedByteArrayOp_Char -> alwaysExternal
   MutableByteArrayIsPinnedOp -> alwaysExternal
@@ -1934,6 +1934,29 @@ emitPrimOp cfg primop =
   inlinePrimop f = inlinePrimopWithReturnType (const f)
 
   alwaysExternal = externalPrimop primop
+
+  -- | An out-of-line primop whose first two arguments are an array and an
+  -- index into it.
+  externalIndexPrimop
+    :: (PrimOp -> CmmExpr -> CmmExpr -> FCode ())  -- ^ bounds check
+    -> [CmmExpr] -> PrimopCmmEmit
+  externalIndexPrimop boundsCheck = \case
+    args@(arr : idx : _) -> outOfLinePrimop $ do
+      boundsCheck primop idx arr
+      callExternalPrimop primop args
+    _ -> panic "externalIndexPrimop"
+
+  -- | An out-of-line primop whose arguments are an array, an offset into it
+  -- and the number of elements to read from there.
+  externalRangePrimop
+    :: (CmmExpr -> CmmExpr)  -- ^ array size (in elements)
+    -> [CmmExpr] -> PrimopCmmEmit
+  externalRangePrimop arrSize = \case
+    args@[src, src_off, n] -> outOfLinePrimop $ do
+      whenCheckBounds $ ifNonZero n $
+        emitRangeBoundsCheck primop src_off n (arrSize src)
+      callExternalPrimop primop args
+    _ -> panic "externalRangePrimop"
 
   -- Note [QuotRem optimization]
   -- ~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -3368,15 +3391,19 @@ emitCopySmallArray primop copy src0 src_off dst0 dst_off n =
 
         copy src dst dst_p src_p bytes
 
--- | Takes an info table label, a register to return the newly
--- allocated array in, a source array, an offset in the source array,
--- and the number of elements to copy. Allocates a new array and
--- initializes it from the source array.
-emitCloneArray :: CLabel -> CmmFormal -> CmmExpr -> CmmExpr -> WordOff
+-- | Takes the primop (for the error message), an info table label, a
+-- register to return the newly allocated array in, a source array, an
+-- offset in the source array, and the number of elements to copy.
+-- Allocates a new array and initializes it from the source array.
+emitCloneArray :: PrimOp -> CLabel -> CmmFormal -> CmmExpr -> CmmExpr -> WordOff
                -> FCode ()
-emitCloneArray info_p res_r src src_off n = do
+emitCloneArray primop info_p res_r src src_off n = do
     profile <- getProfile
     platform <- getPlatform
+
+    whenCheckBounds $ when (n /= 0) $
+      emitRangeBoundsCheck primop src_off (mkIntExpr platform (toTargetInt n))
+                                   (ptrArraySize platform profile src)
 
     let info_ptr = mkLblExpr info_p
         rep = arrPtrsRep platform n
@@ -3409,15 +3436,19 @@ emitCloneArray info_p res_r src src_off n = do
 
     emit $ mkAssign (CmmLocal res_r) (CmmReg arr)
 
--- | Takes an info table label, a register to return the newly
--- allocated array in, a source array, an offset in the source array,
--- and the number of elements to copy. Allocates a new array and
--- initializes it from the source array.
-emitCloneSmallArray :: CLabel -> CmmFormal -> CmmExpr -> CmmExpr -> WordOff
+-- | Takes the primop (for the error message), an info table label, a
+-- register to return the newly allocated array in, a source array, an
+-- offset in the source array, and the number of elements to copy.
+-- Allocates a new array and initializes it from the source array.
+emitCloneSmallArray :: PrimOp -> CLabel -> CmmFormal -> CmmExpr -> CmmExpr -> WordOff
                     -> FCode ()
-emitCloneSmallArray info_p res_r src src_off n = do
+emitCloneSmallArray primop info_p res_r src src_off n = do
     profile  <- getProfile
     platform <- getPlatform
+
+    whenCheckBounds $ when (n /= 0) $
+      emitRangeBoundsCheck primop src_off (mkIntExpr platform (toTargetInt n))
+                                   (smallPtrArraySize platform profile src)
 
     let info_ptr = mkLblExpr info_p
         rep = smallArrPtrsRep n

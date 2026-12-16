@@ -13,6 +13,12 @@ def check_bounds_test(name):
 check_bounds_test('CheckBoundsWriteArray') # Check past end
 check_bounds_test('CheckBoundsIndexArray') # Check past end
 check_bounds_test('CheckBoundsReadSmallArray') # Check before start
+check_bounds_test('CheckBoundsCasArray') # Check past end
+check_bounds_test('CheckBoundsCasSmallArray') # Check before start
+check_bounds_test('CheckBoundsCloneMutableArray') # Inline
+check_bounds_test('CheckBoundsThawArray') # Out-of-line
+check_bounds_test('CheckBoundsFreezeSmallArray') # Inline
+check_bounds_test('CheckBoundsCloneSmallMutableArray') # Out-of-line
 check_bounds_test('CheckBoundsReadInt8Array')
 check_bounds_test('CheckBoundsReadInt64Array')  # read past end
 check_bounds_test('CheckBoundsReadWord64Array') # read before start
