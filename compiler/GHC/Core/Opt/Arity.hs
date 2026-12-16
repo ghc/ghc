@@ -90,8 +90,6 @@ import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Utils.Misc
 
-import Data.List.NonEmpty ( nonEmpty )
-import qualified Data.List.NonEmpty as NE
 
 {-
 ************************************************************************
@@ -1629,29 +1627,32 @@ arityType env (App fun arg )
         --      f x y = case x of { (a,b) -> e }
         -- The difference is observable using 'seq'
         --
-arityType env (Case scrut bndr _ altList)
-  | not $ exprIsDeadEndOrEmpty scrut (idType bndr), Just alts <- nonEmpty altList
-  = let env' = delInScope env bndr
-        arity_type_alt (Alt _con bndrs rhs) = arityType (delInScopeList env' bndrs) rhs
-        alts_type = foldr1 (andArityType env) (NE.map arity_type_alt alts)
-    in if
-      | not (pedanticBottoms env)  -- See (2) in Note [Dealing with bottom]
-      , myExprIsCheap env scrut (Just (idType bndr))
-       -> alts_type
-
-      | exprOkForSpeculation scrut
-       -> alts_type
-
-      | otherwise            -- In the remaining cases we may not push
-       -> addWork alts_type -- evaluation of the scrutinee in
-  -- Otherwise the scrutinee is bottom, or there are no alternatives
-  -- Do not eta expand. See (1) in Note [Dealing with bottom]
+arityType env (Case scrut bndr _ alts)
   | AT [] scrut_div <- arityType env scrut
-  , isDeadEndDiv scrut_div
-  = AT [] scrut_div    -- Keep scrut_div: it might be exnDiv (#28333)
-                       -- e.g. (case raiseIO# e s of {})
-  | otherwise
-  = botArityType
+  , isDeadEndDiv scrut_div   -- The scrutinee is bottom
+  = AT [] scrut_div          -- Keep scrut_div: it might be exnDiv (#28333)
+                             -- No isEmptyTy test; see (BE2) in
+                             --   Note [Bottoming expressions]
+                             -- We make this test first, before `null alts`,
+                             -- so that (case raiseIO# e s of {}) gets exnDiv
+
+  | null alts                -- Empty case: certainly bottom
+  = botArityType             -- See (1) in Note [Dealing with bottom]
+
+  | not (pedanticBottoms env)  -- See (2) in Note [Dealing with bottom]
+  , myExprIsCheap env scrut (Just (idType bndr))
+  = alts_type
+
+  | exprOkForSpeculation scrut
+  = alts_type
+
+  | otherwise                -- In the remaining cases we may not push
+  = addWork alts_type        -- evaluation of the scrutinee in
+  where
+    env' = delInScope env bndr
+    arity_type_alt (Alt _con bndrs rhs) = arityType (delInScopeList env' bndrs) rhs
+    alts_type = foldr (andArityType env) botArityType (map arity_type_alt alts)
+      -- botArityType is a unit for andArityType
 
 arityType env (Let (NonRec b rhs) e)
   = -- See Note [arityType for non-recursive let-bindings]
