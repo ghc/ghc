@@ -232,6 +232,7 @@ See Note [Heap memory barriers] in SMP.h for details.
 ----------------------------------------------------------------------------- -}
 
 {
+{-# OPTIONS_GHC -fno-ignore-interface-pragmas -fcmm-sink #-}
 module GHC.Cmm.Parser ( parseCmmFile, CmmParserConfig(..) ) where
 
 import GHC.Prelude

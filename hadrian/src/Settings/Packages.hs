@@ -62,9 +62,6 @@ packageArgs = do
           , builder (Ghc CompileHs) ? mconcat
             [ compilerStageOption ghcDebugAssertions ? arg "-DDEBUG"
 
-            , inputs ["**/GHC.hs", "**/GHC/Driver/Make.hs"] ? arg "-fprof-auto"
-            , input "**/Parser.hs" ?
-              pure ["-fno-ignore-interface-pragmas", "-fcmm-sink"]
             -- Enable -haddock and -Winvalid-haddock for the compiler
             , arg "-haddock"
             , notStage0 ? arg "-Winvalid-haddock"
