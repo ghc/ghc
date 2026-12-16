@@ -1361,17 +1361,21 @@ nativeTargetTestJob opsys bc@BuildConfig{ crossTarget = Just TargetPlatform{ tpA
           , jobNeeds = [(crossBuildName, True)]
           , jobTags = tags arch opsys nativeBc
           , jobAllowFailure = True
-            -- We bootstrap the toolchain from the provided bindist and run the
-            -- testsuite via the (make-based) testsuite driver, since a
-            -- suitable cabal-install is not yet available for the target.
           , jobScript =
               [ "apt-get update"
               , "apt-get install -qy build-essential lld python3 git xz-utils "
-                  ++ "libffi8 libgmp10 libncurses6 libtinfo6"
-              , ".gitlab/ci.sh test_native"
+                  ++ "cabal-install ghc happy alex autoconf automake libtool "
+                  ++ "libtool-bin ca-certificates libffi8 libgmp10 libncurses6 "
+                  ++ "libtinfo6"
+              , ".gitlab/ci.sh setup"
+              , ".gitlab/ci.sh configure"
+              , ".gitlab/ci.sh test_hadrian"
               ]
           , jobAfterScript = [".gitlab/ci.sh save_test_output"]
-          , jobDockerImage = Just "debian:13-slim"
+          -- Debian Sid provides a current cabal-install for running the
+          -- testsuite via Hadrian. Keep the job's Opsys as Debian13 so that
+          -- the bindist name and cross-build artifact dependency are unchanged.
+          , jobDockerImage = Just "debian:sid-slim"
           , jobVariables = mconcat
               [ "BIN_DIST_NAME" =: binDistName arch opsys nativeBc
               -- NB: do not add --enable-strict-ghc-toolchain-check here. The
@@ -1380,6 +1384,11 @@ nativeTargetTestJob opsys bc@BuildConfig{ crossTarget = Just TargetPlatform{ tpA
               -- and the strict check would fail the bindist's configure.
               , "INSTALL_CONFIGURE_ARGS" =: "LD=ld.lld"
               , "TEST_ENV" =: nativeJobName
+              , "BUILD_FLAVOUR" =: flavourString (mkJobFlavour nativeBc)
+              , "BIGNUM_BACKEND" =: bignumString (bignumBackend nativeBc)
+              , "CONFIGURE_ARGS" =: configureArgsStr nativeBc
+              , "HADRIAN_ARGS" =: "--test-speed=fast --skip-perf"
+              , "RUNTEST_ARGS" =: "-e config.timeout=2400"
               ]
           , jobArtifacts = testJobArtifacts
           , jobCache = Cache { cachePaths = [], cacheKey = "no-caching" }

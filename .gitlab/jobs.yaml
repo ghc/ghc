@@ -10521,7 +10521,7 @@
       "key": "no-caching",
       "paths": []
     },
-    "image": "debian:13-slim",
+    "image": "debian:sid-slim",
     "needs": [
       {
         "artifacts": true,
@@ -10536,16 +10536,23 @@
     ],
     "script": [
       "apt-get update",
-      "apt-get install -qy build-essential lld python3 git xz-utils libffi8 libgmp10 libncurses6 libtinfo6",
-      ".gitlab/ci.sh test_native"
+      "apt-get install -qy build-essential lld python3 git xz-utils cabal-install ghc happy alex autoconf automake libtool libtool-bin ca-certificates libffi8 libgmp10 libncurses6 libtinfo6",
+      ".gitlab/ci.sh setup",
+      ".gitlab/ci.sh configure",
+      ".gitlab/ci.sh test_hadrian"
     ],
     "stage": "testing",
     "tags": [
       "riscv64-linux"
     ],
     "variables": {
+      "BIGNUM_BACKEND": "gmp",
       "BIN_DIST_NAME": "ghc-riscv64-linux-deb13-validate",
+      "BUILD_FLAVOUR": "validate",
+      "CONFIGURE_ARGS": "--enable-strict-ghc-toolchain-check",
+      "HADRIAN_ARGS": "--test-speed=fast --skip-perf",
       "INSTALL_CONFIGURE_ARGS": "LD=ld.lld",
+      "RUNTEST_ARGS": "-e config.timeout=1200",
       "TEST_ENV": "riscv64-linux-deb13-validate"
     }
   },
