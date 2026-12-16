@@ -229,6 +229,13 @@ default_haskell_toolchain(
         {"toolchains//:" + stage: BUILT_GHC_VERSION for stage in STAGES[1:]},
         DEFAULT = GHC_VERSION,
     )),
+    # Libraries built at stage1 and later have profiled shared libraries,
+    # as Hadrian builds them. The bootstrap compiler might be too old to
+    # build them, and nothing at stage0 needs them.
+    profiled_shared = select(dict(
+        {"toolchains//:" + stage: True for stage in STAGES[1:]},
+        DEFAULT = False,
+    )),
 )
 
 # The units of the RTS's ways (see rts_ways.bzl), besides profiling, which is

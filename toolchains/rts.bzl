@@ -36,22 +36,31 @@ load(":rts_ways.bzl", "RTS_LIBRARY", "RTS_VARIANTS", "rts_library_file")
 def _units(way):
     return [] if way == "v" else way.split("_")
 
-def _package(ctx: AnalysisContext, prefix: str, variants: dict, profiling: bool) -> (HaskellLibraryInfo, list):
+def _package(ctx: AnalysisContext, prefix: str, variants: dict, profiling: bool) -> (HaskellLibraryInfo, list, list):
     """Registers a package of the RTS whose library directory has the
     libraries of `variants` (way name -> the rts library built for that
     way), under the names that GHC gives them. The names of its outputs
-    start with `prefix`. Returns the package and the shared libraries of its
-    dynamic variants."""
+    start with `prefix`. Returns the package, the shared libraries of its
+    unprofiled dynamic variants, and those of its profiled dynamic
+    variants."""
     library = ctx.attrs.library
 
     # A dynamic variant's soname is already GHC's (the rts's `soname`), which
     # is what a program that is linked with it looks for.
     files = {}
     shared_libraries = []
+    prof_shared_libraries = []
     for way, variant in variants.items():
         provider = variant[HaskellLibraryProvider]
         units = _units(way)
-        if "dyn" in units:
+        if "dyn" in units and "p" in units:
+            lib = provider.prof_lib[LinkStyle("shared")].libs[0]
+            prof_shared_libraries += [
+                shared
+                for shared in traverse_shared_library_info(variant[HaskellProfLinkInfo].prof_shared_libs, transformation_provider = None)
+                if shared.lib.output == lib
+            ]
+        elif "dyn" in units:
             lib = provider.lib[LinkStyle("shared")].libs[0]
             shared_libraries += [
                 shared
@@ -111,7 +120,22 @@ def _package(ctx: AnalysisContext, prefix: str, variants: dict, profiling: bool)
         profiling_enabled = profiling,
         is_rts = True,
     )
-    return hlib, shared_libraries
+    return hlib, shared_libraries, prof_shared_libraries
+
+def _prof_shared_libs(ctx: AnalysisContext, library: Dependency, variant_libraries: list) -> [SharedLibraryInfo, None]:
+    """The shared libraries that a profiled program linked dynamically
+    needs because of the rts: the profiled shared libraries of what the rts
+    depends on, and those of its own profiled dynamic variants. It is None
+    when the rts library has no profiled shared libraries."""
+    prof = library[HaskellProfLinkInfo].prof_shared_libs
+    if prof == None:
+        return None
+    libraries = [
+        shared
+        for shared in traverse_shared_library_info(prof, transformation_provider = None)
+        if shared.label.raw_target() != library.label.raw_target()
+    ] + variant_libraries
+    return merge_shared_libraries(ctx.actions, SharedLibraries(libraries = libraries))
 
 def _rts_package_impl(ctx: AnalysisContext) -> list[Provider]:
     library = ctx.attrs.library
@@ -122,8 +146,8 @@ def _rts_package_impl(ctx: AnalysisContext) -> list[Provider]:
     # Haskell library. So the profiled variants are only built when a
     # profiled compile or link, or a GHC's libdir with profiled libraries,
     # asks for them.
-    hlib, shared_libraries = _package(ctx, "", ctx.attrs.variants, profiling = False)
-    prof_hlib, _ = _package(ctx, "prof-", ctx.attrs.variants | ctx.attrs.profiled_variants, profiling = True)
+    hlib, shared_libraries, _ = _package(ctx, "", ctx.attrs.variants, profiling = False)
+    prof_hlib, _, prof_shared_libraries = _package(ctx, "prof-", ctx.attrs.variants | ctx.attrs.profiled_variants, profiling = True)
 
     # What the rts depends on is the rts library's of this configuration (its
     # own libraries, not being referred to, aren't built).
@@ -172,7 +196,10 @@ def _rts_package_impl(ctx: AnalysisContext) -> list[Provider]:
         ),
         haskell_link_info,
         merged,
-        HaskellProfLinkInfo(prof_infos = merged),
+        HaskellProfLinkInfo(
+            prof_infos = merged,
+            prof_shared_libs = _prof_shared_libs(ctx, library, prof_shared_libraries),
+        ),
         merge_shared_libraries(ctx.actions, SharedLibraries(libraries = shared_libraries)),
         library[CPreprocessorInfo],
         create_linkable_graph(
@@ -213,7 +240,7 @@ _rts_package_rule = rule(
 PROFILED_LIBRARIES = read_root_config("ghc", "profiled_libraries", "true") == "true"
 
 _STATIC_WAYS = [way for way in RTS_VARIANTS if "dyn" not in _units(way) and "p" not in _units(way)]
-_DYNAMIC_WAYS = [way for way in RTS_VARIANTS if "dyn" in _units(way)]
+_DYNAMIC_WAYS = [way for way in RTS_VARIANTS if "dyn" in _units(way) and "p" not in _units(way)]
 _PROFILED_WAYS = [way for way in RTS_VARIANTS if "p" in _units(way)]
 
 def _package_ways(f):
