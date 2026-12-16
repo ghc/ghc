@@ -8,7 +8,7 @@ module Settings (
     queryBuildTarget, queryHostTarget,
     queryBuild, queryHost,
     queryArch, queryOS, queryVendor,
-    flavourFileRules
+    flavourFileRules, getCompileMode, ghcMakeTarget
     ) where
 
 import CommandLine
@@ -31,12 +31,23 @@ import Hadrian.Oracles.TextFile
 import GHC.Toolchain.Target
 import GHC.Platform.ArchOS
 import Oracles.Setting (isJsTarget)
+import System.Directory (createDirectoryIfMissing)
+import qualified System.Directory as IO
 
 getExtraArgs :: Args
 getExtraArgs = expr flavour >>= extraArgs
 
 getArgs :: Args
 getArgs = mconcat [ defaultBuilderArgs, defaultPackageArgs, getExtraArgs ]
+
+-- | Is the current target a package compiled with @ghc --make@, i.e. does it
+-- produce a make stamp? See Note [GHC make mode] in "Rules.Compile".
+--
+-- N.B. We can't decide this from the stage alone: assembly and JavaScript
+-- sources are compiled with the @Ghc CompileHs@ builder too.
+ghcMakeTarget :: Predicate
+ghcMakeTarget =
+    builder (Ghc CompileHs) &&^ output ("**/" ++ makeStampPrefix ++ "*")
 
 getLibraryWays :: Ways
 getLibraryWays = expr flavour >>= libraryWays
@@ -73,6 +84,8 @@ To avoid this we persist the flavour name in the build root itself
 (specifically, in `<build root>/flavour`). We refer to this file when looking
 up the active flavour, defaulting to it if the user does not specify a flavour
 name explicitly.
+
+The same applies to --compile-mode, which is persisted in `<build root>/compile-mode`.
 -}
 
 -- | Oracle query type for the active flavour name.
@@ -80,6 +93,12 @@ name explicitly.
 newtype FlavourName = FlavourName ()
     deriving (Binary, Eq, Hashable, NFData, Show)
 type instance RuleResult FlavourName = String
+
+-- | Oracle query type for the requested compile mode.
+-- See Note [Persisting the flavour].
+newtype CompileModeKey = CompileModeKey ()
+    deriving (Binary, Eq, Hashable, NFData, Show)
+type instance RuleResult CompileModeKey = CompileMode
 
 flavourFileRules :: Rules ()
 flavourFileRules = do
@@ -105,6 +124,33 @@ flavourFileRules = do
                       putBuild $ "Flavour: " ++ nm ++ " (cached from last build, override by passing --flavour=... explicitly)"
                       return nm
               else return userDefaultFlavour
+
+    -- The same for --compile-mode.
+    void $ addOracleCache $ \(CompileModeKey _) -> do
+        alwaysRerun
+        let modeFile = root -/- "compile-mode"
+        cmdCompileMode >>= \case
+          Just mode -> do
+            liftIO $ createDirectoryIfMissing True root
+            liftIO $ writeFile modeFile (compileModeString mode)
+            return mode
+          Nothing -> do
+            exists <- liftIO $ IO.doesFileExist modeFile
+            if not exists then return CompileOneShot else do
+              s <- liftIO $ readFile modeFile
+              case parseCompileMode s of
+                Nothing   -> fail $ "Unknown compile mode " ++ show s ++ " in " ++ modeFile
+                Just mode -> do
+                  putBuild $ "Compile mode: " ++ s ++ " (cached from last build, override by passing --compile-mode=... explicitly)"
+                  return mode
+
+-- | The requested 'CompileMode', persisted in the build root just like the
+-- flavour. See Note [Persisting the flavour].
+--
+-- N.B. This is only what the user asked for, rules should use
+-- 'Oracles.Flavour.askCompileMode'.
+getCompileMode :: Action CompileMode
+getCompileMode = askOracle (CompileModeKey ())
 
 -- | Lookup the requested flavour name, referring to the persistent flavour
 -- file saved from the previous Hadrian execution if not specified.

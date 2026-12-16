@@ -6,6 +6,7 @@ import Hadrian.Haskell.Cabal
 import Hadrian.Haskell.Cabal.Type
 
 import Flavour
+import Hadrian.Semaphore (jobServerIdentifier)
 import Packages
 import Settings.Builders.Common
 import Settings.Warnings
@@ -39,6 +40,8 @@ compileAndLinkHs = (builder (Ghc CompileHs) ||^ builder (Ghc LinkHs)) ? do
     hieFiles <- ghcHieFiles <$> expr flavour
     stage <- getStage
     hie_path <- getHieBuildPath
+    -- See Note [GHC make mode] in "Rules.Compile"
+    makeMode <- ghcMakeTarget
     mconcat [ arg "-Wall"
             , not useColor ? builder (Ghc CompileHs) ?
               -- N.B. Target.trackArgument ignores this argument from the
@@ -57,12 +60,22 @@ compileAndLinkHs = (builder (Ghc CompileHs) ||^ builder (Ghc LinkHs)) ? do
             , commonGhcArgs
             , ghcLinkArgs
             , defaultGhcWarningsArgs
-            , builder (Ghc CompileHs) ? arg "-c"
+            , builder (Ghc CompileHs) ? if makeMode
+                then mconcat
+                  [ arg "--make"
+                  , arg "-no-link"
+                    -- N.B. Target.trackArgument ignores these arguments.
+                  , maybe mempty (\sem -> pure ["-jsem", sem])
+                      =<< expr jobServerIdentifier
+                  ]
+                else arg "-c"
             , hieFiles stage ? builder (Ghc CompileHs) ? mconcat
                   [ arg "-fwrite-ide-info"
                   , arg "-hiedir", arg hie_path
                   ]
-            , arg "-o", arg =<< getOutput ]
+              -- In make mode, the output is the make stamp, and GHC puts the
+              -- object files into the -outputdir.
+            , not makeMode ? mconcat [ arg "-o", arg =<< getOutput ] ]
 
 compileC :: Args
 compileC = builder (Ghc CompileCWithGhc) ? do

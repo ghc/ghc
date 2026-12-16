@@ -62,14 +62,19 @@ packageArgs = do
           , builder (Ghc CompileHs) ? mconcat
             [ compilerStageOption ghcDebugAssertions ? arg "-DDEBUG"
 
+            -- N.B. Per-module flags are set with OPTIONS_GHC pragmas in the
+            -- source files (e.g. GHC.Parser), as they could not be expressed
+            -- in make mode (see Note [GHC make mode] in Rules.Compile).
+
             -- Enable -haddock and -Winvalid-haddock for the compiler
             , arg "-haddock"
             , notStage0 ? arg "-Winvalid-haddock"
             -- These files take a very long time to compile with -O1,
             -- so we use -O0 for them just in Stage0 to speed up the
-            -- build but not affect Stage1+ executables
+            -- build but not affect Stage1+ executables. This is not possible
+            -- in make mode, where all modules are inputs.
             , inputs ["**/GHC/Hs/Instances.hs", "**/GHC/Driver/Session.hs"] ? stage0 ?
-              pure ["-O0"] ]
+              notM ghcMakeTarget ? pure ["-O0"] ]
 
           , builder (Cabal Setup) ? mconcat
             [ anyTargetOs stage [OSOpenBSD] ? arg "--ld-options=-E"

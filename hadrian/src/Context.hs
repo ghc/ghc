@@ -9,7 +9,8 @@ module Context (
     contextDir, buildPath, buildDir, pkgInplaceConfig, pkgSetupConfigFile, pkgSetupConfigDir,
     pkgHaddockFile, pkgRegisteredLibraryFile, pkgRegisteredLibraryFileName,
     pkgLibraryFile,
-    pkgConfFile, pkgStampFile, resourcePath, objectPath, contextPath, getContextPath, libPath, distDir,
+    pkgConfFile, pkgStampFile, pkgMakeStampFile, makeStampPrefix,
+    resourcePath, objectPath, contextPath, getContextPath, libPath, distDir,
     distDynDir,
     haddockStatsFilesDir, ensureConfigured, autogenPath, rtsContext, rtsBuildPath
     ) where
@@ -168,6 +169,18 @@ pkgStampFile :: Context -> Action FilePath
 pkgStampFile c@Context{..} = do
     let extension = waySuffix way
     pkgFile c "stamp-" extension
+
+-- | Path to the @ghc --make@ stamp file of a given 'Context', e.g.
+-- @_build/stage1/libraries/base/build/.ghc-make_p@. It records that the
+-- Haskell modules of the context have been compiled by a single @ghc --make@
+-- invocation. See Note [GHC make mode] in "Rules.Compile".
+pkgMakeStampFile :: Context -> Action FilePath
+pkgMakeStampFile c@Context{..} =
+    buildPath c <&> (-/- (makeStampPrefix ++ waySuffix way))
+
+-- | File name prefix of 'pkgMakeStampFile'.
+makeStampPrefix :: String
+makeStampPrefix = ".ghc-make"
 
 
 -- | Given a 'Context' and a 'FilePath' to a source file, compute the 'FilePath'

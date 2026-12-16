@@ -2,13 +2,20 @@
 
 module Rules.Compile (compilePackage) where
 
+import Data.Time.Clock (getCurrentTime)
+import qualified System.Directory as IO
+
 import Hadrian.BuildPath
 import Hadrian.Oracles.TextFile
+import Hadrian.Semaphore (withJobServerToken)
 
 import Base
+import CommandLine (CompileMode (..))
 import Context as C
 import Expression
 import Oracles.Flag (targetSupportsSharedLibs)
+import Oracles.Flavour (askCompileMode)
+import Oracles.ModuleFiles (hsSources)
 import Rules.Generate
 import Settings
 import Target
@@ -21,6 +28,10 @@ import qualified Text.Parsec as Parsec
 compilePackage :: [(Resource, Int)] -> Rules ()
 compilePackage rs = do
     root <- buildRootRules
+
+    -- See Note [GHC make mode]
+    root -/- ("**/build/" ++ makeStampPrefix ++ "*") %> buildWithGhcMake rs
+
     -- We match all file paths that look like:
     --   <root>/...stuffs.../build/...stuffs.../<something>.<suffix>
     --
@@ -219,24 +230,184 @@ compileHsObjectAndHi rs objpath = do
   b@(BuildPath _root stage _path _o)
     <- parsePath (parseBuildObject root) "<object file path parser>" objpath
   let ctx = objectContext b
-      way = C.way ctx
-  ctxPath <- contextPath ctx
-  (src, deps) <- lookupDependencies (ctxPath -/- ".dependencies") objpath
-  need (src:deps)
-  -- The .conf file is needed when template-haskell is implicitly added as a dependency
-  -- when a module in the template-haskell package is compiled. (See #24737)
-  when  (isLibrary (C.package ctx)) (need . (:[]) =<< pkgConfFile ctx)
+  askCompileMode stage >>= \case
+    CompileOneShot -> compileOneShot ctx
+    CompileMake    -> compileWithGhcMake ctx
+  where
+   -- See Note [GHC make mode]
+   compileWithGhcMake ctx = do
+    mway  <- makeModeWay ctx
+    needMakeStamp =<< pkgMakeStampFile ctx { C.way = mway }
 
-  -- The .dependencies file lists indicating inputs. ghc will
-  -- generally read more *.hi and *.hi-boot files (direct inputs).
-  -- Allow such reads (see https://gitlab.haskell.org/ghc/ghc/wikis/Developing-Hadrian#haskell-object-files-and-hi-inputs)
-  -- Note that this may allow too many *.hi and *.hi-boot files, but
-  -- calculating the exact set of direct inputs is not feasible.
-  trackAllow [ "**/*." ++ hisuf     way
-             , "**/*." ++ hibootsuf way
-             ]
+   needMakeStamp stamp = do
+    need [stamp]
+    -- Shake doesn't know that the stamp rule produces this file. It will
+    -- only be missing if the user deleted build products by hand.
+    exists <- liftIO $ IO.doesFileExist objpath
+    unless exists $ error $ unlines
+      [ "Make mode: " ++ quote objpath ++ " was not produced by ghc --make."
+      , "Delete " ++ quote stamp ++ " to recompile." ]
 
-  buildWithResources rs $ target ctx (Ghc CompileHs stage) [src] [objpath]
+   compileOneShot ctx = do
+    let way   = C.way ctx
+        stage = C.stage ctx
+    ctxPath <- contextPath ctx
+    (src, deps) <- lookupDependencies (ctxPath -/- ".dependencies") objpath
+    need (src:deps)
+    -- The .conf file is needed when template-haskell is implicitly added as a dependency
+    -- when a module in the template-haskell package is compiled. (See #24737)
+    when  (isLibrary (C.package ctx)) (need . (:[]) =<< pkgConfFile ctx)
+
+    -- The .dependencies file lists indicating inputs. ghc will
+    -- generally read more *.hi and *.hi-boot files (direct inputs).
+    -- Allow such reads (see https://gitlab.haskell.org/ghc/ghc/wikis/Developing-Hadrian#haskell-object-files-and-hi-inputs)
+    -- Note that this may allow too many *.hi and *.hi-boot files, but
+    -- calculating the exact set of direct inputs is not feasible.
+    trackAllow [ "**/*." ++ hisuf     way
+               , "**/*." ++ hibootsuf way
+               ]
+
+    buildWithResources rs $ target ctx (Ghc CompileHs stage) [src] [objpath]
+
+-- * GHC make mode
+
+{-
+Note [GHC make mode]
+~~~~~~~~~~~~~~~~~~~~
+By default Hadrian compiles every Haskell module with its own one-shot
+`ghc -c` invocation, using the `.dependencies` file (computed by `ghc -M`) to
+order the compilations. With `--compile-mode=make` Hadrian instead compiles all
+modules of a package, in a given way, with a single `ghc --make` invocation.
+This avoids reloading interface files for every module, and lets GHC schedule
+the modules of a package itself.
+
+This is a command line flag rather than a part of the flavour because it is only
+about how to build: the build products are supposed to be the same.
+
+Rules:
+
+* The `ghc --make` invocation of a context is the rule for its *make stamp*
+  file, `<build path>/.ghc-make<way suffix>` (see 'pkgMakeStampFile'). This is
+  separate from the `stamp-*` files of Note [Stamp Files], which record that
+  all *library targets* of a context are built and thus depend on the objects.
+
+* The object/interface rule ('compileHsObjectAndHi') of a module merely needs
+  the make stamp. When GHC is called with `-dynamic-too`, a single invocation
+  produces both the static and the dynamic objects, so dynamic objects need the
+  make stamp of the corresponding static way (see 'makeModeWay').
+
+* The make stamp rule ('buildWithGhcMake') needs all Haskell sources of the
+  package, and everything that the `.dependencies` file lists for the objects
+  of its way: this covers CPP includes, `.hs-boot` files, and the interface
+  files of other packages (whose rules lead to the make stamps of those
+  packages). The interfaces of the package itself are outputs, not inputs.
+
+* When the stamp rule reruns, GHC's recompilation checker decides which
+  modules to recompile. Object files that are not rewritten keep their
+  modification time and contents, so Shake does not rebuild their dependents.
+
+* Per-module command line options cannot be expressed in make mode: arguments
+  guarded by the `input`/`inputs` predicates apply to the whole package, since
+  all its modules are inputs. Prefer `OPTIONS_GHC` pragmas in the source files.
+
+Parallelism (-jsem):
+
+`ghc --make` would compile the modules of a package sequentially by default.
+Instead, Hadrian acts as a jobserver (see "Hadrian.Semaphore"): it owns a
+semaphore with as many tokens as Shake has threads, and passes it to GHC with
+`-jsem`. Hadrian takes one token for the duration of each `ghc --make`
+invocation (the implicit token of the jobserver protocol), and GHC acquires
+more tokens to compile modules in parallel. The number of modules compiled at
+the same time by all `ghc --make` invocations is thus bounded by `-j`. Other
+Shake jobs (C compilation, linking, `ghc -M`, ...) do not take tokens, so in
+the worst case about twice as many jobs as `-j` can be running.
+
+The jobserver protocol is versioned. Compilers built in-tree use the same
+`semaphore-compat` library as Hadrian, but the boot compiler might speak an
+older protocol (e.g. `semaphore-compat-1.0`, which uses POSIX semaphores rather
+than Unix domain sockets). For such stages make mode is not used, see
+'askCompileMode': compiling a large package like `ghc` sequentially would be
+much slower than one-shot mode.
+-}
+
+-- | The way of the @ghc --make@ invocation which produces the objects of the
+-- given context. See Note [GHC make mode].
+--
+-- This must agree with the conditions for passing @-dynamic-too@ in
+-- "Settings.Builders.Ghc".
+makeModeWay :: Context -> Action Way
+makeModeWay ctx = do
+    let w      = C.way ctx
+        static = removeWayUnit Dynamic w
+    ways   <- interpretInContext ctx getLibraryWays
+    shared <- targetSupportsSharedLibs (C.stage ctx)
+    return $ if Dynamic `wayUnit` w && shared
+                && static `elem` [vanilla, profiling]
+                && static `elem` ways && w `elem` ways
+             then static
+             else w
+
+-- | Parse the file name of a make stamp, returning its way.
+parseMakeStamp :: Parsec.Parsec String () Way
+parseMakeStamp = Parsec.string makeStampPrefix *> parseWaySuffix vanilla
+
+-- | Compile all Haskell modules of a context with @ghc --make@, and write
+-- the make stamp of the context. See Note [GHC make mode].
+buildWithGhcMake :: [(Resource, Int)] -> FilePath -> Action ()
+buildWithGhcMake rs stamp = do
+    root <- buildRoot
+    BuildPath _ stage pkgpath way
+        <- parsePath (parseBuildPath root parseMakeStamp)
+                     "<ghc --make stamp path parser>" stamp
+    let ctx = Context stage (unsafeFindPackageByPath pkgpath) way Inplace
+    srcs <- hsSources ctx
+    need =<< makeModeSources ctx
+
+    unless (null srcs) $ do
+        bPath <- buildPath ctx
+        need =<< makeModeDependencies [bPath] ctx
+        allowInterfaces way
+        withJobServerToken $ buildWithResources rs $
+            target ctx (Ghc CompileHs stage) srcs [stamp]
+    writeMakeStamp stamp
+
+-- | The Haskell sources and generated files needed to compile a context with
+-- @ghc --make@.
+makeModeSources :: Context -> Action [FilePath]
+makeModeSources ctx = do
+    srcs <- hsSources ctx
+    gens <- interpretInContext ctx generatedDependencies
+    -- See #24737 and 'compileHsObjectAndHi'.
+    conf <- if isLibrary (C.package ctx) then (:[]) <$> pkgConfFile ctx else return []
+    return $ srcs ++ gens ++ conf
+
+-- | Everything else that is needed to compile a context with @ghc --make@
+-- according to its @.dependencies@ file, except for the interface files in the
+-- given build directories: these are produced by the same GHC invocation.
+makeModeDependencies :: [FilePath] -> Context -> Action [FilePath]
+makeModeDependencies ownBuildPaths ctx = do
+    let way = C.way ctx
+    ctxPath  <- contextPath ctx
+    depLines <- map words . lines <$> readFile' (ctxPath -/- ".dependencies")
+    let wayObject f  = takeExtension f `elem` [ '.' : osuf way, '.' : obootsuf way ]
+        ownInterface f = any (`isSuffixOf` f) ["hi", "hi-boot"]
+                      && any (\p -> (p ++ "/") `isPrefixOf` f) ownBuildPaths
+        wayLines = [ l | l@(obj : _) <- depLines, wayObject obj ]
+        -- Over-approximate if the way is not one of the library ways
+        -- that the dependencies were computed for.
+        relevant = if null wayLines then depLines else wayLines
+    return $ nubOrd [ d | (_ : ds) <- relevant, d <- ds, not (ownInterface d) ]
+
+-- | GHC reads more interface files than we know about, see 'compileHsObjectAndHi'.
+allowInterfaces :: Way -> Action ()
+allowInterfaces way = trackAllow [ "**/*." ++ hisuf     way
+                                 , "**/*." ++ hibootsuf way ]
+
+-- | Make sure dependents rerun (cheaply) whenever @ghc --make@ has run.
+writeMakeStamp :: FilePath -> Action ()
+writeMakeStamp stamp = do
+    time <- liftIO getCurrentTime
+    writeFileChanged stamp (show time)
 
 compileNonHsObject :: [(Resource, Int)] -> SourceLang -> FilePath -> Action ()
 compileNonHsObject rs lang path = do

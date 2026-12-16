@@ -100,6 +100,21 @@ Stage2 GHC.
 
 * `--skip-depends`: skips rebuilding Haskell module dependency files.
 
+* `--compile-mode={oneshot,make}`: choose how GHC is run to compile Haskell
+  modules. This is experimental, and only affects how things are built, not what
+  is built. The mode is remembered in the build root, like the flavour.
+
+    * `oneshot` (default): one `ghc -c` per module, scheduled by Hadrian.
+    * `make`: one `ghc --make` per package and way.
+
+  In `make` mode Hadrian acts as a jobserver (`-jsem`), so that all GHC
+  processes together compile at most `-j` modules at a time. Stages whose
+  compiler speaks an incompatible jobserver protocol (typically the boot
+  compiler) keep using `oneshot`. Arguments which depend on the input file of a
+  GHC invocation (`input` and `inputs` predicates) apply to all modules of a
+  package; use `OPTIONS_GHC` pragmas for per-module flags instead. See
+  Note [GHC make mode] in `src/Rules/Compile.hs` for details.
+
 * `--bignum={native,gmp}`: **Deprecated.** Use the `+native_bignum` flavour
   transformer instead (e.g. `--flavour=default+native_bignum`). When building for the
   JavaScript target, the native bignum backend is enabled automatically.

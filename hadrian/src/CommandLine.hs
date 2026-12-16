@@ -2,6 +2,7 @@ module CommandLine (
     optDescrs, cmdLineArgsMap, cmdFlavour, lookupFreeze1, lookupFreeze2, lookupSkipDepends,
     lookupBignum,
     cmdBignum, cmdProgressInfo, cmdCompleteSetting,
+    CompileMode (..), parseCompileMode, compileModeString, cmdCompileMode,
     cmdDocsArgs, cmdUnitIdHash, lookupBuildRoot, TestArgs(..), TestSpeed(..), defaultTestArgs,
     cmdPrefix, cmdChangelogVersion, DocArgs(..), defaultDocArgs
     ) where
@@ -10,15 +11,38 @@ import Data.Either
 import qualified Data.HashMap.Strict as Map
 import Data.List.Extra
 import Development.Shake hiding (Normal)
+import Development.Shake.Classes
 import Flavour (DocTargets, DocTarget(..))
 import Hadrian.Utilities hiding (buildRoot)
 import Settings.Parser
 import System.Console.GetOpt
 import System.Environment
 import qualified System.Directory as Directory
+import GHC.Generics (Generic)
 import Debug.Trace ( trace )
 
 import qualified Data.Set as Set
+
+-- | How Hadrian runs GHC to compile the Haskell modules of a package. This does
+-- not affect /what/ is built, which is the business of the flavour.
+-- See Note [GHC make mode] in "Rules.Compile".
+data CompileMode
+    = CompileOneShot -- ^ One @ghc -c@ per module.
+    | CompileMake    -- ^ One @ghc --make@ per package and way.
+    deriving (Bounded, Enum, Eq, Generic, Show)
+
+instance Binary   CompileMode
+instance Hashable CompileMode
+instance NFData   CompileMode
+
+-- | The name of a 'CompileMode' on the command line.
+compileModeString :: CompileMode -> String
+compileModeString = \case
+    CompileOneShot -> "oneshot"
+    CompileMake    -> "make"
+
+parseCompileMode :: String -> Maybe CompileMode
+parseCompileMode s = find ((== lower s) . compileModeString) [minBound ..]
 
 data TestSpeed = TestSlow | TestNormal | TestFast deriving (Show, Eq)
 
@@ -31,6 +55,7 @@ data CommandLineArgs = CommandLineArgs
     , skipDepends    :: Bool
     , unitIdHash     :: Bool
     , bignum         :: Maybe String
+    , compileMode    :: Maybe CompileMode
     , progressInfo   :: ProgressInfo
     , buildRoot      :: BuildRoot
     , testArgs       :: TestArgs
@@ -51,6 +76,7 @@ defaultCommandLineArgs = CommandLineArgs
     , skipDepends    = False
     , unitIdHash     = False
     , bignum         = Nothing
+    , compileMode    = Nothing
     , progressInfo   = Brief
     , buildRoot      = BuildRoot "_build"
     , testArgs       = defaultTestArgs
@@ -128,6 +154,12 @@ readFlavour ms = Right $ \flags -> flags { flavour = lower <$> ms }
 readBignum :: Maybe String -> Either String (CommandLineArgs -> CommandLineArgs)
 readBignum Nothing   = Right id
 readBignum (Just ms) = Right $ \flags -> flags { bignum = Just (lower ms) }
+
+readCompileMode :: String -> Either String (CommandLineArgs -> CommandLineArgs)
+readCompileMode s = case parseCompileMode s of
+    Just m  -> Right $ \flags -> flags { compileMode = Just m }
+    Nothing -> Left $ "Cannot parse compile-mode: " ++ s ++ " (expected one of "
+                   ++ intercalate ", " (map compileModeString [minBound ..]) ++ ")"
 
 readBuildRoot :: FilePath -> Either String (CommandLineArgs -> CommandLineArgs)
 readBuildRoot ms =
@@ -292,6 +324,8 @@ optDescrs =
       "Skip rebuilding dependency information."
     , Option [] ["bignum"] (OptArg readBignum "BACKEND")
       "Select bignum backend: native, gmp (default)."
+    , Option [] ["compile-mode"] (ReqArg readCompileMode "MODE")
+      "How to run GHC on Haskell modules: oneshot (default) or make."
     , Option [] ["progress-info"] (ReqArg readProgressInfo "STYLE")
       "Progress info style (None, Brief, Normal or Unicorn)."
     , Option [] ["docs"] (ReqArg readDocsArg "TARGET")
@@ -414,6 +448,11 @@ cmdUnitIdHash = unitIdHash <$> cmdLineArgs
 
 cmdBignum :: Action (Maybe String)
 cmdBignum = bignum <$> cmdLineArgs
+
+-- | The @--compile-mode@ given on the command line, if any. Use
+-- 'Settings.getCompileMode' to take the persisted mode into account.
+cmdCompileMode :: Action (Maybe CompileMode)
+cmdCompileMode = compileMode <$> cmdLineArgs
 
 cmdProgressInfo :: Action ProgressInfo
 cmdProgressInfo = progressInfo <$> cmdLineArgs
