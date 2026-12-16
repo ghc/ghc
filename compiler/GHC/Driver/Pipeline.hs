@@ -883,7 +883,7 @@ hscPipeline :: P m => PipeEnv -> (HscEnv, ModSummary, HscRecompStatus) -> m (Mod
 hscPipeline pipe_env (hsc_env_with_plugins, mod_sum, hsc_recomp_status) = do
   case hsc_recomp_status of
     HscUpToDate iface mb_linkable -> return (iface, mb_linkable)
-    HscRecompNeeded mb_old_hash ->
+    HscRecompNeeded mb_old_hash _ ->
       MC.mask $ \ restore -> do
         (tc_result@(FrontendTypecheck tc_gbl), warnings) <-
           restore $ use (T_Hsc hsc_env_with_plugins mod_sum)

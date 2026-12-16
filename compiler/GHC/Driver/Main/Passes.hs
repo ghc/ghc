@@ -586,7 +586,7 @@ hscRecompStatus
     case recomp_if_result of
       OutOfDateItem reason mb_checked_iface -> do
         msg $ NeedsRecompile reason
-        return $ HscRecompNeeded $ fmap mi_iface_hash mb_checked_iface
+        return $ HscRecompNeeded (fmap mi_iface_hash mb_checked_iface) reason
       UpToDateItem checked_iface -> do
         let lcl_dflags = ms_hspp_opts mod_summary
         if | not (backendGeneratesCode (backend lcl_dflags)) -> do
@@ -669,7 +669,7 @@ hscRecompStatus
                    return $ HscUpToDate checked_iface linkable
                  OutOfDateItem reason _ -> do
                    msg $ NeedsRecompile reason
-                   return $ HscRecompNeeded $ Just $ mi_iface_hash $ checked_iface
+                   return $ HscRecompNeeded (Just $ mi_iface_hash $ checked_iface) reason
 
 -- | Prefer requires both arguments to be up-to-date.
 -- but prefers to use the second argument.

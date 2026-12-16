@@ -70,6 +70,7 @@ import GHC.Unit.Module.ModIface
 import GHC.Unit.Module.ModSummary
 import GHC.Unit.Module.Warnings
 import GHC.Unit.Module.Deps
+import GHC.Unit.Module.Status
 
 import Control.Monad
 import Control.Monad.Trans.State
@@ -154,21 +155,9 @@ instance Outputable a => Outputable (MaybeValidated a) where
 outOfDateItemBecause :: RecompReason -> Maybe a -> MaybeValidated a
 outOfDateItemBecause reason item = OutOfDateItem (RecompBecause reason) item
 
-data CompileReason
-  -- | The .hs file has been touched, or the .o/.hi file does not exist
-  = MustCompile
-  -- | The .o/.hi files are up to date, but something else has changed
-  -- to force recompilation; the String says what (one-line summary)
-  | RecompBecause !RecompReason
-   deriving (Eq)
-
 instance Outputable RecompileRequired where
   ppr UpToDate = text "UpToDate"
   ppr (NeedsRecompile reason) = ppr reason
-
-instance Outputable CompileReason where
-  ppr MustCompile = text "MustCompile"
-  ppr (RecompBecause r) = text "RecompBecause" <+> ppr r
 
 instance Semigroup RecompileRequired where
   UpToDate <> r = r
@@ -176,77 +165,6 @@ instance Semigroup RecompileRequired where
 
 instance Monoid RecompileRequired where
   mempty = UpToDate
-
-data RecompReason
-  = UnitDepRemoved (ImportLevel, UnitId)
-  | ModulePackageChanged FastString
-  | SourceFileChanged
-  | NoSelfRecompInfo
-  | ThisUnitIdChanged
-  | ImpurePlugin
-  | PluginsChanged
-  | PluginFingerprintChanged
-  | ModuleInstChanged
-  | HieMissing
-  | HieOutdated
-  | SigsMergeChanged
-  | ModuleChanged ModuleName
-  | ModuleRemoved (ImportLevel, UnitId, ModuleName)
-  | ModuleAdded (ImportLevel, UnitId, ModuleName)
-  | ModuleChangedRaw ModuleName
-  | ModuleChangedIface ModuleName
-  | ModuleChangedBytecode ModuleName
-  | FileChanged FilePath
-  | DirChanged FilePath
-  | CustomReason String
-  | FlagsChanged
-  | LinkFlagsChanged
-  | OptimFlagsChanged
-  | HpcFlagsChanged
-  | MissingBytecode
-  | MissingObjectFile
-  | MissingDynObjectFile
-  | MissingDynHiFile
-  | MismatchedDynHiFile
-  | ObjectsChanged
-  | LibraryChanged
-  deriving (Eq)
-
-
-instance Outputable RecompReason where
-  ppr = \case
-    UnitDepRemoved (_lvl, uid) -> ppr uid <+> text "removed"
-    ModulePackageChanged s   -> ftext s <+> text "package changed"
-    SourceFileChanged        -> text "Source file changed"
-    NoSelfRecompInfo         -> text "Old interface lacks recompilation info"
-    ThisUnitIdChanged        -> text "-this-unit-id changed"
-    ImpurePlugin             -> text "Impure plugin forced recompilation"
-    PluginsChanged           -> text "Plugins changed"
-    PluginFingerprintChanged -> text "Plugin fingerprint changed"
-    ModuleInstChanged        -> text "Implementing module changed"
-    HieMissing               -> text "HIE file is missing"
-    HieOutdated              -> text "HIE file is out of date"
-    SigsMergeChanged         -> text "Signatures to merge in changed"
-    ModuleChanged m          -> ppr m <+> text "changed"
-    ModuleChangedRaw m       -> ppr m <+> text "changed (raw)"
-    ModuleChangedIface m     -> ppr m <+> text "changed (interface)"
-    ModuleChangedBytecode m     -> ppr m <+> text "changed (bytecode)"
-    ModuleRemoved (_st, _uid, m)   -> ppr m <+> text "removed"
-    ModuleAdded (_st, _uid, m)     -> ppr m <+> text "added"
-    FileChanged fp           -> text fp <+> text "changed"
-    DirChanged dp            -> text "Contents of" <+> text dp <+> text "changed"
-    CustomReason s           -> text s
-    FlagsChanged             -> text "Flags changed"
-    LinkFlagsChanged         -> text "Flags changed"
-    OptimFlagsChanged        -> text "Optimisation flags changed"
-    HpcFlagsChanged          -> text "HPC flags changed"
-    MissingBytecode          -> text "Missing bytecode"
-    MissingObjectFile        -> text "Missing object file"
-    MissingDynObjectFile     -> text "Missing dynamic object file"
-    MissingDynHiFile         -> text "Missing dynamic interface file"
-    MismatchedDynHiFile     -> text "Mismatched dynamic interface file"
-    ObjectsChanged          -> text "Objects changed"
-    LibraryChanged          -> text "Library changed"
 
 recompileRequired :: RecompileRequired -> Bool
 recompileRequired UpToDate = False
