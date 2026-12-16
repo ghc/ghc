@@ -66,6 +66,7 @@ executable hadrian
                        , Hadrian.Oracles.Path
                        , Hadrian.Oracles.TextFile
                        , Hadrian.Package
+                       , Hadrian.Semaphore
                        , Hadrian.Target
                        , Hadrian.Utilities
                        , Oracles.Flag
@@ -172,6 +173,7 @@ executable hadrian
                        , base16-bytestring    >= 0.1.1 && < 1.1.0.0
                        , ghc-platform
                        , ghc-toolchain
+                       , semaphore-compat     >= 2.0     && < 2.1
     ghc-options:       -Wall
                        -Wincomplete-record-updates
                        -Wredundant-constraints

@@ -10,6 +10,9 @@ import System.Exit
 import System.Environment
 import Control.Exception
 import Data.IORef
+import GHC.Conc (getNumProcessors)
+
+import Hadrian.Semaphore
 
 import qualified Base
 import qualified CommandLine
@@ -133,7 +136,20 @@ main = do
     -- isn't exposed to the user) to the exception handler, which uses the
     -- verbosity and colour information to decide how much of the error to display.
     shake_opts_var <- newIORef options
-    handleShakeException shake_opts_var $ shakeArgsOptionsWith options CommandLine.optDescrs $ \shake_opts _ targets -> do
+    -- The jobserver used by @ghc --make@, see Note [GHC make mode] in
+    -- "Rules.Compile". Its system semaphore is created lazily on first use.
+    job_server_var <- newIORef Nothing
+    let destroy_job_server = readIORef job_server_var >>= mapM_ destroyJobServer
+    flip finally destroy_job_server $
+      handleShakeException shake_opts_var $ shakeArgsOptionsWith options CommandLine.optDescrs $ \shake_opts0 _ targets -> do
+        tokens <- case shakeThreads shake_opts0 of
+                    0 -> getNumProcessors
+                    n -> return n
+        job_server <- newJobServer tokens
+        writeIORef job_server_var (Just job_server)
+        let shake_opts = shake_opts0
+              { shakeExtra = insertExtra (JobServerSetting (Just job_server))
+                                         (shakeExtra shake_opts0) }
         writeIORef  shake_opts_var shake_opts
         let targets' = filter (not . null) $ removeKVs targets
         Environment.setupEnvironment

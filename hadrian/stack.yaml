@@ -1,7 +1,8 @@
 # This is a Stack project-level configuration file. It allows Stack to build the
 # project packages described by hadrian.cabal,
-# ../utils/ghc-toolchain/ghc-toolchain.cabal and
-# ../libraries/ghc-platform/ghc-platform.cabal.
+# ../utils/ghc-toolchain/ghc-toolchain.cabal,
+# ../libraries/ghc-platform/ghc-platform.cabal and
+# ../libraries/semaphore-compat/semaphore-compat.cabal.
 #
 # When Stack has been configured to build GHC from source (that is,
 # compiler: ghc-git-<commit>-<flavour>), unless another snapshot is specified,
@@ -16,6 +17,7 @@ packages:
 - '.'
 - '../utils/ghc-toolchain'
 - '../libraries/ghc-platform'
+- '../libraries/semaphore-compat'
 
 nix:
   enable: false

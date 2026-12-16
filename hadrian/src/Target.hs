@@ -13,6 +13,7 @@ import Hadrian.Target hiding (Target)
 
 import Builder
 import Context
+import Hadrian.Semaphore (isJobServerArg)
 
 type Target = H.Target Context Builder
 
@@ -23,7 +24,7 @@ type Target = H.Target Context Builder
 trackArgument :: Target -> String -> Bool
 trackArgument target arg = case builder target of
     Make _    -> not $ threadArg arg
-    Ghc _ _   -> not $ verbosityArg arg || diagnosticsColorArg arg
+    Ghc _ _   -> not $ verbosityArg arg || diagnosticsColorArg arg || isJobServerArg arg
     Cabal _ _ -> not $ verbosityArg arg || cabal_configure_ignore arg
     _         -> True
   where
