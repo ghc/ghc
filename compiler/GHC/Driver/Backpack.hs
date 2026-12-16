@@ -27,7 +27,7 @@ import GHC.Driver.Config.Diagnostic
 import GHC.Driver.Monad
 import GHC.Driver.Session
 import GHC.Driver.Ppr
-import GHC.Driver.Messager ( Messager(..), showModuleIndex )
+import GHC.Driver.Messager ( showModuleIndex, backpackProgressMsg, mkBackpackMsg )
 import GHC.Driver.Make
 import GHC.Driver.Env
 import GHC.Driver.Errors
@@ -42,7 +42,6 @@ import GHC.Rename.Names
 
 import GHC hiding (Failed, Succeeded)
 import GHC.Tc.Utils.Monad
-import GHC.Iface.Recomp
 
 import GHC.Types.SrcLoc
 import GHC.Types.SourceError
@@ -54,7 +53,6 @@ import GHC.Utils.Outputable
 import GHC.Utils.Fingerprint
 import GHC.Utils.Misc
 import GHC.Utils.Panic
-import GHC.Utils.Error
 import GHC.Utils.Logger
 
 import GHC.Unit
@@ -330,7 +328,7 @@ buildUnit session cid insts lunit = do
         dflags <- getDynFlags
         mod_graph <- hsunitModuleGraph False (unLoc lunit)
 
-        msg <- mkBackpackMsg
+        msg <- mkBackpackMsg <$> getBkpLevel
         ok <- load' noIfaceCache LoadAllTargets mkUnknownDiagnostic (Just msg) mod_graph
         when (failed ok) (liftIO $ exitWith (ExitFailure 1))
 
@@ -424,7 +422,7 @@ compileExe lunit = do
         compileInclude (length deps) (i, dep)
     withBkpExeSession deps_w_rns $ do
         mod_graph <- hsunitModuleGraph True (unLoc lunit)
-        msg <- mkBackpackMsg
+        msg <- mkBackpackMsg <$> getBkpLevel
         ok <- load' noIfaceCache LoadAllTargets mkUnknownDiagnostic (Just msg) mod_graph
         when (failed ok) (liftIO $ exitWith (ExitFailure 1))
 
@@ -572,48 +570,6 @@ initBkpM file bkp m =
 
 -- ----------------------------------------------------------------------------
 -- Messaging
-
--- | Print a compilation progress message, but with indentation according
--- to @level@ (for nested compilation).
-backpackProgressMsg :: Int -> Logger -> SDoc -> IO ()
-backpackProgressMsg level logger msg =
-    compilationProgressMsg logger $ text (replicate (level * 2) ' ') -- TODO: use GHC.Utils.Ppr.RStr
-                                    <> msg
-
--- | Creates a 'Messager' for Backpack compilation; this is basically
--- a carbon copy of 'batchMsg' but calling 'backpackProgressMsg', which
--- handles indentation.
-mkBackpackMsg :: BkpM Messager
-mkBackpackMsg = do
-    level <- getBkpLevel
-    return $ Messager $ \hsc_env mod_index recomp node ->
-      let dflags = hsc_dflags hsc_env
-          logger = hsc_logger hsc_env
-          state = hsc_units hsc_env
-          showMsg msg reason =
-            backpackProgressMsg level logger $ pprWithUnitState state $
-                showModuleIndex mod_index <>
-                msg <> showModMsg dflags node
-                    <> reason
-      in case node of
-        InstantiationNode _ _ ->
-          case recomp of
-            UpToDate
-              | verbosity (hsc_dflags hsc_env) >= 2 -> showMsg (text "Skipping  ") empty
-              | otherwise -> return ()
-            NeedsRecompile reason0 -> showMsg (text "Instantiating ") $ case reason0 of
-              MustCompile -> empty
-              RecompBecause reason -> text " [" <> pprWithUnitState state (ppr reason) <> text "]"
-        ModuleNode {} ->
-          case recomp of
-            UpToDate
-              | verbosity (hsc_dflags hsc_env) >= 2 -> showMsg (text "Skipping  ") empty
-              | otherwise -> return ()
-            NeedsRecompile reason0 -> showMsg (text "Compiling ") $ case reason0 of
-              MustCompile -> empty
-              RecompBecause reason -> text " [" <> pprWithUnitState state (ppr reason) <> text "]"
-        LinkNode _ _ -> showMsg (text "Linking ")  empty
-        UnitNode {} -> showMsg (text "Package ") empty
 
 -- | 'PprStyle' for Backpack messages; here we usually want the module to
 -- be qualified (so we can tell how it was instantiated.) But we try not

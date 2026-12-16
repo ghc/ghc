@@ -4,6 +4,9 @@ module GHC.Driver.Messager
   , batchMsg
   , batchMultiMsg
   , showModuleIndex
+  -- * Backpack
+  , backpackProgressMsg
+  , mkBackpackMsg
   ) where
 
 import GHC.Prelude
@@ -14,6 +17,7 @@ import GHC.Utils.Logger
 import GHC.Utils.Outputable
 import GHC.Utils.Error
 import GHC.Unit.State
+import GHC.Driver.DynFlags (verbosity)
 
 data Messager =
   Messager
@@ -76,3 +80,42 @@ showModuleIndex (i,n) = text "[" <> pad <> int i <> text " of " <> int n <> text
     -- compute the length of x > 0 in base 10
     len x = ceiling (logBase 10 (fromIntegral x+1) :: Float)
     pad = text (replicate (len n - len i) ' ') -- TODO: use GHC.Utils.Ppr.RStr
+
+-- | Print a compilation progress message, but with indentation according
+-- to @level@ (for nested compilation).
+backpackProgressMsg :: Int -> Logger -> SDoc -> IO ()
+backpackProgressMsg level logger msg =
+    compilationProgressMsg logger $ text (replicate (level * 2) ' ') -- TODO: use GHC.Utils.Ppr.RStr
+                                    <> msg
+-- | Creates a 'Messager' for Backpack compilation; this is basically
+-- a carbon copy of 'batchMsg' but calling 'backpackProgressMsg', which
+-- handles indentation.
+mkBackpackMsg :: Int -> Messager
+mkBackpackMsg level = Messager $ \hsc_env mod_index recomp node ->
+      let dflags = hsc_dflags hsc_env
+          logger = hsc_logger hsc_env
+          state = hsc_units hsc_env
+          showMsg msg reason =
+            backpackProgressMsg level logger $ pprWithUnitState state $
+                showModuleIndex mod_index <>
+                msg <> showModMsg dflags node
+                    <> reason
+      in case node of
+        InstantiationNode _ _ ->
+          case recomp of
+            UpToDate
+              | verbosity (hsc_dflags hsc_env) >= 2 -> showMsg (text "Skipping  ") empty
+              | otherwise -> return ()
+            NeedsRecompile reason0 -> showMsg (text "Instantiating ") $ case reason0 of
+              MustCompile -> empty
+              RecompBecause reason -> text " [" <> pprWithUnitState state (ppr reason) <> text "]"
+        ModuleNode {} ->
+          case recomp of
+            UpToDate
+              | verbosity (hsc_dflags hsc_env) >= 2 -> showMsg (text "Skipping  ") empty
+              | otherwise -> return ()
+            NeedsRecompile reason0 -> showMsg (text "Compiling ") $ case reason0 of
+              MustCompile -> empty
+              RecompBecause reason -> text " [" <> pprWithUnitState state (ppr reason) <> text "]"
+        LinkNode _ _ -> showMsg (text "Linking ")  empty
+        UnitNode {} -> showMsg (text "Package ") empty
