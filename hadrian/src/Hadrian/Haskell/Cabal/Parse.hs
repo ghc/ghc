@@ -65,7 +65,6 @@ import System.Directory (getCurrentDirectory)
 import qualified Distribution.InstalledPackageInfo as CP
 import Distribution.Simple.Utils (writeUTF8File)
 import Utilities
-import Packages
 
 
 -- | Parse the Cabal file of a given 'Package'. This operation is cached by the
@@ -172,18 +171,8 @@ configurePackage context@Context {..} = do
     stagePkgs <- stagePackages stage
 
 
-    -- Normally we will depend on Inplace package databases which enables
-    -- cross-package parallelism, but see #24436 for why we lineariese the build
-    -- of base and ghc-internal.
-    let forceBaseAfterGhcInternal dep =
-           if dep == ghcInternal && package == base
-              then Final
-              else iplace
-
-
-
     -- We'll need those packages in our package database.
-    deps <- sequence [ pkgConfFile (context { package = pkg, iplace = forceBaseAfterGhcInternal pkg })
+    deps <- sequence [ pkgConfFile (context { package = pkg })
                      | pkg <- depPkgs, pkg `elem` stagePkgs ]
     -- system-cxx-std-lib is magic.. it doesn't have a cabal file or source code, so we have
     -- to treat it specially as `pkgConfFile` uses `readPackageData` to compute the version.
