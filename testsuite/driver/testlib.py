@@ -330,10 +330,7 @@ def req_asm( name, opts):
 
 def req_th( name, opts ):
     """
-    Mark a test as requiring TemplateHaskell. In addition to having interpreter
-    support, currently this means that we don't run the test in the profasm when
-    when GHC is dynamically-linked since we can't load profiled objects in this
-    case.
+    Mark a test as requiring TemplateHaskell. 
     """
 
     # The JS target always supports TH, even in the stage1 compiler
@@ -343,9 +340,6 @@ def req_th( name, opts ):
         return normal;
 
     req_interp(name, opts);
-
-    if ghc_dynamic():
-        return _omit_ways(name, opts, [WayName('profasm'), WayName('profthreaded')])
 
 def req_plugins( name, opts ):
     """
