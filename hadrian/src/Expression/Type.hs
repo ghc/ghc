@@ -1,8 +1,6 @@
 module Expression.Type where
 
-import Data.Set (Set)
 import Context.Type
-import Way.Type
 
 import Builder
 import qualified Hadrian.Expression as H
@@ -12,8 +10,7 @@ import qualified Hadrian.Expression as H
 type Expr a = H.Expr Context Builder a
 
 -- | The following expressions are used throughout the build system for
--- specifying conditions ('Predicate'), lists of arguments ('Args'), 'Ways'
+-- specifying conditions ('Predicate'), lists of arguments ('Args')
 -- and 'Packages'.
 type Predicate = H.Predicate Context Builder
 type Args      = H.Args      Context Builder
-type Ways      = Expr (Set Way)

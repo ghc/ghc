@@ -9,11 +9,11 @@ import qualified Data.Set as Set
 import Data.Set (Set)
 import Flavour
 import Context (getStage, getPackage)
-import Expression (Ways, expr)
+import Expression (Expr, expr)
 
 -- | Get the ways in which this package will be built.
 -- Note that the way in the current `Context` is ignored.
-getPackageWays :: Ways
+getPackageWays :: Expr (Set Way)
 getPackageWays = do
     stage <- getStage
     pkg <- getPackage

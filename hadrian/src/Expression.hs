@@ -2,7 +2,7 @@
 
 module Expression (
     -- * Expressions
-    Expr, Predicate, Args, Ways,
+    Expr, Predicate, Args,
 
     -- ** Construction and modification
     expr, exprIO, arg, remove, cabalFlag,
