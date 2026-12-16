@@ -126,3 +126,5 @@ test('T27005', [], multimod_compile_and_run, ['T27005', '-O'])
 test('T27705', [extra_hc_opts('+RTS -M500M -RTS')], multimod_compile_and_run,
      ['T27705', '-O2 -fexpose-all-unfoldings'])
 test('T28333', [extra_files(['T28333_A.hs', 'T28333_B.hs'])], multimod_compile_and_run, ['T28333', '-O'])
+test('T22439r', [extra_files(['T22439r_A.hs'])], multimod_compile_and_run, ['T22439r', '-O'])
+test('T22439t', normal, compile_and_run, ['-O'])

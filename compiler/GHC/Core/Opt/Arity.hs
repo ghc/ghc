@@ -90,8 +90,6 @@ import GHC.Utils.Outputable
 import GHC.Utils.Panic
 import GHC.Utils.Misc
 
-import Data.List.NonEmpty ( nonEmpty )
-import qualified Data.List.NonEmpty as NE
 
 {-
 ************************************************************************
@@ -429,6 +427,24 @@ discover the limit if and when we actually eta-expand.  For the same reason,
     to \.T, and `exprBotStrictness_maybe` returns Nothing: we simply don't
     treat the expression as bottoming.  Test T22439s.
 
+(AT3) `idArityType` does /not/ trim.  Suppose `F` is a type family, with
+    F Int = Int -> Int, and consider the local function
+        go :: [Int] -> F Int          -- Demand signature <1L><L>b
+        go []     = (\y. error "urk") |> co
+        go (_:ns) = go ns
+    The type of `go` has only one visible arrow, but demand analysis gives it
+    a signature with two demands: `go` diverges when applied to two arguments.
+    So the ArityType of `go` is \??.⊥.  That is fine; an ArityType is not
+    limited by the visible arrows of the type, and the consumers that care do
+    the trimming, as in `findRhsArity` and (AT2).
+
+    `idArityType` uses the type of `go` only to get the one-shot info for
+    each lambda.  However, for a bottoming function it would be a disaster to
+    cut the lambdas down to the arrows visible in the type, and yet keep the
+    divergence, giving \?.⊥. That claims that (go xs) is bottom, and then we
+    would treat (go xs `seq` e) as bottom.  This is handled by the
+    `isDeadEndDiv` branch of `idArityType`; tests T22439r, T22439t.
+
 Historical note: long ago, we unconditionally switched to `topDiv` when we
 encountered a cast, but that is far too conservative: see #5475
 
@@ -585,7 +601,17 @@ this transformation.  So we try to limit it as much as possible:
 
  (1) Do NOT move a lambda outside a known-bottom case expression
        case undefined of { (a,b) -> \y -> e }
-     This showed up in #5557
+     This showed up in #5557.
+
+     The Simplifier discards the alternatives of a case whose scrutinee is
+     visibly bottom, giving (case undefined of {}); see Note [Trimming the
+     continuation for bottoming functions] in GHC.Core.Opt.Simplify.Iteration.
+     So `arityType` just returns a bottoming ArityType for a case with no
+     alternatives.  It does not test whether the scrutinee is bottom when
+     there /are/ alternatives: that is very rare, because `arityType` is
+     usually called on the output of the Simplifier; and it does not matter
+     much if we miss it, because of (2).  (We used to make such a test, but it
+     dates from the time before Core had empty case expressions.)
 
  (2) Do NOT move a lambda outside a case unless
      (a) The scrutinee is ok-for-speculation, or
@@ -1574,8 +1600,8 @@ exception) before the precise exception is thrown (#28333).
 So arity analysis takes care to preserve `exnDiv`:
 * `arityTypeBotSigs_maybe` uses the Divergence from the ArityType.
 * `andWithTail` combines Divergences with `lubDivergence`.
-* A case with a visibly-bottoming scrutinee gets the Divergence of the scrutinee,
-  e.g. (case raiseIO# e s of {}); see `arityType` and `cheapArityType`.
+* An empty case with a visibly-bottoming scrutinee gets the Divergence of the
+  scrutinee, e.g. (case raiseIO# e s of {}); see `arityType` and `cheapArityType`.
 
 However, arity analysis is not a precise-exception analysis, and there are gaps in
 which GHC may still turn a precise exception into an imprecise one (#28350).
@@ -1587,6 +1613,10 @@ In particular:
       give `f` the divergence of the alternatives, namely botDiv, but it
       should be exnDiv.  The demand analyser gets this right, using
       `exprMayThrowPreciseException` and `deferAfterPreciseException`.
+
+      The same happens if the scrutinee /certainly/ throws a precise
+      exception, but the case still has alternatives.  That is rare: see (1)
+      in Note [Dealing with bottom].
 
 (PE2) An empty case whose scrutinee is not visibly bottom
          case h (\_ s' -> raiseIO# exn s') m s of {}
@@ -1600,13 +1630,14 @@ In particular:
       then inlined, we get the empty case above, whose scrutinee is no
       longer visibly bottom.
 
-(PE3) A scrutinee that applies a bottoming function under a code tick, such
-      as an SCC
-         case (scc<foo> throwIt) e s of alts    -- throwIt has signature <L><L>x
+(PE3) An empty case whose scrutinee applies a bottoming function under a code
+      tick, such as an SCC
+         case (scc<foo> throwIt) e s of {}    -- throwIt has signature <L><L>x
       `exprIsDeadEnd` looks through all ticks, so it sees that the scrutinee
-      is bottom.  But `arityType` and `cheapArityType` give up on a code tick
-      around a function; see (ATE1) in Note [Arity of ticked expressions].
-      So they do not see the scrutinee's exnDiv, and we return botDiv.
+      is bottom; that is how the Simplifier comes to discard the alternatives.
+      But `arityType` and `cheapArityType` give up on a code tick around a
+      function; see (ATE1) in Note [Arity of ticked expressions].  So they do
+      not see the scrutinee's exnDiv, and we return botDiv.
 
 In all three cases demand analysis later computes the correct signature, so
 the gap is visible only if the signature from arity analysis survives, e.g.
@@ -1861,31 +1892,37 @@ arityType env (App fun arg )
         --      f x y = case x of { (a,b) -> e }
         -- The difference is observable using 'seq'
         --
-arityType env (Case scrut bndr _ altList)
-  | not $ exprIsDeadEndOrEmpty scrut (idType bndr), Just alts <- nonEmpty altList
-  = let env' = delInScope env bndr
-        arity_type_alt (Alt _con bndrs rhs) = arityType (delInScopeList env' bndrs) rhs
-        alts_type = foldr1 (andArityType env) (NE.map arity_type_alt alts)
-    in if
-      | not (pedanticBottoms env)  -- See (2) in Note [Dealing with bottom]
-      , myExprIsCheap env scrut (Just (idType bndr))
-       -> alts_type
+arityType env (Case scrut bndr _ alts)
+  | null alts
+  = -- There are no alternatives, so the expression is certainly bottom
+    -- Do not eta expand. See (1) in Note [Dealing with bottom]
+    case arityType env scrut of
+      at@(AT [] scrut_div)
+         | isDeadEndDiv scrut_div
+         -> at             -- Keep scrut_div: it might be exnDiv (#28333)
+                           -- e.g. (case raiseIO# e s of {})
+      _  -> botArityType   -- See (PE2), (PE3) in Note [Precise exceptions in arity analysis]
 
-      | exprOkForSpeculation scrut
-       -> alts_type
+  -- No test for a bottoming scrutinee when there are alternatives;
+  -- see (1) in Note [Dealing with bottom]
 
-      | otherwise            -- In the remaining cases we may not push
-       -> addWork alts_type -- evaluation of the scrutinee in
-      -- In all three cases we ignore the possibility that `scrut` might throw
-      -- a precise exception; see (PE1) in Note [Precise exceptions in arity analysis]
-  -- Otherwise the scrutinee is bottom, or there are no alternatives
-  -- Do not eta expand. See (1) in Note [Dealing with bottom]
-  | AT [] scrut_div <- arityType env scrut
-  , isDeadEndDiv scrut_div
-  = AT [] scrut_div    -- Keep scrut_div: it might be exnDiv (#28333)
-                       -- e.g. (case raiseIO# e s of {})
-  | otherwise
-  = botArityType       -- See (PE2), (PE3) in Note [Precise exceptions in arity analysis]
+  | not (pedanticBottoms env)  -- See (2) in Note [Dealing with bottom]
+  , myExprIsCheap env scrut (Just (idType bndr))
+  = alts_type
+
+  | exprOkForSpeculation scrut
+  = alts_type
+
+  | otherwise                -- In the remaining cases we may not push
+  = addWork alts_type        -- evaluation of the scrutinee in
+
+  -- In the last three cases we ignore the possibility that `scrut` might throw
+  -- a precise exception; see (PE1) in Note [Precise exceptions in arity analysis]
+  where
+    env' = delInScope env bndr
+    arity_type_alt (Alt _con bndrs rhs) = arityType (delInScopeList env' bndrs) rhs
+    alts_type = foldr (andArityType env) botArityType (map arity_type_alt alts)
+      -- botArityType is a unit for andArityType
 
 arityType env (Let (NonRec b rhs) e)
   = -- See Note [arityType for non-recursive let-bindings]
@@ -1915,20 +1952,31 @@ arityType _ _ = topArityType
 --------------------
 idArityType :: Id -> ArityType
 idArityType v
-  | strict_sig <- idDmdSig v
-  , (ds, div) <- splitDmdSig strict_sig
+  | (ds, div) <- splitDmdSig (idDmdSig v)
   , isDeadEndDiv div
-  = AT (takeList ds one_shots) div
+  = AT (takeList ds padded_one_shots) div
+       -- One lambda for each demand in the signature, even if the type
+       -- of `v` has fewer visible arrows; hence the padding.  Example:
+       --      v :: [Int] -> F Int    -- F is a type family; one visible arrow
+       --      v []     = (\y. error "urk") |> co     -- Signature <1L><L>b
+       --      v (_:ns) = v ns
+       -- We return \??.⊥, with two lambdas.  We must not trim to \?.⊥,
+       -- which would say that (v xs) is bottom!
+       -- See (AT3) in Note [Arity trimming]
 
   -- No isEmptyTy check here; see (BE2) in Note [Bottoming expressions]
 
   | otherwise
   = AT (take (idArity v) one_shots) topDiv
+       -- (idArity v) <= length one_shots, by (AIB1) in
+       -- Note [Arity invariants for bindings]
   where
-    id_ty = idType v
+    -- We use the type of `v` only to get one-shot info for the lambdas
+    one_shots :: [(Cost,OneShotInfo)]
+    one_shots = repeat IsCheap `zip` typeOneShots (idType v)
 
-    one_shots :: [(Cost,OneShotInfo)]  -- One-shot-ness derived from the type
-    one_shots = repeat IsCheap `zip` typeOneShots id_ty
+    padded_one_shots :: [(Cost,OneShotInfo)]  -- Infinite
+    padded_one_shots = one_shots ++ repeat (IsCheap, NoOneShotInfo)
 
 --------------------
 cheapArityType :: HasDebugCallStack => CoreExpr -> ArityType

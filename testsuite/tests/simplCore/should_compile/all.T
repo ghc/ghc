@@ -660,6 +660,7 @@ test('T22439i', normal, compile, ['-O'])
 test('T22439j', normal, compile, ['-O -fstatic-argument-transformation'])
 test('T22439k', [extra_files(['T22439k.hs'])], makefile_test, ['T22439k'])
 test('T22439l', normal, compile, ['-O'])
+test('T22439m', normal, compile, ['-O -Wno-overlapping-patterns'])
 # -dno-debug-output: suppress the (expected) Lint warning; see (NAL4) in
 # Note [No alternatives lint check] in GHC.Core.Lint
 test('T22439n', [extra_files(['T22439n_A.hs'])], multimod_compile, ['T22439n', '-v0 -O -dno-debug-output'])
@@ -667,3 +668,4 @@ test('T22439o', normal, compile, ['-O -fno-full-laziness'])
 test('T22439p', [extra_files(['T22439p.hs'])], makefile_test, ['T22439p'])
 test('T22439q', [extra_files(['T22439q.hs'])], makefile_test, ['T22439q'])
 test('T22439s', normal, compile, ['-O -dcore-lint'])
+test('T22439u', normal, compile, ['-O -dcore-lint'])
