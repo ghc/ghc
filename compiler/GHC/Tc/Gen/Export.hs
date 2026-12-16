@@ -751,7 +751,9 @@ exports_from_avail (Just rdr_items) rdr_env imports this_mod
       = fmap catMaybes
       $ mapM (aggregate_single . extract_name)
       $ NE.groupBy (\(n1, _, _) (n2, _, _) -> n1 == n2)
-      $ sortBy (\(n1, _, _) (n2, _, _) -> n1 `compare` n2) export_warn_spans
+        -- Use stableNameCmp rather than the Ord instance: the order ends up in
+        -- the interface file, so it must not depend on uniques.
+      $ sortBy (\(n1, _, _) (n2, _, _) -> n1 `stableNameCmp` n2) export_warn_spans
       where
         extract_name :: NE.NonEmpty (Name, WarningTxt GhcRn, SrcSpan)
                      -> (Name, NE.NonEmpty (WarningTxt GhcRn, SrcSpan))
