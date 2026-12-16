@@ -26,9 +26,8 @@ def rts_way_combinations():
     return combinations
 
 def _variant_combinations():
-    # The ways of the RTS's variants: every combination of units, except
-    # profiled dynamic ones, which aren't built.
-    return [units for units in rts_way_combinations() if not ("p" in units and "dyn" in units)]
+    # The ways of the RTS's variants: every combination of units.
+    return rts_way_combinations()
 
 def _setting_name(units):
     return "rts-way-" + "_".join(units)

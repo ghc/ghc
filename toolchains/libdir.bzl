@@ -84,6 +84,7 @@ def _installed_packages(ctx: AnalysisContext) -> (list, list, list):
     static = _libraries(ctx, lambda info: info.info.get(LinkStyle("static")))
     shared = _libraries(ctx, lambda info: info.info.get(LinkStyle("shared")))
     profiled = _libraries(ctx, lambda info: info.prof_info.get(LinkStyle("static"))) if ctx.attrs.profiled else {}
+    profiled_shared = _libraries(ctx, lambda info: info.prof_info.get(LinkStyle("shared"))) if ctx.attrs.profiled else {}
     linked_with = {}
     for dep in ctx.attrs.packages:
         info = dep.get(HaskellLinkInfo)
@@ -128,6 +129,13 @@ def _installed_packages(ctx: AnalysisContext) -> (list, list, list):
             # A profiled library's import dirs include its unprofiled
             # splice variant's, which the unprofiled library has too.
             import_dirs += [d for d in profiled[id].import_dirs if d not in import_dirs]
+        if id in profiled_shared:
+            prof_so = profiled_shared[id].libs[0]
+            libraries[prof_so.basename] = prof_so
+            libraries["lib{}_p-ghc{}.so".format(name, GHC_VERSION)] = prof_so
+            # Its .p_dyn_hi interfaces are in the same directory as the
+            # profiled library's .p_hi interfaces, because both come from one
+            # -dynamic-too compile.
         library_dir = ctx.actions.symlinked_dir("installed/" + id, libraries)
         packages.append({
             "db": lib.db,

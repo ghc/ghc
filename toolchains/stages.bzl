@@ -14,6 +14,10 @@ STAGES = ["stage0", "stage1", "stage2"]
 # a transition to it (a compiler of the next stage, say), and of those of a
 # package of the stage alone. What is built at stage0 by being named on the
 # command line has the command line's modes (-m).
+#
+# prof and shared together link profiled programs dynamically, which needs
+# the Haskell toolchain's profiled_shared. Only the toolchains of stage1 and
+# later have that (see BUCK), so stage0 can't have both modes.
 _DEFAULT_STAGE_MODES = {
     "stage0": "opt, static",
     "stage1": "opt, shared",
@@ -35,8 +39,10 @@ def stage_modes(stage):
     unknown = [m for m in modes if m not in _MODES]
     optimisation = [m for m in modes if m in ("dev", "opt")]
     linking = [m for m in modes if m in ("static", "shared")]
-    if unknown or len(optimisation) != 1 or len(linking) > 1 or ("prof" in modes and "shared" in modes):
-        fail("ghc.{} = {}: expected dev or opt, optionally static or shared, and optionally prof (not with shared)".format(stage, config))
+    if unknown or len(optimisation) != 1 or len(linking) > 1:
+        fail("ghc.{} = {}: expected dev or opt, optionally static or shared, and optionally prof".format(stage, config))
+    if stage == STAGES[0] and "prof" in modes and "shared" in modes:
+        fail("ghc.{} = {}: prof with shared needs profiled shared libraries, which stage0 doesn't build".format(stage, config))
     return [_MODES[m] for m in modes]
 
 # The optimisation of the GHCs that the later stages build (the ghc library
@@ -60,12 +66,16 @@ def stage2_compiler_flags():
     ))
 
 def stage_links_shared(stage):
-    """Whether `stage`'s build mode links programs shared (as buck2/haskell.bzl
-    does): the GHC of the next stage, say."""
+    """Whether `stage`'s build mode links programs shared, as
+    _BUILD_MODE_LINK_STYLE in buck2/haskell.bzl decides: the GHC of the next
+    stage, say. An explicit static or shared decides. Otherwise prof and opt
+    link statically, and dev links shared."""
     modes = stage_modes(stage)
+    if _MODES["shared"] in modes:
+        return True
     if _MODES["static"] in modes or _MODES["prof"] in modes:
         return False
-    return _MODES["shared"] in modes or _MODES["dev"] in modes
+    return _MODES["dev"] in modes
 
 # The stage whose libraries are installed in the libdir of the next stage's
 # GHC: the stage1 libraries, in the stage2 GHC's libdir. The libdir has
