@@ -45,6 +45,7 @@ data ContextData = ContextData
     , modules            :: [String]
     , otherModules       :: [String]
     , reexportModules    :: [String]
+      -- ^ In the format of GHC's @-reexported-module@ flag: @A@ or @A as B@.
     , srcDirs            :: [String]
     , depIds             :: [String]
     , depNames           :: [String]

@@ -85,7 +85,8 @@ multiSetup pkg_s = do
       srcs <- hsSources c
       gens <- interpretInContext c generatedDependencies
       need (srcs ++ gens)
-      let rexp m = ["-reexported-module", m]
+      -- Quote "A as B", as arguments in response files are separated by spaces.
+      let rexp m = ["-reexported-module", if ' ' `elem` m then show m else m]
       let hidir = root </> "interfaces" </> pkgPath p
       ghcVersion <- ghcVersionStage stage0InTree
       let ghc_wired_in = readVersion ghcVersion < makeVersion [9,8,1]

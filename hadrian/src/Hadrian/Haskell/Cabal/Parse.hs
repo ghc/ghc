@@ -101,13 +101,13 @@ parsePackageData pkg = do
 parseCabalPkgId :: FilePath -> IO String
 parseCabalPkgId file = C.display . C.package . C.packageDescription <$> C.readGenericPackageDescription C.silent Nothing (C.makeSymbolicPath file)
 
-biModules :: C.PackageDescription -> (C.BuildInfo, [C.ModuleName], Maybe [C.ModuleName], Maybe (C.ModuleName, String))
+biModules :: C.PackageDescription -> (C.BuildInfo, [C.ModuleName], Maybe [C.ModuleReexport], Maybe (C.ModuleName, String))
 biModules pd = go [ comp | comp@(bi,_,_,_) <-
                              (map libBiModules . maybeToList $ C.library pd) ++
                              (map exeBiModules               $ C.executables pd)
                          , C.buildable bi ]
   where
-    libBiModules lib = (C.libBuildInfo lib, C.explicitLibModules lib, Just (map C.moduleReexportName (C.reexportedModules lib)),  Nothing)
+    libBiModules lib = (C.libBuildInfo lib, C.explicitLibModules lib, Just (C.reexportedModules lib),  Nothing)
     exeBiModules exe = (C.buildInfo exe,
                        -- If "main-is: ..." is not a .hs or .lhs file, do not
                        -- inject "Main" into the modules.  This does not respect
@@ -301,6 +301,14 @@ resolveContextData context@Context {..} = do
 
         (buildInfo, modules, rexport_modules, mainIs) = biModules (C.localPkgDescr lbi')
 
+        reexportSpec :: C.ModuleReexport -> String
+        reexportSpec r
+          | orig == new = C.display new
+          | otherwise   = C.display orig ++ " as " ++ C.display new
+          where
+            orig = C.moduleReexportOriginalName r
+            new  = C.moduleReexportName r
+
         classifyMain :: FilePath -> MainSourceType
         classifyMain fp
           | takeExtension fp `elem` [".hs", ".lhs"] = HsMain
@@ -315,7 +323,7 @@ resolveContextData context@Context {..} = do
           , mainIs          = main_src
           , modules         = map C.display modules
           , otherModules    = map C.display $ C.otherModules buildInfo
-          , reexportModules = map C.display (concat rexport_modules)
+          , reexportModules = map reexportSpec (concat rexport_modules)
           , srcDirs         =
                               map C.getSymbolicPath
                                   (C.hsSourceDirs buildInfo)
