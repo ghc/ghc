@@ -1,4 +1,10 @@
-module GHC.Driver.Messager (Messager, oneShotMsg, batchMsg, batchMultiMsg, showModuleIndex) where
+module GHC.Driver.Messager
+  ( Messager(..)
+  , oneShotMsg
+  , batchMsg
+  , batchMultiMsg
+  , showModuleIndex
+  ) where
 
 import GHC.Prelude
 import GHC.Driver.Env
@@ -9,7 +15,13 @@ import GHC.Utils.Outputable
 import GHC.Utils.Error
 import GHC.Unit.State
 
-type Messager = HscEnv -> (Int,Int) -> RecompileRequired -> ModuleGraphNode -> IO ()
+data Messager =
+  Messager
+  { messageStart :: StartMessage (IO ())
+  }
+
+type StartMessage a = HscEnv -> (Int,Int) -> RecompileRequired -> ModuleGraphNode -> a
+
 
 --------------------------------------------------------------
 -- Progress displayers.
@@ -22,11 +34,11 @@ oneShotMsg logger recomp =
         NeedsRecompile _ -> return ()
 
 batchMsg :: Messager
-batchMsg = batchMsgWith (\_ _ _ _ -> empty)
+batchMsg = Messager $ batchMsgWith (\_ _ _ _ -> empty)
 batchMultiMsg :: Messager
-batchMultiMsg = batchMsgWith (\_ _ _ node -> brackets (ppr (mgNodeUnitId node)))
+batchMultiMsg = Messager $ batchMsgWith (\_ _ _ node -> brackets (ppr (mgNodeUnitId node)))
 
-batchMsgWith :: (HscEnv -> (Int, Int) -> RecompileRequired -> ModuleGraphNode -> SDoc) -> Messager
+batchMsgWith :: StartMessage SDoc -> StartMessage (IO ())
 batchMsgWith extra hsc_env_start mod_index recomp node =
       case recomp of
         UpToDate

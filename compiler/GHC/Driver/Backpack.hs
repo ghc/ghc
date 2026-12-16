@@ -27,7 +27,7 @@ import GHC.Driver.Config.Diagnostic
 import GHC.Driver.Monad
 import GHC.Driver.Session
 import GHC.Driver.Ppr
-import GHC.Driver.Messager ( Messager, showModuleIndex )
+import GHC.Driver.Messager ( Messager(..), showModuleIndex )
 import GHC.Driver.Make
 import GHC.Driver.Env
 import GHC.Driver.Errors
@@ -586,7 +586,7 @@ backpackProgressMsg level logger msg =
 mkBackpackMsg :: BkpM Messager
 mkBackpackMsg = do
     level <- getBkpLevel
-    return $ \hsc_env mod_index recomp node ->
+    return $ Messager $ \hsc_env mod_index recomp node ->
       let dflags = hsc_dflags hsc_env
           logger = hsc_logger hsc_env
           state = hsc_units hsc_env

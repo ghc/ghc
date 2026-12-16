@@ -20,7 +20,7 @@
 :;#  3. The line endings are LF-only, to make this POSIX-compliant.
 
 :;# The POSIX part. Ignored on Windows as it starts with ':'.
-:; TERM=dumb CABFLAGS=-v0 TOOL_OUTPUT=$HIE_BIOS_OUTPUT exec "$PWD/hadrian/build-cabal" tool:"$1" -q --build-root=.hie-bios --flavour=ghc-in-ghci -j
+:; TERM=dumb CABFLAGS=-v0 TOOL_OUTPUT=$HIE_BIOS_OUTPUT exec "$PWD/hadrian/build-cabal" tool:"$1" -q --build-root=.hie-bios --flavour=ghc-in-ghci
 
 :;# The Windows part. Ignored on POSIX, because the above command execs.
 @echo off

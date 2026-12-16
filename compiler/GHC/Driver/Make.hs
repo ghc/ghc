@@ -1240,7 +1240,7 @@ upsweep_inst :: HscEnv
              -> IO ()
 upsweep_inst hsc_env mHscMessage mod_index nmods uid iuid = do
         case mHscMessage of
-            Just hscMessage -> hscMessage hsc_env (mod_index, nmods) (NeedsRecompile MustCompile) (InstantiationNode uid iuid)
+            Just (Messager {messageStart = hscMessage}) -> hscMessage hsc_env (mod_index, nmods) (NeedsRecompile MustCompile) (InstantiationNode uid iuid)
             Nothing -> return ()
         runHsc hsc_env $ ioMsgMaybe $ hoistTcRnMessage $ tcRnCheckUnit hsc_env $ VirtUnit iuid
         pure ()
@@ -1623,7 +1623,7 @@ executeCompileNode k n !old_hmi hug mrehydrate_mods mni = do
     executeCompileNodeFixed :: HscEnv -> MakeEnv -> ModNodeKeyWithUid -> ModLocation -> IO (Maybe HomeModInfo)
     executeCompileNodeFixed hsc_env MakeEnv{me_diag_wrapper, me_messager} mod loc =
       wrapAction me_diag_wrapper hsc_env $ do
-        forM_ me_messager $ \hscMessage -> hscMessage hsc_env (k, n) UpToDate (ModuleNode [] (ModuleNodeFixed mod loc))
+        forM_ me_messager $ \(Messager {messageStart = hscMessage}) -> hscMessage hsc_env (k, n) UpToDate (ModuleNode [] (ModuleNodeFixed mod loc))
         read_result <- readIface (hsc_hooks hsc_env) (hsc_logger hsc_env) (hsc_dflags hsc_env) (hsc_NC hsc_env) (mnkToModule mod) (ml_hi_file loc)
         let sec = initSourceErrorContext (hsc_dflags hsc_env)
         case read_result of
@@ -1875,7 +1875,7 @@ executeLinkNode hug kn uid deps = do
   withCurrentUnit uid $ do
     MakeEnv{..} <- ask
     let dflags = hsc_dflags me_hsc_env
-        msg' = (\messager recomp -> messager me_hsc_env kn recomp (LinkNode deps uid))
+        msg' = (\(Messager {messageStart = messageStart}) recomp -> messageStart me_hsc_env kn recomp (LinkNode deps uid))
             <$> me_messager
 
     linkresult <-

@@ -46,7 +46,7 @@ module GHC.Driver.Main
     , initHscEnv
 
     -- * Compiling complete source files
-    , Messager, batchMsg, batchMultiMsg
+    , Messager(..), batchMsg, batchMultiMsg
     , HscBackendAction (..), HscRecompStatus (..)
     , initModDetails
     , initWholeCoreBindings
@@ -118,4 +118,4 @@ import GHC.Driver.Main.Passes
 import GHC.Driver.Main.Interactive
 
 import GHC.Driver.Env
-import GHC.Driver.Messager ( Messager, oneShotMsg, batchMsg, batchMultiMsg, showModuleIndex )
+import GHC.Driver.Messager ( Messager(..), oneShotMsg, batchMsg, batchMultiMsg, showModuleIndex )
