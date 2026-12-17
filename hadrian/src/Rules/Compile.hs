@@ -42,6 +42,7 @@ compilePackage rs = do
 
     -- See Note [Multiple home unit sessions]
     root -/- ("*/" ++ multiStampPrefix ++ "*") %> buildWithGhcMulti rs
+    root -/- ("**/build/" ++ multiUnitPrefix ++ "*") %> buildMultiUnitFile
     void $ addOracle $ \(MultiUnits key) -> uncurry computeMultiUnits key
 
     -- We match all file paths that look like:
@@ -436,33 +437,40 @@ buildWithGhcMulti rs stamp = do
     (stage, way) <- parsePath (parseMultiStamp root) "<ghc multi stamp path parser>" stamp
     pkgs <- multiUnits stage way
     let ctxs = [ Context stage pkg way Inplace | pkg <- pkgs ]
+        ghc  = Ghc CompileHs stage
     bPaths <- mapM buildPath ctxs
 
-    need . concat =<< forP ctxs makeModeSources
-    need . nubOrd . concat =<< forP ctxs (makeModeDependencies bPaths)
+    unitFiles <- mapM multiUnitFile ctxs
+    need unitFiles
+    sources <- forP ctxs makeModeSources
+    need $ concat sources
+    dependencies <- forP ctxs $ makeModeDependencies bPaths
+    need $ nubOrd $ concat dependencies
+    needBuilders [ghc]
     allowInterfaces way
 
-    units <- forM ctxs $ \ctx -> do
-        srcs     <- hsSources ctx
-        unitFile <- multiUnitFile ctx
-        let tgt = target ctx (Ghc CompileHs stage) srcs [unitFile]
-        -- Rerun this rule if the arguments change.
-        trackArgsHash tgt
-        (rtsArgs, args) <- splitRtsArgs <$> interpret tgt getArgs
-        -- N.B. GHC ignores RTS options in these files.
-        writeFileChanged unitFile $ escapeArgs (args ++ srcs)
-        return (rtsArgs, unitFile)
+    hasStamp   <- liftIO $ IO.doesFileExist stamp
+    newGhc     <- anyHasChanged . (:[]) =<< builderPath ghc
+    newUnits   <- mapM anyHasChanged $ zipWith3 (\u ss ds -> u : ss ++ ds)
+                                                unitFiles sources dependencies
+    let changed = [ pkg | (pkg, True) <- zip pkgs newUnits ]
+    outdated <- filterM (\ctx -> any (`elem` changed) . (C.package ctx :) . map C.package
+                                    <$> contextDependencies ctx) ctxs
+    let units | hasStamp && not newGhc && not (null changed) = outdated
+              | otherwise                                    = ctxs
 
+    unitArgs <- forM units $ \ctx -> do
+        (tgt, rtsArgs, args) <- multiUnitArgs ctx
+        return $ rtsArgs ++ filter (not . trackArgument tgt) args
     sem <- jobServerIdentifier
-    let ghc = Ghc CompileHs stage
-        sessionArgs = concat
+    files <- mapM multiUnitFile units
+    let sessionArgs = concat
             [ [ "--make", "-no-link" ]
             , maybe [] (\s -> ["-jsem", s]) sem
-            , concat $ nubOrd $ map fst units
-            , concat [ ["-unit", '@' : f] | (_, f) <- units ] ]
-    needBuilders [ghc]
-    putProgressInfo $ "| Run Ghc --make with " ++ show (length units)
-                   ++ " home units => " ++ stamp
+            , concat $ nubOrd unitArgs
+            , concat [ ["-unit", '@' : f] | f <- files ] ]
+    putProgressInfo $ "| Run Ghc --make with " ++ show (length units) ++ " of "
+                   ++ show (length ctxs) ++ " home units => " ++ stamp
     withJobServerToken $ quietly $ runBuilderWith ghc $ BuildInfo
         { buildArgs      = sessionArgs
         , buildInputs    = []
@@ -470,6 +478,34 @@ buildWithGhcMulti rs stamp = do
         , buildOptions   = []
         , buildResources = rs }
     writeMakeStamp stamp
+  where
+    anyHasChanged = fmap (not . null) . needHasChanged
+
+-- | Write the response file of a home unit, see 'multiUnitFile'.
+buildMultiUnitFile :: FilePath -> Action ()
+buildMultiUnitFile unitFile = do
+    root <- buildRoot
+    BuildPath _ stage pkgpath way
+        <- parsePath (parseBuildPath root parseMultiUnitFile)
+                     "<ghc multi unit file path parser>" unitFile
+    let ctx = Context stage (unsafeFindPackageByPath pkgpath) way Inplace
+    (tgt, _, args) <- multiUnitArgs ctx
+    -- Rerun this rule if the arguments change.
+    trackArgsHash tgt
+    -- Arguments which aren't tracked concern the whole session.
+    writeFileChanged unitFile $ escapeArgs $ filter (trackArgument tgt) args ++ Target.inputs tgt
+
+-- | The target which stands for a home unit in a multiple home unit session, its
+-- RTS options, and all other arguments except for the source files.
+--
+-- N.B. GHC ignores RTS options in response files of home units.
+multiUnitArgs :: Context -> Action (Target, [String], [String])
+multiUnitArgs ctx = do
+    srcs     <- hsSources ctx
+    unitFile <- multiUnitFile ctx
+    let tgt = target ctx (Ghc CompileHs (C.stage ctx)) srcs [unitFile]
+    (rtsArgs, args) <- splitRtsArgs <$> interpret tgt getArgs
+    return (tgt, rtsArgs, args)
 
 -- | Separate the RTS options (including @+RTS@ and @-RTS@) from other arguments.
 splitRtsArgs :: [String] -> ([String], [String])
@@ -509,6 +545,10 @@ makeModeWay ctx = do
 -- | Parse the file name of a make stamp, returning its way.
 parseMakeStamp :: Parsec.Parsec String () Way
 parseMakeStamp = Parsec.string makeStampPrefix *> parseWaySuffix vanilla
+
+-- | Parse the file name of a 'multiUnitFile', returning its way.
+parseMultiUnitFile :: Parsec.Parsec String () Way
+parseMultiUnitFile = Parsec.string multiUnitPrefix *> parseWaySuffix vanilla
 
 -- | Compile all Haskell modules of a context with @ghc --make@, and write
 -- the make stamp of the context. See Note [GHC make mode].

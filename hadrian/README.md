@@ -109,6 +109,8 @@ Stage2 GHC.
     * `multi`: one `ghc --make` per stage and way, with all packages above `base`
       as home units, so that GHC can schedule modules across packages. Note that
       this compiles all packages of a stage even if you only ask for one of them.
+      Incremental builds only pass those packages to GHC which have changed, or
+      depend on one that has.
 
   In the latter two modes Hadrian acts as a jobserver (`-jsem`), so that all GHC
   processes together compile at most `-j` modules at a time. Stages whose
