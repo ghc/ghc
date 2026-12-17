@@ -380,10 +380,6 @@ Observed> stg_marked_upd_frame_info Data
 Observed> stg_maskAsyncExceptionszh_ret_info Data
 Observed> stg_maskUninterruptiblezh_ret_info Data
 Observed> stg_maybe_gc_fail_ Code
-Observed> stg_maybe_gc_fail_n Code
-Observed> stg_maybe_gc_fail_noregs Code
-Observed> stg_maybe_gc_fail_p Code
-Observed> stg_maybe_gc_fail_pp Code
 Observed> stg_noDuplicate_info Data
 Observed> stg_overwritingClosure Code
 Observed> stg_overwritingClosureSize Code
@@ -754,3 +750,4 @@ WrongType> stg_yield_noregs (declared, observed): (Data, Code)
 WrongType> stg_yield_to_interpreter (declared, observed): (Data, Code)
 WrongType> stg_yieldzh (declared, observed): (Data, Code)
 WrongType> ticky_slow_call_unevald (declared, observed): (Code, Data)
+

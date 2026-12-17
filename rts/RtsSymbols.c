@@ -481,6 +481,7 @@ extern char **environ;
       SymI_HasProto(StgReturn)                                          \
       SymI_HasDataProto(ghc_hs_iface)                                       \
       SymI_HasDataProto(stg_gc_noregs)                                      \
+      SymI_HasProto(stg_maybe_gc_fail_noregs)                               \
       SymI_HasDataProto(stg_ret_v_info)                                     \
       SymI_HasDataProto(stg_ret_p_info)                                     \
       SymI_HasDataProto(stg_ret_n_info)                                     \
@@ -499,6 +500,9 @@ extern char **environ;
       SymI_HasDataProto(stg_ctoi_t7_info)                                   \
       SymI_HasDataProto(stg_ctoi_t8_info)                                   \
       SymI_HasDataProto(stg_primcall_info)                                  \
+      SymI_HasProto(stg_maybe_gc_fail_p)                                    \
+      SymI_HasProto(stg_maybe_gc_fail_pp)                                   \
+      SymI_HasProto(stg_maybe_gc_fail_n)                                    \
       SymI_HasDataProto(stg_gc_prim_p)                                      \
       SymI_HasDataProto(stg_gc_prim_pp)                                     \
       SymI_HasDataProto(stg_gc_prim_n)                                      \
