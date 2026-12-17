@@ -485,6 +485,13 @@ data DataCon
         dcOtherTheta :: ThetaType,  -- The other constraints in the data con's type
                                     -- other than those in the dcEqSpec
 
+        dcFullTheta :: ThetaType,   -- Cached value of all the constraints:
+                                    --    eqSpecPreds (dataConKindEqSpec dc ++ dcEqSpec)
+                                    --    ++ dcOtherTheta
+                                    -- See 'dataConTheta'.  Cached because it is
+                                    -- often tested for being empty; e.g. in
+                                    -- 'dataConCannotMatch'
+
         dcStupidTheta :: ThetaType,     -- The context of the data type declaration
                                         --      data Eq a => T a = ...
                                         -- or, rather, a "thinned" version thereof
@@ -1134,6 +1141,7 @@ mkDataCon name declared_infix prom_info
   = con
   where
     is_vanilla = null ex_tvs && null eq_spec && null theta
+    full_theta = eqSpecPreds (dataConKindEqSpec con ++ eq_spec) ++ theta
     str_marks' | not $ any isMarkedStrict str_marks = []
                | otherwise                          = str_marks
 
@@ -1145,6 +1153,7 @@ mkDataCon name declared_infix prom_info
                   dcUserTyVarBinders = user_tvbs,
                   dcEqSpec = eq_spec,
                   dcOtherTheta = theta,
+                  dcFullTheta = full_theta,
                   dcStupidTheta = stupid_theta,
                   dcOrigArgTys = orig_arg_tys, dcOrigResTy = orig_res_ty,
                   dcRepTyCon = rep_tycon,
@@ -1292,6 +1301,7 @@ dataConKindEqSpec (MkData {dcExTyCoVars = ex_tcvs})
   -- have coercion variables.
   -- In the future when we do, we might want to cache this information in DataCon
   -- so it won't be computed every time when aforementioned functions are called.
+  -- (Its use in 'dataConTheta' is already cached, in the dcFullTheta field.)
   = [ EqSpec tv ty
     | cv <- ex_tcvs
     , isCoVar cv
@@ -1302,8 +1312,8 @@ dataConKindEqSpec (MkData {dcExTyCoVars = ex_tcvs})
 -- | The *full* constraints on the constructor type, including dependent GADT
 -- equalities.
 dataConTheta :: DataCon -> ThetaType
-dataConTheta con@(MkData { dcEqSpec = eq_spec, dcOtherTheta = theta })
-  = eqSpecPreds (dataConKindEqSpec con ++ eq_spec) ++ theta
+-- The value is cached in the DataCon; see 'mkDataCon'
+dataConTheta = dcFullTheta
 
 -- | Get the Id of the 'DataCon' worker: a function that is the "actual"
 -- constructor and has no top level binding in the program. The type may
@@ -1444,11 +1454,11 @@ dataConInstSig
 --     , instantiated constraints including dependent GADT equalities
 --         which are *also* listed in the instantiated existentials
 --     , instantiated args)
-dataConInstSig con@(MkData { dcUnivTyVars = univ_tvs, dcExTyCoVars = ex_tvs
-                           , dcOrigArgTys = arg_tys })
+dataConInstSig (MkData { dcUnivTyVars = univ_tvs, dcExTyCoVars = ex_tvs
+                       , dcFullTheta = full_theta, dcOrigArgTys = arg_tys })
                univ_tys
   = ( ex_tvs'
-    , substTheta subst (dataConTheta con)
+    , substTheta subst full_theta
     , substTys subst (map scaledThing arg_tys))
   where
     univ_subst = zipTvSubst univ_tvs univ_tys
@@ -1538,7 +1548,7 @@ dataConWrapperType (MkData { dcUserTyVarBinders = user_tvbs,
 --     but EXCLUDE the data-declaration context, which is discarded
 -- It's all post-flattening etc; this is a representation type
 dataConInstArgTys :: DataCon    -- ^ A datacon with no existentials or equality constraints
-                                -- However, it can have a dcTheta (notably it can be a
+                                -- However, it can have a dcFullTheta (notably it can be a
                                 -- class dictionary, with superclasses)
                   -> [Type]     -- ^ Instantiated at these types
                   -> [Scaled Type]
@@ -1800,7 +1810,11 @@ dataConCannotMatch tys con
   -- in base:Unsafe.Coerce
   | con `hasKnownKey` unsafeReflDataConKey
                       = False
-  | null inst_theta   = False   -- Common
+  | null (dataConTheta con) = False  -- Very common: includes all vanilla data cons
+                                    -- Cheap, because dataConTheta is cached in con;
+                                    -- whereas computing `inst_theta` (even if it
+                                    -- turns out to be []) instantiates the data
+                                    -- con's type, which may be expensive (test T14683)
   | all isTyVarTy tys = False   -- Also common
   | otherwise         = typesCantMatch (concatMap predEqs inst_theta)
   where
