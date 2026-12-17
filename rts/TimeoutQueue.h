@@ -97,12 +97,13 @@ StgTimeout *findMinTimeoutQueue(StgTimeoutQueue *root);
 
 
 /* Insert a new entry in the queue. The new entry must already be allocated,
- * and the timeout and waketime fields must be filled in. All the other fields
- * will be filled by insertTimeoutQueue.
+ * and initialised with initElemTimeoutQueue. The capno is the number of the
+ * capability that owns the queue.
  *
  * This is O(log n) worst case, but typically O(1).
  */
-void insertTimeoutQueue(StgTimeoutQueue **root, StgTimeout *t, Time waketime);
+void insertTimeoutQueue(StgTimeoutQueue **root, StgTimeout *t, Time waketime,
+                        uint32_t capno);
 
 
 /* Delete and return the minimum entry in the queue.

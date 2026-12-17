@@ -99,9 +99,11 @@ void initElemTimeoutQueue(StgTimeout *t,
 }
 
 
-void insertTimeoutQueue(StgTimeoutQueue **root, StgTimeout *hnew, Time waketime)
+void insertTimeoutQueue(StgTimeoutQueue **root, StgTimeout *hnew, Time waketime,
+                        uint32_t capno)
 {
     ASSERT(sanity_check_root(*root));
+    ASSERT(*root == EMPTY || (*root)->capno == capno);
     ASSERT(hnew->parent == EMPTY && hnew->a == EMPTY && hnew->b == EMPTY);
 
    /* This is a non-recursive/loop-based implementation, based on the
@@ -130,6 +132,7 @@ void insertTimeoutQueue(StgTimeoutQueue **root, StgTimeout *hnew, Time waketime)
     */
     hnew->rank     = 1;
     hnew->waketime = waketime;
+    hnew->capno    = capno;
     hnew->a        = EMPTY;
     hnew->b        = EMPTY;
 

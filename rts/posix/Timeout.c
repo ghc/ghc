@@ -53,7 +53,7 @@ bool syncDelayTimeout(CapIOManager *iomgr, StgTSO *tso, HsInt us_delay)
     tso->block_info.timeout = timeout;
     RELEASE_STORE(&tso->why_blocked, BlockedOnDelay);
 
-    insertTimeoutQueue(&iomgr->timeout_queue, timeout, target);
+    insertTimeoutQueue(&iomgr->timeout_queue, timeout, target, iomgr->cap->no);
 
     debugTrace(DEBUG_iomanager,
                "timer for delay of %" FMT_Int " usec installed "

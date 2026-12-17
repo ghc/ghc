@@ -154,7 +154,7 @@ int main_test (void)
     printf("===== Test insert =====\n");
     for (int i = 0; i < N; i++) {
         reset_counters();
-        insertTimeoutQueue(&root, &elems[i], keys[i]);
+        insertTimeoutQueue(&root, &elems[i], keys[i], 0);
 
         ASSERT(root->parent == EMPTY);
         assertInvariant(root);
@@ -191,7 +191,7 @@ int main_test (void)
     /* Insert then delete in random order */
     printf("===== Test insert then delete in random order =====\n");
     for (int i = 0; i < N; i++) {
-        insertTimeoutQueue(&root, &elems[i], keys[i]);
+        insertTimeoutQueue(&root, &elems[i], keys[i], 0);
     }
     ASSERT(root->parent == EMPTY);
     assertInvariant(root);
@@ -254,7 +254,7 @@ int main_bench (bool showtiming)
     reset_counters();
     before = getProcessElapsedTime();
     for (int i = 0; i < N; i++) {
-        insertTimeoutQueue(&root, &elems[i], keys[i]);
+        insertTimeoutQueue(&root, &elems[i], keys[i], 0);
     }
     after = getProcessElapsedTime();
     assertInvariant(root);
@@ -301,7 +301,7 @@ int main_bench (bool showtiming)
     /* Delete N elements in random order */
     printf("===== Benchmark delete %i elements in random order =====\n", N);
     for (int i = 0; i < N; i++) {
-        insertTimeoutQueue(&root, &elems[i], keys[i]);
+        insertTimeoutQueue(&root, &elems[i], keys[i], 0);
     }
     reset_counters();
     before = getProcessElapsedTime();
