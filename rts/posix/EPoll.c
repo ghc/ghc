@@ -459,6 +459,11 @@ static enum EPollCtl epollCtlMod(CapIOManager *iomgr, int fd,
                                  bool read, bool write, int *epoll_errno);
 static void notifyAllStaleWaiters(CapIOManager *iomgr, int fd, int error);
 
+/* The error for stale waiters. errnoToIOError turns EPIPE into
+ * ResourceVanished. See Note [epoll: adding interest when adding an AsyncIOOp].
+ */
+#define STALE_WAITER_ERRNO EPIPE
+
 static void addAiopToFdList(CapIOManager *iomgr,
                             int fd, enum IOReadOrWrite rw, int ix);
 static void removeAiopFromFdList(CapIOManager *iomgr,
@@ -1254,7 +1259,7 @@ static enum EPollCtl epollAdjustInterestAdd(CapIOManager *iomgr,
 
         case EPollCtlNoEntry:
             if (RTS_UNLIKELY(had_waiters)) {
-                notifyAllStaleWaiters(iomgr, fd, EBADF);
+                notifyAllStaleWaiters(iomgr, fd, STALE_WAITER_ERRNO);
             }
             /* fd not yet registered, register it now */
             modresult = epollCtlAdd(iomgr, fd, rw, false, epoll_errno);
@@ -1263,7 +1268,7 @@ static enum EPollCtl epollAdjustInterestAdd(CapIOManager *iomgr,
         case EPollCtlBadFdNo:
         case EPollCtlFileReady:
             if (RTS_UNLIKELY(had_waiters)) {
-                notifyAllStaleWaiters(iomgr, fd, EBADF);
+                notifyAllStaleWaiters(iomgr, fd, STALE_WAITER_ERRNO);
             }
             /* But do not use epollCtlAdd, we know the result already */
             break;
@@ -1342,7 +1347,9 @@ static void epollAdjustInterestRemove(CapIOManager *iomgr, int fd,
                                       bool have_writers)
 {
     int epoll_errno;
-    switch (epollCtlMod(iomgr, fd, have_readers, have_writers, &epoll_errno)) {
+    enum EPollCtl modresult =
+        epollCtlMod(iomgr, fd, have_readers, have_writers, &epoll_errno);
+    switch (modresult) {
         case EPollCtlOk:
             ASSERT(epoll_errno == 0);
             break;
@@ -1366,7 +1373,9 @@ static void epollAdjustInterestRemove(CapIOManager *iomgr, int fd,
              */
             ASSERT(epoll_errno > 0);
             if (have_readers || have_writers) {
-                notifyAllStaleWaiters(iomgr, fd, epoll_errno);
+                notifyAllStaleWaiters(iomgr, fd,
+                                      modresult == EPollCtlExhausted
+                                        ? epoll_errno : STALE_WAITER_ERRNO);
             }
             break;
     }
