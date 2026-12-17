@@ -1267,7 +1267,7 @@ var h$stg_cloneMyStackzh,
     h$getWordzh, h$getStackInfoTableAddrzh, h$getRetFunSmallBitmapzh, h$getRetFunLargeBitmapzh,
     h$isArgGenBigRetFunTypezh,
     h$getUnderflowFrameNextChunkzh,
-    h$getInfoTableAddrszh,
+    h$getInfoTableAddrszh, h$getOrigThunkInfoPtrzh,
     h$getLargeBitmapzh, h$getSmallBitmapzh, h$getBCOLargeBitmapzh
 h$stg_cloneMyStackzh
   = h$advanceStackFrameLocationzh
@@ -1276,6 +1276,7 @@ h$stg_cloneMyStackzh
   = h$isArgGenBigRetFunTypezh
   = h$getUnderflowFrameNextChunkzh
   = h$getInfoTableAddrszh
+  = h$getOrigThunkInfoPtrzh
   = h$getLargeBitmapzh = h$getSmallBitmapzh = h$getBCOLargeBitmapzh
   = function () {
     throw new Error('Stack Cloning Decoding: Not Implemented Yet')

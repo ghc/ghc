@@ -897,6 +897,7 @@ test('T24812',
      , when(have_profiling(), extra_ways(['prof']))
      , only_ways(['normal', 'prof'])
      , when(ghc_with_ipe(), skip)
+     , js_skip # JS backend doesn't push orig thunk info frames
      ],
      compile_and_run, [''])
 
