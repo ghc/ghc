@@ -1272,7 +1272,7 @@ var h$stg_cloneMyStackzh,
 h$stg_cloneMyStackzh
   = h$advanceStackFrameLocationzh
   = h$getStackFieldszh = h$getStackClosurezh
-  = h$getWordzh, h$getStackInfoTableAddrzh = h$getRetFunSmallBitmapzh = h$getRetFunLargeBitmapzh
+  = h$getWordzh = h$getStackInfoTableAddrzh = h$getRetFunSmallBitmapzh = h$getRetFunLargeBitmapzh
   = h$isArgGenBigRetFunTypezh
   = h$getUnderflowFrameNextChunkzh
   = h$getInfoTableAddrszh
