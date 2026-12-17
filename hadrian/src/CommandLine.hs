@@ -11,7 +11,7 @@ import qualified Data.HashMap.Strict as Map
 import Data.List.Extra
 import Development.Shake hiding (Normal)
 import Flavour (DocTargets, DocTarget(..))
-import Hadrian.Utilities hiding (buildRoot)
+import Hadrian.Utilities hiding (buildRoot, enableWindowsDynamic)
 import Settings.Parser
 import System.Console.GetOpt
 import System.Environment
@@ -38,7 +38,10 @@ data CommandLineArgs = CommandLineArgs
     , docTargets     :: DocTargets
     , prefix           :: Maybe FilePath
     , changelogVersion :: Maybe String
-    , completeStg      :: Maybe String }
+    , completeStg      :: Maybe String
+    -- Enable Dynamic way on Windows (experimental)
+    -- Remove this once windows Dynamic stabalizes.
+    , enableWindowsDynamic :: EnableWindowsDynamic }
     deriving (Eq, Show)
 
 -- | Default values for 'CommandLineArgs'.
@@ -58,7 +61,8 @@ defaultCommandLineArgs = CommandLineArgs
     , docTargets     = Set.fromList [minBound..maxBound]
     , prefix           = Nothing
     , changelogVersion = Nothing
-    , completeStg      = Nothing }
+    , completeStg      = Nothing
+    , enableWindowsDynamic = EnableWindowsDynamic False }
 
 -- | These arguments are used by the `test` target.
 data TestArgs = TestArgs
@@ -273,6 +277,9 @@ readDocsArg ms =
     set tweakTargets = Right $ \flags ->
       flags { docTargets = tweakTargets (docTargets flags) }
 
+readEnableWindowsDynamic :: Either String (CommandLineArgs -> CommandLineArgs)
+readEnableWindowsDynamic = Right $ \flags -> flags {enableWindowsDynamic = EnableWindowsDynamic True}
+
 -- | Standard 'OptDescr' descriptions of Hadrian's command line arguments.
 optDescrs :: [OptDescr (Either String (CommandLineArgs -> CommandLineArgs))]
 optDescrs =
@@ -338,6 +345,8 @@ optDescrs =
         "Setting key to autocomplete, for the 'autocomplete' target."
     , Option [] ["haddock-for-hackage"] (NoArg readHaddockBaseUrl)
         "Generate documentation suitable for upload to a hackage server."
+    , Option [] ["enable-windows-dynamic"] (NoArg readEnableWindowsDynamic)
+        "Allow experimental use of Dynamic way on windows."
     ]
 
 -- | A type-indexed map containing Hadrian command line arguments to be passed
@@ -376,6 +385,7 @@ cmdLineArgsMap = do
            $ insertExtra (buildRoot                  args) -- Accessed by Hadrian.Utilities
            $ insertExtra (testArgs                   args) -- Accessed by Settings.Builders.RunTest
            $ insertExtra (docsArgs                   args) -- Accessed by Rules.Documentation
+           $ insertExtra (enableWindowsDynamic       args) -- Accessed by Rules.Documentation
            $ insertExtra allSettings                       -- Accessed by Settings
            $ insertExtra args Map.empty
 

@@ -87,11 +87,12 @@ arSupportsAtFile stage = Toolchain.arSupportsAtFile . tgtAr <$> perStageTarget s
 
 targetSupportsSharedLibs :: Stage -> Action Bool
 targetSupportsSharedLibs stage = do
+    winDyn        <- enableWindowsDynamic
     windows       <- isWinTarget stage
     ppc_linux     <- (&&) <$> anyTargetArch stage [ ArchPPC ] <*> anyTargetOs stage [ OSLinux ]
     solaris       <- (&&) <$> anyTargetArch stage [ ArchX86 ] <*> anyTargetOs stage [ OSSolaris2 ]
     javascript    <- anyTargetArch stage [ ArchJavaScript ]
-    return $ not (windows || javascript || ppc_linux || solaris)
+    return $ not ((windows && not winDyn) || javascript || ppc_linux || solaris)
 
 -- | Does the target support threaded RTS?
 targetSupportsThreadedRts :: Stage -> Action Bool
