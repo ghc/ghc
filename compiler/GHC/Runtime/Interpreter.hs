@@ -786,10 +786,18 @@ stopInterpWhen shouldStop (SafeInterp interp) = case interpInstance interp of
         Left e -> do
           terminateProcess ph
           returnUnexpectedException e
-      mexitCode <- timeLimited restore $ waitForProcess ph
+      mexitCode <- restore (pollExitCode ph 1_000_000) >>= \case
+        Nothing -> terminateProcess ph >> restore (pollExitCode ph 1_000_000)
+        r       -> pure r
       writeExitCode ecRef mexitCode
       pure $ maybe (Right mexitCode) Left e
     timeLimited restore m = timeout 1_000_000 (restore m)
+    -- waitForProcess can block every Haskell thread (non-threaded RTS), and
+    -- then timeout cannot stop it. So poll for the exit code instead.
+    pollExitCode :: ProcessHandle -> Int -> IO (Maybe ExitCode)
+    pollExitCode ph left = getProcessExitCode ph >>= \case
+      Nothing | left > 0 -> threadDelay 1_000 >> pollExitCode ph (left - 1_000)
+      r                  -> pure r
     returnUnexpectedException e
       | Just (_ :: PipeClosedException) <- fromException e = return Nothing
       | Just (_ :: IOException) <- fromException e = return Nothing
