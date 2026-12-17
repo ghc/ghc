@@ -27,6 +27,7 @@
 #include <unistd.h>
 #include <limits.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <sys/epoll.h>
 
 #include "IOManagerInternals.h"
@@ -629,6 +630,16 @@ IOSubmitResult syncIOWaitReadyEPoll(CapIOManager *iomgr, StgTSO *tso,
 IOSubmitResult asyncIOWaitReadyEPoll(CapIOManager *iomgr, StgAsyncIOOp *aiop,
                                      enum IOReadOrWrite rw, int fd)
 {
+    /* The fd is an index into the fd tables, which grow to the largest fd.
+     * So we reject a negative fd, and an fd past the tables that is not open.
+     * For both, epoll_ctl would give EBADF anyway.
+     */
+    if (RTS_UNLIKELY(fd < 0 || (fd >= iomgr->fd_table_capacity
+                                && fcntl(fd, F_GETFD) == -1))) {
+        aiop->outcome = IOOpOutcomeFailed;
+        aiop->error   = EBADF;
+        return -EBADF;
+    }
     if (RTS_UNLIKELY(isFullClosureTable(&iomgr->aiop_table))) {
         bool ok = enlargeTables(iomgr, 1);
         if (RTS_UNLIKELY(!ok)) return IOSubmitResultHeapOverflow;

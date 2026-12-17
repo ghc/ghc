@@ -268,6 +268,11 @@ test('EPollStaleWaiters',
       omit_ghci, io_managers(['epoll'])],
      compile_and_run, [''])
 
+test('EPollBadFd',
+     [when(opsys('mingw32'), skip), when(arch('wasm32'), skip), js_skip,
+      omit_ghci, io_managers(['epoll'])],
+     compile_and_run, [''])
+
 test('return_mem_to_os', normal, compile_and_run, [''])
 
 test('T4850',
