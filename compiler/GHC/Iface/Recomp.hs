@@ -663,12 +663,22 @@ checkDependencies hsc_env summary iface
 
    logger        = hsc_logger hsc_env
    all_home_units = hsc_all_home_unit_ids hsc_env
-   prev_dep_mods = map (\(IfaceImportLevel s,u, a) -> (s, u, gwib_mod a)) $ Set.toAscList $ dep_direct_mods (mi_deps iface)
-   prev_dep_pkgs = Set.toAscList (Set.union (Set.map (first tcImportLevel) (dep_direct_pkgs (mi_deps iface)))
-                                            (Set.map ((SpliceLevel),) (dep_plugin_pkgs (mi_deps iface))))
+
+   recorded_mods = Set.map (\(IfaceImportLevel s,u, a) -> (s, u, gwib_mod a)) $ dep_direct_mods (mi_deps iface)
+   recorded_pkgs = Set.union (Set.map (first tcImportLevel) (dep_direct_pkgs (mi_deps iface)))
+                             (Set.map ((SpliceLevel),) (dep_plugin_pkgs (mi_deps iface)))
+
+   compare_by_unit lvl uid =
+     uid `Set.notMember` all_home_units || (lvl, uid) `Set.member` recorded_pkgs
+
+   (prev_by_unit, prev_by_mod) =
+     Set.partition (\(lvl, uid, _) -> compare_by_unit lvl uid) recorded_mods
+   prev_dep_mods = Set.toAscList prev_by_mod
+   prev_dep_pkgs = Set.toAscList $
+     recorded_pkgs `Set.union` Set.map (\(lvl, uid, _) -> (lvl, uid)) prev_by_unit
 
    classify st _ (Found _ mod)
-    | (toUnitId $ moduleUnit mod) `elem` all_home_units = Right (Left ((st, toUnitId $ moduleUnit mod, moduleName mod)))
+    | not (compare_by_unit st (toUnitId $ moduleUnit mod)) = Right (Left ((st, toUnitId $ moduleUnit mod, moduleName mod)))
     | otherwise = Right (Right (moduleNameFS (moduleName mod), (st, toUnitId $ moduleUnit mod)))
    classify _ reason _ = Left (RecompBecause reason)
 

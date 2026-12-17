@@ -222,7 +222,7 @@ hptAllAnnotations = fmap mkAnnEnv . concatHpt (md_anns . hm_details)
 --------------------------------------------------------------------------------
 
 -- | Collect the immediate dependencies of all modules in the HPT into a Set.
--- The immediate dependencies are given by the iface as @'dep_direct_pkgs' . 'mi_deps'@.
+-- These are the units in the 'dep_direct_pkgs' and 'dep_direct_mods' of each iface.
 --
 -- Note: This should be a query on the 'ModuleGraph', since we don't really
 -- ever want to collect *all* dependencies. The current caller of this function
@@ -232,7 +232,10 @@ hptCollectDependencies :: HomePackageTable -> IO (Set.Set (IfaceImportLevel, Uni
 hptCollectDependencies HPT{table} = do
   hpt <- readIORef table
   return $
-    foldr (Set.union . dep_direct_pkgs . mi_deps . hm_iface) Set.empty hpt
+    foldr (Set.union . direct_units . mi_deps . hm_iface) Set.empty hpt
+  where
+    direct_units deps = dep_direct_pkgs deps `Set.union`
+      Set.map (\(lvl, uid, _) -> (lvl, uid)) (dep_direct_mods deps)
 
 -- | Collect the linkable object of all modules in the HPT.
 -- The linkable objects are given by @'homeModInfoObject'@.

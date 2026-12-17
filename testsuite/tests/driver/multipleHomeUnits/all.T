@@ -67,6 +67,9 @@ test('multipleHomeUnits_recomp', [copy_files,extra_files([ 'Recomp.hs', 'unitRec
 
 test('multipleHomeUnits_recomp_th', [filter_stdout_lines(r'.*Compiling.*'), copy_files, extra_files(['thRecomp.script', 'unitRecompTH', 'unitDep', 'RecompTH.hs', 'Dep.hs'])  , extra_run_opts('-v1 -fno-hide-source-paths -unit @unitRecompTH -unit @unitDep')], ghci_script, ['thRecomp.script'])
 
+# Test that units can be moved in and out of the session without recompilation
+test('multipleHomeUnits_external', [copy_files, extra_files([ 'b/', 'external-user/', 'unitB', 'unitExternalUser', 'external-b.conf'])], makefile_test, [])
+
 # Test for recompilation checking involving a custom GHC.Essentials in a home unit.
 test('multipleHomeUnits_essentials',
     [ extra_files(

@@ -47,3 +47,27 @@ multipleHomeUnits_essentials_recomp: clean
 	echo "newExport :: forall a. a -> a" >> essentials-home/GHC/Essentials.hs
 	echo "newExport x = x" >> essentials-home/GHC/Essentials.hs
 	'$(TEST_HC)' $(TEST_HC_OPTS) -fhide-source-paths -unit @unitEssentialsHome -unit @unitEssentialsUser
+
+# A unit which is up to date can be turned from a home unit into an external one
+# without recompiling the modules which import it, and vice versa.
+# (GHC can't link an executable against another home unit, hence -no-link.)
+EXTERNAL_USER = external-user/Main$(exeext)
+EXTERNAL_HC = '$(TEST_HC)' $(TEST_HC_OPTS) -fhide-source-paths
+multipleHomeUnits_external: clean
+	echo "depends: `'$(GHC_PKG)' --simple-output field base id`" >> external-b.conf
+	echo "== both are home units"
+	$(EXTERNAL_HC) -no-link -unit @unitB -unit @unitExternalUser
+	'$(AR)' q b/libHSb.a b/B.o 2> /dev/null
+	'$(GHC_PKG)' init b.db
+	'$(GHC_PKG)' --no-user-package-db --package-db=b.db register -v0 external-b.conf
+	echo "== b is external: compile nothing, link against the package"
+	$(EXTERNAL_HC) -package-db b.db -unit @unitExternalUser
+	./$(EXTERNAL_USER)
+	echo "== b is a home unit again: compile nothing"
+	$(EXTERNAL_HC) -no-link -unit @unitB -unit @unitExternalUser
+	echo "== change b on its own, then use it as an external unit"
+	echo "c = ()" >> b/B.hs
+	$(EXTERNAL_HC) -unit @unitB
+	$(EXTERNAL_HC) -no-link -package-db b.db -unit @unitExternalUser
+	echo "== b is a home unit again: compile nothing"
+	$(EXTERNAL_HC) -no-link -unit @unitB -unit @unitExternalUser

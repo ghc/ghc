@@ -1,0 +1,11 @@
+== both are home units
+[1 of 2] Compiling B[b]
+[2 of 2] Compiling Main[external-user]
+== b is external: compile nothing, link against the package
+[2 of 2] Linking external-user/Main
+B
+== b is a home unit again: compile nothing
+== change b on its own, then use it as an external unit
+[1 of 1] Compiling B [Source file changed]
+[1 of 1] Compiling Main [B changed]
+== b is a home unit again: compile nothing
