@@ -874,3 +874,11 @@ test('T28040',
       req_target_smp,
       extra_run_opts('+RTS -T -N4 -qn1 -RTS')],
      compile_and_run, [''])
+
+# Test acquires a 70 MB array, thus limit heap to 64 MB.
+# Shouldn't allocate anything from the nursery
+test('largeChunks',
+     [ req_c_rts, only_ways(['normal', 'threaded1'])
+     , extra_run_opts('+RTS -A64m -n4m -T -RTS')
+     ],
+     compile_and_run, ['-O'])
