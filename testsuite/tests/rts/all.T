@@ -255,6 +255,12 @@ test('UserSignalBadFd',
       omit_ghci, io_managers(['selectbis'])],
      compile_and_run, [''])
 
+test('WaitReadClosedFd', [ when(opsys('mingw32'), skip)
+                         , js_skip # JS backend doesn't support pipes
+                         , req_process
+                         , all_available_io_managers
+                         ], compile_and_run, [''])
+
 test('return_mem_to_os', normal, compile_and_run, [''])
 
 test('T4850',

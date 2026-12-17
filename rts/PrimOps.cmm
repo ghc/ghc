@@ -2451,7 +2451,7 @@ stg_handleIOSubmitResult ( CInt result )
     }
 
     /* negative numbers are -errno error codes */
-    if (result < 0::CInt) {
+    if (%lt(result, 0::CInt)) {
         /* See Note [Calling convention for raisePrimIOException] */
         W_ dummyR1; W_ errno;
         dummyR1 = 0;
