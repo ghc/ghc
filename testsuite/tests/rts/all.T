@@ -454,15 +454,18 @@ test('T9839_05',
       grep_stderr('given an argument when none was expected')],
      compile_and_run, [''])
 
-# ignore_stderr as RTS reports slightly different error messages
-# in 'epoll' and 'select' backends on reading from EBADF
 # mingw32 skip as UNIX pipe and close(fd) is used to exercise the problem
-test('T10590', [ ignore_stderr
-               , when(opsys('mingw32'), skip)
-               , js_skip # JS backend doesn't support pipes
-               , req_process
-               , all_available_io_managers
-               ], compile_and_run, [''])
+test('T10590a', [ when(opsys('mingw32'), skip)
+                , js_skip # JS backend doesn't support pipes
+                , req_process
+                , all_available_io_managers
+                ], compile_and_run, [''])
+
+test('T10590b', [ when(opsys('mingw32'), skip)
+                , js_skip # JS backend doesn't support pipes
+                , req_process
+                , all_available_io_managers
+                ], compile_and_run, [''])
 
 # Run with stdin and stdout closed -- that is what leaves those descriptors
 # free for the runtime to take, which is the whole of #24450.  What the test

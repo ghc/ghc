@@ -1375,7 +1375,8 @@ mk/ghcconfig*_test___spaces_ghc*.exe.mk
 /tests/rts/7087
 /tests/rts/GcStaticPointers
 /tests/rts/ListStaticPointers
-/tests/rts/T10590
+/tests/rts/T10590a
+/tests/rts/T10590b
 /tests/rts/T2047
 /tests/rts/T2615
 /tests/rts/T2783
