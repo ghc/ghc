@@ -108,7 +108,7 @@ import CLOSURE stg_block_io_int_info;
  *      HeapOverflow, or ThreadYielding as appropriate.
  *
  * So when we get here we have to tell the difference between a heap
- * check failure, a stack check failure or MAYBE_GC. We can rely on
+ * check failure or a stack check failure. We can rely on
  * the post-conditions of each:
  *
  * 1. The post-condition of the heap check failure is
@@ -132,7 +132,7 @@ import CLOSURE stg_block_io_int_info;
  * will either increase the size of our stack, or raise an exception if
  * the stack is already too big.
  *
- * See also Note [Heap checks] and in the compiler.
+ * See also Note [Heap checks] in the compiler.
  */
 
 // N.B. the access to what_next may synchronize with throwToMsg

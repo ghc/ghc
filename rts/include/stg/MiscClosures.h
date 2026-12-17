@@ -332,6 +332,7 @@ RTS_FUN_DECL(stg_stk_save_v64);
 /* standard GC & stack check entry points, all defined in HeapStackCheck.cmm */
 
 RTS_FUN_DECL(stg_gc_noregs);
+RTS_FUN_DECL(stg_maybe_gc_fail_noregs);
 
 RTS_RET(stg_ret_v);
 RTS_RET(stg_ret_p);
@@ -345,6 +346,11 @@ RTS_FUN_DECL(stg_gc_prim);
 RTS_FUN_DECL(stg_gc_prim_p);
 RTS_FUN_DECL(stg_gc_prim_pp);
 RTS_FUN_DECL(stg_gc_prim_n);
+
+RTS_FUN_DECL(stg_maybe_gc_fail_);
+RTS_FUN_DECL(stg_maybe_gc_fail_p);
+RTS_FUN_DECL(stg_maybe_gc_fail_pp);
+RTS_FUN_DECL(stg_maybe_gc_fail_n);
 
 RTS_RET(stg_gc_prim_p_ll_ret);
 RTS_RET(stg_gc_prim_pp_ll_ret);
