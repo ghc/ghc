@@ -37,6 +37,7 @@ module Hadrian.Utilities (
 
     -- * Miscellaneous
     (<&>), (%%>), cmdLineLengthLimit, windowsHost, osxHost, iosHost,
+    EnableWindowsDynamic(..), enableWindowsDynamic,
 
     -- * Useful re-exports
     Dynamic, fromDynamic, toDyn, TypeRep, typeOf
@@ -412,6 +413,14 @@ userSettingRules :: Typeable a => a -> Rules a
 userSettingRules defaultValue = do
     extra <- shakeExtra <$> getShakeOptionsRules
     return $ lookupExtra defaultValue extra
+
+newtype EnableWindowsDynamic = EnableWindowsDynamic Bool deriving (Eq, Show)
+
+-- | Is the dynamic way enabled on windows (experimental).
+enableWindowsDynamic :: Action Bool
+enableWindowsDynamic = do
+    EnableWindowsDynamic winDyn <- userSetting (EnableWindowsDynamic False)
+    return winDyn
 
 newtype BuildRoot = BuildRoot FilePath deriving (Eq, Show)
 
