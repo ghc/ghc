@@ -896,3 +896,18 @@ test('largeHeapAlloc',
       extra_run_opts('+RTS -A16m -n64k -T -RTS')],
      multi_compile_and_run,
      ['largeHeapAlloc', [('largeHeapAlloc_cmm.cmm', '')], '-O -rtsopts'])
+
+def main_run_stop_balance(s):
+    m = re.search(r'thread (\d+) has label main$', s, re.M)
+    if not m:
+        return 'no main thread label\n'
+    t = m.group(1)
+    runs = len(re.findall(r'running thread %s\[' % t, s))
+    stops = len(re.findall(r'thread %s\[.*\] stopped' % t, s))
+    return 'balanced\n' if runs == stops else '%d runs, %d stops\n' % (runs, stops)
+
+test('mainStopEvent',
+     [only_ways(['normal', 'threaded1']),
+      extra_run_opts('+RTS -vs -RTS'),
+      normalise_errmsg_fun(main_run_stop_balance)],
+     compile_and_run, ['-debug'])
