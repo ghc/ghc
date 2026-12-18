@@ -1653,6 +1653,11 @@ def way_supports_io_manager(way: WayName, io_manager: Optional[str]) -> bool:
         return True
 
     way_is_threaded = '-threaded' in config.way_flags[way]
+    if way.startswith('ghci'):
+        if '-fexternal-interpreter' not in config.way_flags[way]:
+            return io_manager in config.io_managers_ghc
+        # GHC links the external interpreter with the threaded RTS if it can.
+        way_is_threaded = config.ghc_with_threaded_rts
     available_io_managers = config.io_managers_threaded if way_is_threaded else config.io_managers_nonthreaded
     return io_manager in available_io_managers
 
@@ -2741,6 +2746,10 @@ async def interpreter_run(name: TestName,
         os.system('cat "{0}" >> "{1}"'.format(stdin, script))
 
     flags = ' '.join(get_compiler_flags() + config.way_flags[way])
+
+    if opts.io_manager_current is not None:
+        opti = '-opti' if '-fexternal-interpreter' in config.way_flags[way] else ''
+        flags += f' {opti}+RTS {opti}--io-manager={opts.io_manager_current} {opti}-RTS'
 
     cmd = f'{{compiler}} {srcname} {flags} {extra_hc_opts}'
 
