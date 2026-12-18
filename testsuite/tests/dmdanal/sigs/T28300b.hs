@@ -7,7 +7,8 @@
 -- g an expensive lambda before the dead end, and safeArityType used to trim
 -- it, giving g arity 1 and no divergence; but exprBotStrictness_maybe saw
 -- divergence after 3 args, hence the warning.  Now g gets arity 3 and a
--- bottoming signature.  See (SAT1) in Note [SafeArityType] in GHC.Core.Opt.Arity.
+-- bottoming signature.  See Note [Eta expansion of bottoming functions]
+-- in GHC.Core.Opt.Arity.
 module T28300b where
 
 import Control.Exception (Exception, ExceptionWithContext)

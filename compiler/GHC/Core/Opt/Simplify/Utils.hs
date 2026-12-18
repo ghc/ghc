@@ -3477,12 +3477,12 @@ adjustJoinPointType :: Id       -- Old join-point Id
                     -> Mult
                     -> Type     -- New result type
                     -> Type     -- Adjusted join-point Id type
--- (adjustJoinPointType mult new_res_ty join_id) does two things:
+-- (adjustJoinPointType join_id mult new_res_ty) does two things:
 --
---   1. Set the return type of the join_id to new_res_ty
+--   1. Compute the new return-type for the join point
 --      See Note [Return type for join points]
---
---   2. Adjust the multiplicity of arrows in join_id's type, as
+-- including...
+--   2. Adjust the multiplicity of arrows in the join-point type,
 --      directed by 'mult'. See Note [Scaling join point arguments]
 --
 -- INVARIANT: If any of the first n binders are foralls, those tyvars

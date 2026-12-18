@@ -4,8 +4,8 @@
 -- arityType gives f2 three lambdas ending in a dead end, but the third is
 -- marked expensive, because (h x) is not cheap.  safeArityType used to trim at
 -- that point, giving arity 2 and no divergence, so f2 got a weaker signature
--- than f1.  Now we don't trim a dead-ending arity type; see (SAT1) in
--- Note [SafeArityType] in GHC.Core.Opt.Arity.
+-- than f1.  Now we don't trim a dead-ending arity type;
+-- Note [Eta expansion of bottoming functions] GHC.Core.Opt.Arity.
 --
 -- With full laziness, (woo (h x)) floats to top level as a bottoming
 -- expression, which hid the problem; hence -fno-full-laziness.

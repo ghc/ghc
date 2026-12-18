@@ -623,7 +623,7 @@ lvlMFE env strict_ctxt ann_expr
          -- Only floating to the top level is allowed.
   || hasFreeJoin env fvs   -- If there is a free join, don't float
                            -- See Note [Free join points]
-  || not (typeHasFixedRuntimeRep (exprType expr))
+  || not (typeHasFixedRuntimeRep expr_ty)
          -- We can't let-bind an expression if we don't know
          -- how it will be represented at runtime.
          -- See Note [Representation polymorphism invariants] in GHC.Core

@@ -13,7 +13,7 @@
 module GHC.Core.Opt.Arity
    ( -- Finding arity
      manifestArity, joinRhsArity, exprArity
-   , findRhsArity, cheapArityType
+   , findRhsArity
    , ArityOpts(..)
 
    -- ** Eta expansion
@@ -215,7 +215,7 @@ typeOneShot ty
    | otherwise          = NoOneShotInfo
 
 -- | Like 'idOneShotInfo', but taking the Horrible State Hack in to account
--- See Note [The state-transformer hack] in "GHC.Core.Opt.Arity"
+-- See Note [The state-transformer hack]
 idStateHackOneShotInfo :: Id -> OneShotInfo
 idStateHackOneShotInfo id
     | isStateHackType (idType id) = OneShotLam
@@ -628,7 +628,7 @@ Wrinkles
   whose body diverges, thus
        let x = <expensive> in \y. error (g x y)
        ==> \y. let x = <expensive> in error (g x y)
-  See (SAT1) in Note [SafeArityType].
+  See Note [Eta expansion of bottoming functions]
 
 
 Note [SafeArityType]
@@ -656,23 +656,28 @@ goes deeply into the lambdas (including under IsExpensive). But that is
 very local; most ArityTypes are indeed "safe".  We use the type synonym
 SafeArityType to indicate where we believe the ArityType is safe.
 
-(SAT1) IMPORTANT: dead ends!   Suppose the ArityType ends in a dead-end
-   divergence, e.g. (test dmdanal/sigs/BottomFromInnerLambda):
-       f = \x. let { v = expensive x } in \y. error (g v y)
-   Here `arityType` gives (AT [C?, X?] Bot). Then we do /not/ trim it.
-   Instead we accept arity 2, and eta-expand `f` to
-       f = \x y. let { v = expensive x } in error (g v y)
-   This may duplicate work; in a call (map (f 77) xs), we'll repeat the
-   computation of (expensive 77) for each element of `xs`.
-   But since `f` diverges, every such call is certain to diverge (or throw),
-   so the duplicated work is bounded by the number of exceptions raised.
-   In exchange, we get a much better arity, in which the divergence is visible.
+IMPORTANT: dead ends! See Note [Eta expansion of bottoming functions]
 
-   Moreover, this arity matches what `exprBotStrictness_maybe` sees, which
-   takes no account of work.  If we trim, DmdAnal and CprAnal (which trim
-   their signatures to idArity) see no divergence, while
-   exprBotStrictness_maybe does, which leads to inconsistencies; e.g. the
-   warning in GHC.Iface.Tidy.tidyTopIdInfo (#28300 item 3).
+Note [Eta expansion of bottoming functions]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Suppose the ArityType ends in a dead-end divergence
+e.g. (test dmdanal/sigs/BottomFromInnerLambda):
+       f = \x. let { v = expensive x } in \y. error (g v y)
+Here `arityType` gives (AT [C?, X?] Bot). Then `safeArityType` does/not/
+trim it.
+
+Instead we accept arity 2, and (as a result) eta-expand `f` to
+       f = \x y. let { v = expensive x } in error (g v y)
+This may duplicate work; in a call (map (f 77) xs), we'll repeat the computation
+of (expensive 77) for each element of `xs`.  But since `f` diverges, every such
+call is certain to diverge (or throw), so the duplicated work is bounded by the
+number of exceptions raised.  In exchange, we get a much better arity, in which
+the divergence is visible.
+
+Moreover, this arity matches what `exprBotStrictness_maybe` sees, which takes no
+account of work.  If we trim, DmdAnal and CprAnal (which trim their signatures to
+idArity) see no divergence, while `exprBotStrictness_maybe` does, which leads to
+inconsistencies; e.g. the warning in GHC.Iface.Tidy.tidyTopIdInfo (#28300 item 3).
 -}
 
 -- | The analysis lattice of arity analysis. It is isomorphic to
@@ -777,8 +782,8 @@ safeArityType :: ArityType -> SafeArityType
 -- the function, and trim the argument info (and Divergence)
 -- to match that arity. See Note [SafeArityType]
 safeArityType at@(AT lams div)
-  | isDeadEndDiv div = at  -- No trimming for dead ends; see (SAT1) in
-                           -- Note [SafeArityType]
+  | isDeadEndDiv div -- No trimming for dead ends;
+  = at               -- see Note [Eta expansion of bottoming functions]
   | otherwise
   = case go 0 IsCheap lams of
       Nothing -> at  -- No trimming needed
