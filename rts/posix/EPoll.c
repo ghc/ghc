@@ -310,6 +310,12 @@ In actions 1. & 2. it is possible for EPOLL_CTL_MOD to fail with ENOENT. Like
 with adding interest, in this situation if there are waiting AsyncIOOps we
 know they are stale and should cancel them.
 
+The mask in action 1. is not quite empty: epoll always waits for EPOLLERR and
+EPOLLHUP (see man epoll_ctl), also after EPOLL_CTL_MOD with no events. So after
+a cancel we can still get one ERR or HUP event for the fd, with the current
+cookie but with no waiters, e.g. when the other end of a pipe is closed.
+processIOCompletions must accept such an event.
+
 
 Note [epoll: removing interest after being notified of I/O readiness]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -831,8 +837,10 @@ static bool processIOCompletions(CapIOManager *iomgr,
          * and not an error.
          */
         ASSERT(wake_readers || wake_writers);
+        /* See Note [epoll: removing interest when cancelling an AsyncIOOp] */
         ASSERT(fd_list_heads->read_head  >= 0 ||
-               fd_list_heads->write_head >= 0);
+               fd_list_heads->write_head >= 0 ||
+               events[n].events & (EPOLLERR | EPOLLHUP));
 
         //TODO: add some trace output something like this, see also notifyIOCompletion
         // we want to see that I/O completes, which fds are readable/writeable and
@@ -978,7 +986,6 @@ void pollCompletedTimeoutsOrIOEPoll(CapIOManager *iomgr)
             } else if (res > 0) {
                 int ncompletions = res;
                 ASSERT(ncompletions <= maxevents);
-                ASSERT(ncompletions <= sizeClosureTable(&iomgr->aiop_table)+1);
                 processIOCompletions(iomgr, ncompletions, events);
 
             } else if (errno == EINTR) {
@@ -1081,7 +1088,6 @@ bool awaitCompletedTimeoutsOrIOEPoll(CapIOManager *iomgr)
             } else if (res > 0) {
                 int ncompletions = res;
                 ASSERT(ncompletions <= maxevents);
-                ASSERT(ncompletions <= sizeClosureTable(&iomgr->aiop_table)+1);
                 interrupt = processIOCompletions(iomgr, ncompletions, events);
                 /* We do _not_ need to check for timeouts again here. We know
                  * that epoll_wait() returned due to I/O being ready before

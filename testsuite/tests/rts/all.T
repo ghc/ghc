@@ -284,6 +284,11 @@ test('EPollStaleWaiters',
 test('IOManagerFlag', [js_skip, omit_ghci, all_available_io_managers],
      compile_and_run, [''])
 
+test('WaitReadCancelHup',
+     [when(opsys('mingw32'), skip), js_skip, req_process,
+      all_available_io_managers],
+     compile_and_run, ['-debug'])
+
 test('EPollBadFd',
      [when(opsys('mingw32'), skip), when(arch('wasm32'), skip), js_skip,
       omit_ghci, io_managers(['epoll'])],
