@@ -234,7 +234,7 @@ typeOneShot ty
    | otherwise          = NoOneShotInfo
 
 -- | Like 'idOneShotInfo', but taking the Horrible State Hack in to account
--- See Note [The state-transformer hack]
+-- See Note [The state hack]
 idStateHackOneShotInfo :: Id -> OneShotInfo
 idStateHackOneShotInfo id
     | isStateHackType (idType id) = OneShotLam
@@ -245,7 +245,7 @@ idStateHackOneShotInfo id
 -- This one is the "business end", called externally.
 -- It works on type variables as well as Ids, returning True
 -- Its main purpose is to encapsulate the Horrible State Hack
--- See Note [The state-transformer hack] in "GHC.Core.Opt.Arity"
+-- See Note [The state hack]
 isOneShotBndr :: Var -> Bool
 isOneShotBndr var
   | isTyVar var                              = True
@@ -557,25 +557,81 @@ HOWEVER, note that if you use coerce bogusly you can get
 And since negate has arity 2, you might try to eta expand.  But you can't
 decompose Int to a function type.   Hence Cast case in `doEtaExpansion`.
 
-Note [The state-transformer hack]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Suppose we have
-        f = e
-where e has arity n.  Then, if we know from the context that f has
-a usage type like
-        t1 -> ... -> tn -1-> t(n+1) -1-> ... -1-> tm -> ...
-then we can expand the arity to m.  This usage type says that
-any application (x e1 .. en) will be applied to uniquely to (m-n) more args
-Consider f = \x. let y = <expensive>
-                 in case x of
-                      True  -> foo
-                      False -> \(s:RealWorld) -> e
-where foo has arity 1.  Then we want the state hack to
-apply to foo too, so we can eta expand the case.
+Note [The state hack]
+~~~~~~~~~~~~~~~~~~~~~
+The "state hack" is a heuristic: we treat every lambda whose binder has
+type (State# RealWorld) as one-shot, that is, entered at most once, whether
+or not we can prove it.  It is implemented by `isStateHackType`, and
+consulted via `idStateHackOneShotInfo` and `isOneShotBndr`.  The flag
+-fno-state-hack switches it off.
 
-Then we expect that if f is applied to one arg, it'll be applied to two
-(that's the hack -- we don't really know, and sometimes it's false)
-See also Id.isOneShotBndr.
+Why do we want it?  After unwrapping the IO newtype, IO code looks like
+    f :: Int -> IO ()
+    f x = let y = expensive x in \(s :: State# RealWorld) -> ...y...
+An IO action is usually run exactly once, so we would like to:
+
+  * Eta-expand f over the `let`, giving
+        f = \x s -> let y = expensive x in ...y...
+    so that a call (f 3 s) is a saturated call, rather than one that
+    allocates a PAP and then applies it.
+
+  * Inline, or float in, the binding for `y` into the \s, so that it is
+    allocated only on the path that uses it.
+
+Without the hack we could do neither, because (f 3) might be a shared IO
+action that is run many times, and pushing (expensive x) inside the \s
+would then recompute it on every run.
+
+The hack also applies to IO functions reached through case branches, as in
+    f = \x. let y = <expensive> in
+            case x of { True -> foo; False -> \(s :: State# RealWorld) -> e }
+where `foo` has arity 1: we want to eta-expand the whole case.
+
+The hack is a guess, and it is sometimes wrong, so it can lose sharing:
+
+(SH1) Explicit sharing.  In
+          let act = f 3 in forever act
+      `act` is run many times, so after eta-expanding f we recompute
+      (expensive 3) on every run.
+
+(SH2) Server loops.  This is the most common way to get bitten, and it is
+      worse than (SH1), because the work is repeated on every iteration of
+      a loop, not on every run of a shared action.  Consider
+          f :: IORef Int -> Int -> IO ()
+          f r n = let y    = expensive n
+                      loop = do { ...y...; loop }
+                  in loop
+      After newtype unwrapping, `loop` is a recursive function
+          loop = \(s :: State# RealWorld) -> ...y... loop s'
+      Its lambda is a State# lambda, so the state hack says it is one-shot.
+      But `loop` calls itself: its lambda is entered once per iteration.
+      The occurrence analyser believes the one-shot claim, so it marks `y`
+      as occurring once and not inside a lambda (Once, not OnceL), and the
+      Simplifier inlines `y` into `loop` (preInlineUnconditionally).  The
+      result is
+          f = \r n s -> joinrec { loop s = ...(expensive n)... jump loop s' }
+                        in jump loop s
+      which recomputes (expensive n) on every iteration.  With
+      -fno-state-hack, `y` stays outside the loop and is computed once.
+
+      Note that eta-expanding `f` is not the problem: that moves `y` only
+      under f's own new lambdas, never into the body of `loop`.  The problem
+      is the one-shot claim for the lambda of the recursive function `loop`.
+
+(SH3) The state hack and -fpedantic-bottoms.  The flag -fpedantic-bottoms does
+  /not/ switch off the state hack.  For example, even with -fpedantic-bottoms
+  we eta-expand
+      f = \x. case x of { True  -> \(s :: State# RealWorld). e1
+                        ; False -> \(s :: State# RealWorld). e2 }
+  to arity 2, so (f undefined) `seq` () converges.  Being pedantic about
+  this would make IO code dramatically slower.  The user's guide entry for
+  -fpedantic-bottoms therefore says "but see also -fno-state-hack": to be
+  fully pedantic, use both flags.
+
+A user who is bitten can use -fno-state-hack on the offending module.
+Conversely, GHC.Exts.oneShot lets a programmer assert one-shot-ness without
+relying on the hack; see Note [The one-shot state monad trick] in
+GHC.Utils.Monad.
 
 Note [ArityType]
 ~~~~~~~~~~~~~~~~
@@ -882,6 +938,9 @@ Here are the details:
 
 (PB4) There also is an interaction with Note [Combining arity type with demand info],
   outlined in Wrinkle (CAD1).
+
+(PB5) Note that the state hack applies even if `-fpedantic-bottoms` is on.
+  See (SH3) in Note [The state hack].
 -}
 
 --------------------------------------------------------------------------------
@@ -1030,7 +1089,7 @@ workSafeArityType :: ArityType -> ArityType
 --
 -- * f = \x. let v = expensive x in (\(s::State# RealWorld). blah)
 --   ArityType: [(C,x), (X,s1)], where \s is one-shot (the state hack;
---   see Note [The state-transformer hack]). No trimming: we assume that
+--   see Note [The state hack]). No trimming: we assume that
 --   (f 3) is applied to a state token at most once, so eta-expanding
 --   f to arity 2 does not duplicate `expensive x`.
 --
