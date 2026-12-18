@@ -11,5 +11,5 @@ test('hpc_fork',
       omit_ways(prof_ways),
       cmd_prefix(hpc_prefix),
       # The threaded nonmoving-gc doesn't support forkProcess. See #27547
-      omit_ways(['nonmoving_thr', 'nonmoving_thr_ghc', 'nonmoving_thr_sanity'])],
+      omit_ways(['nonmoving_thr', 'nonmoving_thr_ghc', 'nonmoving_thr_sanity']), all_available_io_managers],
      compile_and_run, ['-fhpc'])

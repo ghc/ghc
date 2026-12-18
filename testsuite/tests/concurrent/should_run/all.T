@@ -15,46 +15,46 @@ test('conc069', only_threaded_ways, compile_and_run, [''])
 test('conc069a', only_threaded_ways, compile_and_run, [''])
 # this test gives slightly different results for non-threaded ways, so omit
 # those for now.
-test('conc070', only_threaded_ways, compile_and_run, [''])
+test('conc070', [only_threaded_ways, all_available_io_managers], compile_and_run, [''])
 
 test('conc071',
   [ omit_ways(concurrent_ways)
   , js_skip # JS RTS doesn't report the same cap/locked status
   ] , compile_and_run, [''])
 test('conc072', only_ways(concurrent_ways), compile_and_run, [''])
-test('conc073', normal, compile_and_run, [''])
+test('conc073', all_available_io_managers, compile_and_run, [''])
 
 test('T367_letnoescape',
      [run_timeout_multiplier(0.02), fragile_for(7297,['optllvm']),
      # wasm32 rts has no timer and scheduler always behaves as -C0,
      # see Note [No timer on wasm32] in rts. It'll be stuck in the
      # thread that infinitely loops, which is the expected behavior.
-     when(arch('wasm32'), skip)],
+     when(arch('wasm32'), skip), all_available_io_managers],
      compile_and_run, ['-fno-omit-yields'])
 
 test('T1980', normal, compile_and_run, [''])
-test('T2910', normal, compile_and_run, [''])
-test('T2910a', normal, compile_and_run, [''])
+test('T2910', all_available_io_managers, compile_and_run, [''])
+test('T2910a', all_available_io_managers, compile_and_run, [''])
 test('T3279', normal, compile_and_run, [''])
 
 # This test takes a long time with the default context switch interval
 test('T3429', [ extra_run_opts('+RTS -C0.001 -RTS'),
                 req_ghc_with_threaded_rts,
                 unless(unregisterised(), extra_ways(['debug_numa'])),
-                when(opsys('mingw32'), fragile_for(28249, ['debug_numa'])) ],
+                when(opsys('mingw32'), fragile_for(28249, ['debug_numa'])), all_available_io_managers ],
      compile_and_run, [''])
 
 # without -O, goes into an infinite loop
 # times out with ghci
-test('T4030', omit_ghci, compile_and_run, ['-O'])
+test('T4030', [omit_ghci, all_available_io_managers], compile_and_run, ['-O'])
 
-test('throwto002', js_fragile(24259), compile_and_run, [''])
-test('throwto003', normal, compile_and_run, [''])
+test('throwto002', [js_fragile(24259), all_available_io_managers], compile_and_run, [''])
+test('throwto003', all_available_io_managers, compile_and_run, [''])
 
 test('mask001', normal, compile_and_run, [''])
-test('mask002', js_broken(22261), compile_and_run, [''])
+test('mask002', [js_broken(22261), all_available_io_managers], compile_and_run, [''])
 
-test('async001', normal, compile_and_run, [''])
+test('async001', all_available_io_managers, compile_and_run, [''])
 
 test('numsparks001', only_ways(['threaded1']), compile_and_run, [''])
 
@@ -63,7 +63,7 @@ test('T4262', [ skip, # skip for now, it doesn't give reliable results
                 unless(opsys('linux'),skip) ],
               compile_and_run, [''])
 
-test('T4813', normal, compile_and_run, [''])
+test('T4813', all_available_io_managers, compile_and_run, [''])
 test('T4811', normal, compile_and_run, [''])
 
 test('allowinterrupt001', normal, compile_and_run, [''])
@@ -76,11 +76,11 @@ test('T5558',
            (" ".join(str(i) for i in range(1,101)), c)) ],
      compile_and_run, [''])
 
-test('T5421', normal, compile_and_run, [''])
-test('T5611', fragile(12751), compile_and_run, [''])
-test('T5611a', fragile(12751), compile_and_run, [''])
+test('T5421', all_available_io_managers, compile_and_run, [''])
+test('T5611', [fragile(12751), all_available_io_managers], compile_and_run, [''])
+test('T5611a', [fragile(12751), all_available_io_managers], compile_and_run, [''])
 test('T5238', normal, compile_and_run, [''])
-test('T5866', exit_code(1), compile_and_run, [''])
+test('T5866', [exit_code(1), all_available_io_managers], compile_and_run, [''])
 
 test('readMVar1', normal, compile_and_run, [''])
 test('readMVar2', normal, compile_and_run, [''])
@@ -88,7 +88,7 @@ test('readMVar3', normal, compile_and_run, [''])
 test('tryReadMVar1', normal, compile_and_run, [''])
 test('tryReadMVar2', normal, compile_and_run, [''])
 
-test('T7970', normal, compile_and_run, [''])
+test('T7970', all_available_io_managers, compile_and_run, [''])
 test('AtomicPrimops', normal, compile_and_run, [''])
 
 # test uses 2 threads and yield, scheduling can vary with threaded2
@@ -138,48 +138,49 @@ test('conc012',
      compile_and_run, [''])
 
 test('conc013', normal, compile_and_run, [''])
-test('conc014', normal, compile_and_run, [''])
+test('conc014', all_available_io_managers, compile_and_run, [''])
 test('conc015',
-  [ when(arch("javascript"), fragile(22261)) # delays are flaky with the JS backend when the system is overloaded
+  [ when(arch("javascript"), fragile(22261)), # delays are flaky with the JS backend when the system is overloaded
+    all_available_io_managers
   ], compile_and_run, [''])
-test('conc015a', normal, compile_and_run, [''])
+test('conc015a', all_available_io_managers, compile_and_run, [''])
 test('conc016', [omit_ways(concurrent_ways)  # see comment in conc016.hs
                 , js_skip
                 ],
                 compile_and_run, [''])
-test('conc017', normal, compile_and_run, [''])
-test('conc017a', normal, compile_and_run, [''])
-test('conc018', normal, compile_and_run, [''])
-test('conc019', [extra_run_opts('+RTS -K16m -RTS')], compile_and_run, [''])
-test('conc020', normal, compile_and_run, [''])
+test('conc017', all_available_io_managers, compile_and_run, [''])
+test('conc017a', all_available_io_managers, compile_and_run, [''])
+test('conc018', all_available_io_managers, compile_and_run, [''])
+test('conc019', [extra_run_opts('+RTS -K16m -RTS'), all_available_io_managers], compile_and_run, [''])
+test('conc020', all_available_io_managers, compile_and_run, [''])
 test('conc021',
   [ omit_ghci, exit_code(1)
   , js_skip # foreign exports not supported yet
   ],
   compile_and_run, [''])
-test('conc022', normal, compile_and_run, [''])
+test('conc022', all_available_io_managers, compile_and_run, [''])
 
-test('conc024', when(opsys('mingw32'), fragile(17733)), compile_and_run, [''])
+test('conc024', [when(opsys('mingw32'), fragile(17733)), all_available_io_managers], compile_and_run, [''])
 test('conc025', normal, compile_and_run, [''])
-test('conc026', normal, compile_and_run, [''])
+test('conc026', all_available_io_managers, compile_and_run, [''])
 test('conc028', normal, compile_and_run, [''])
 test('conc029', normal, compile_and_run, [''])
 test('conc030', extra_run_opts('+RTS -K4M -RTS'), compile_and_run, [''])
 
-test('conc031', exit_code(1), compile_and_run, [''])
+test('conc031', [exit_code(1), all_available_io_managers], compile_and_run, [''])
 
 test('conc032', normal, compile_and_run, [''])
-test('conc033', when(config.have_ext_interp and not js_arch() and not wasm_arch(), extra_ways(['ghci-ext'])), compile_and_run, [''])
+test('conc033', [when(config.have_ext_interp and not js_arch() and not wasm_arch(), extra_ways(['ghci-ext'])), all_available_io_managers], compile_and_run, [''])
 
 # Omit for GHCi, because it just sits there waiting for you to press ^C
 test('conc034', [
                  normal,
                  omit_ghci,
                  extra_run_opts('+RTS -C0 -RTS'),
-                 js_skip],
+                 js_skip, all_available_io_managers],
 		compile_and_run, [''])
 
-test('conc035', normal, compile_and_run, [''])
+test('conc035', all_available_io_managers, compile_and_run, [''])
 
 # conc036: now skipped entirely.  This test attempts to check that
 # unsafe foreign calls block other threads, but doing that reliably is
@@ -204,11 +205,12 @@ test('foreignInterruptible', [when(fast(), skip),
                               # I don't think we support interrupting Sleep()
                               # on Windows.  --SDM
                               only_threaded_ways,
+                              all_available_io_managers,
                               ],
       compile_and_run, [''])
 
-test('conc037', only_ways(['threaded1', 'threaded2', 'nonmoving_thr']), compile_and_run, [''])
-test('conc038', only_ways(['threaded1', 'threaded2', 'nonmoving_thr']), compile_and_run, [''])
+test('conc037', [only_ways(['threaded1', 'threaded2', 'nonmoving_thr']), all_available_io_managers], compile_and_run, [''])
+test('conc038', [only_ways(['threaded1', 'threaded2', 'nonmoving_thr']), all_available_io_managers], compile_and_run, [''])
 
 # Omit for GHCi and for the JS backend, uses foreign export
 # Omit for the threaded ways, because in this case the main thread is allowed to
@@ -216,7 +218,7 @@ test('conc038', only_ways(['threaded1', 'threaded2', 'nonmoving_thr']), compile_
 test('conc039', [omit_ways(ghci_ways + threaded_ways), js_skip], compile_and_run, [''])
 
 # Omit for GHCi and for the JS backend, uses foreign export
-test('conc040', [exit_code(1), omit_ghci, js_skip], compile_and_run, [''])
+test('conc040', [exit_code(1), omit_ghci, js_skip, all_available_io_managers], compile_and_run, [''])
 
 # STM-related tests.
 test('conc041', normal, compile_and_run, [''])
@@ -225,7 +227,7 @@ test('conc043', normal, compile_and_run, [''])
 test('conc044', normal, compile_and_run, [''])
 test('conc045', normal, compile_and_run, [''])
 
-test('conc058', normal, compile_and_run, [''])
+test('conc058', all_available_io_managers, compile_and_run, [''])
 
 test('conc059',
      [only_ways(['threaded1', 'threaded2', 'nonmoving_thr']),
@@ -235,12 +237,12 @@ test('conc059',
 # This test sometimes just exits successfully
 # when run the threaded2 way. The problem hasn't been diagnosed yet
 test('conc064',
-     exit_code(1),
+     [exit_code(1), all_available_io_managers],
      compile_and_run, [''])
 
-test('conc065', ignore_stdout, compile_and_run, [''])
-test('conc066', ignore_stdout, compile_and_run, [''])
-test('conc067', ignore_stdout, compile_and_run, [''])
+test('conc065', [ignore_stdout, all_available_io_managers], compile_and_run, [''])
+test('conc066', [ignore_stdout, all_available_io_managers], compile_and_run, [''])
+test('conc067', [ignore_stdout, all_available_io_managers], compile_and_run, [''])
 
 # omit threaded2, the behaviour of this test is non-deterministic with more
 # than one CPU.
@@ -252,7 +254,8 @@ test('setnumcapabilities001',
        when(have_thread_sanitizer(), expect_broken(18808)),
        req_target_smp,
        req_ghc_smp,
-       fragile(22989)
+       fragile(22989),
+       all_available_io_managers
      ],
      compile_and_run, [''])
 
@@ -262,7 +265,8 @@ test('T21651',
        when(opsys('darwin'),extra_run_opts('8 12 2000 100')),
        unless(opsys('darwin'),extra_run_opts('8 12 2000 200')), # darwin runners complain of too many open files
        req_target_smp,
-       req_ghc_smp
+       req_ghc_smp,
+       all_available_io_managers
      ],
      compile_and_run, [''])
 
@@ -335,6 +339,7 @@ test('T21969f',
 test('registerFd001',
      [ only_ways(['threaded1','threaded2', 'nonmoving_thr', 'profthreaded']),
        when(opsys('mingw32'),skip), # POSIX only
+       all_available_io_managers,
      ],
      compile_and_run, [''])
 
@@ -342,7 +347,8 @@ test('hs_try_putmvar001',
      [
      when(opsys('mingw32'),skip), # uses pthread APIs in the C code
      only_ways(['threaded1', 'threaded2', 'nonmoving_thr']),
-     req_c
+     req_c,
+     all_available_io_managers
      ],
      compile_and_run,
      ['hs_try_putmvar001_c.c'])
@@ -370,30 +376,36 @@ test('hs_try_putmvar003',
      ['hs_try_putmvar003_c.c'])
 
 # Check forkIO exception determinism under optimization
-test('T13330', normal, compile_and_run, ['-O'])
+test('T13330', all_available_io_managers, compile_and_run, ['-O'])
 
 test('T16761', normal, compile_and_run, [''])
 
-test('T26341', normal, compile_and_run, [''])
+# With WinIO, threadDelay catches the asynchronous exception and throws it
+# again as a synchronous exception.
+test('T26341', all_available_io_managers_except(['winio']), compile_and_run, [''])
 
 # Test EINTR for async I/O interrupted by an exception (#26341)
+# On Windows the non-threaded RTS reads an FD with asyncRead#. This uses the
+# worker threads of the win32-legacy I/O manager, which WinIO does not start.
 test('T26341a'
     # test uses pipe operations which are not supported by the JS/wasm backends
-    , when(arch('wasm32') or arch('javascript'), skip)
+    , [when(arch('wasm32') or arch('javascript'), skip), all_available_io_managers_except(['winio'])]
     , compile_and_run, ['-package process'])
 
 # Stress test: many threads repeatedly interrupt and re-enter async-blocked
 # thunks (#26341). Before the fix, this would crash due to dangling
 # StgAsyncIOResult pointers on the stack.
+# No WinIO, for the same reason as T26341a.
 test('T26341b'
     # test uses pipe operations which are not supported by the JS/wasm backends
-    , when(arch('wasm32') or arch('javascript'), skip)
+    , [when(arch('wasm32') or arch('javascript'), skip), all_available_io_managers_except(['winio'])]
     , compile_and_run, ['-package process'])
 
 # Scheduler fairness
 test('T27105',
      [when(arch('wasm32'), skip),   # same reason as T367_letnoescape
       fragile(27522),
+      all_available_io_managers,
       run_timeout_multiplier(0.05)], # we expect this to run for ~2s
      compile_and_run, [''])
 test('T27105_fail',
@@ -404,4 +416,4 @@ test('T27105_fail',
      multimod_compile_and_run, ['T27105.hs', ''])
 
 test('T27657a', normal, compile_and_run, [''])
-test('T27657b', normal, compile_and_run, [''])
+test('T27657b', all_available_io_managers, compile_and_run, [''])
