@@ -41,7 +41,7 @@ test('hReady002',
       omit_ghci,
       multi_cpu_race,
       js_broken(22374),
-      when(arch('wasm32'), fragile(23275))],
+      when(arch('wasm32'), fragile(23275)), all_available_io_managers],
      compile_and_run, [''])
 
 test('hSeek001', normal, compile_and_run, [''])
@@ -103,6 +103,7 @@ test('hGetBuf001',
      , expect_fail_if_windows
      , js_broken(22374)
      , req_process
+     , all_available_io_managers
      ],
      compile_and_run, ['-package unix'])
 
@@ -182,8 +183,8 @@ test('T17414',
      compile_and_run, [''])
 test('T17510', expect_broken(17510), compile_and_run, [''])
 test('bytestringread001', extra_run_opts('test.data'), compile_and_run, [''])
-test('T17912', [only_ways(['threaded1']), when(opsys('mingw32'),fragile(24739))], compile_and_run, [''])
-test('T18832', only_ways(['threaded1']), compile_and_run, [''])
+test('T17912', [only_ways(['threaded1']), when(opsys('mingw32'),fragile(24739)), all_available_io_managers], compile_and_run, [''])
+test('T18832', [only_ways(['threaded1']), all_available_io_managers], compile_and_run, [''])
 
 test('mkdirExists', [exit_code(1), when(opsys('mingw32'), ignore_stderr)], compile_and_run, [''])
 
@@ -200,9 +201,9 @@ test('osHandles002WindowsHandles', only_ways(['winio', 'winio_threaded']), compi
 # this would likely involve creating bindings to C code.
 test('T27971',
      [ unless(opsys('mingw32'), skip)
-     , extra_ways(['winio_threaded'])
-     , only_ways(['threaded1', 'winio_threaded'])
+     , only_ways(['threaded1'])
      , extra_hc_opts('-package process')
+     , all_available_io_managers
      ],
      compile_and_run, [''])
 

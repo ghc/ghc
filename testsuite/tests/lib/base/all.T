@@ -7,7 +7,7 @@ test('T24672',
      , js_broken(22261)
      , req_process
      # The threaded nonmoving-gc doesn't support forkProcess. See #27547
-     , omit_ways(['nonmoving_thr', 'nonmoving_thr_ghc', 'nonmoving_thr_sanity'])]
+     , omit_ways(['nonmoving_thr', 'nonmoving_thr_ghc', 'nonmoving_thr_sanity']), all_available_io_managers]
      , compile_and_run, [''])
 test('T17310', normal, compile, [''])
 test('T19691', normal, compile, [''])
