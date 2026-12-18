@@ -919,7 +919,7 @@ bool awaitCompletedTimeoutsOrIO(CapIOManager *iomgr)
 
 #if defined(IOMGR_ENABLED_EPOLL)
         case IO_MANAGER_EPOLL:
-          awaitCompletedTimeoutsOrIOEPoll(iomgr);
+          completed = awaitCompletedTimeoutsOrIOEPoll(iomgr);
           break;
 #endif
 
