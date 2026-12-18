@@ -1,0 +1,14 @@
+section: compiler
+synopsis: Distinguish precise and imprecise exceptions more carefully
+issues: #28333
+mrs: !17233
+description: {
+  Precise exceptions (thrown by, say, ``throwIO`` in the IO monad) are supposed to be very
+  predictable, while imprecise ones (e.g. calls to ``error``) are more
+  (by design) dependent on the compiler-chosen evaluation order.
+  This change makes GHC a bit more careful about not accidentally
+  substituting an imprecise exception for a precise one.
+
+  The user-visible change is that, in some obscure programs, you may
+  now get a precise exception (as expected) rather than an imprecise one.
+}
