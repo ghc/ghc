@@ -167,13 +167,14 @@ stg_gc_noregs
     }
 
   alloc_large_block:
-    CLOSE_NURSERY();
-    CBool got_it;
-    (got_it) = ccall threadHeapOverflowLargeAlloc(MyCapability() "ptr", HpAlloc);
-    if (got_it == 0 :: CBool) {
+    W_ next; // (bdescr *)
+    (next) = ccall threadHeapOverflowLargeAlloc(MyCapability() "ptr", HpAlloc);
+    if (next == NULL) {
         ret = HeapOverflow;
         goto scheduler;
     } else {
+        CLOSE_NURSERY();
+        ccall assignThreadNurseryBlock(MyCapability() "ptr", next);
         goto continue_or_yield;
     }
 

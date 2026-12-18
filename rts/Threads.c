@@ -583,14 +583,11 @@ isThreadBound(StgTSO* tso USED_IF_THREADS)
    individual constructors that exceed BLOCK_SIZE.
    -------------------------------------------------------------------------- */
 
-bool
+bdescr *
 threadHeapOverflowLargeAlloc (Capability *cap, StgWord rHpAlloc)
 {
-    // The thread has asked for a large block. Get one and push it on
-    // the front of the nursery.
-    //
-    // Precondition: the existing nursery block must have been closed using
-    // CLOSE_NURSERY.
+    // The thread has asked for a large block.
+    // Get one unless the nursery is full and we need to GC first.
 
     ASSERT(rHpAlloc > BLOCK_SIZE);
 
@@ -607,7 +604,7 @@ threadHeapOverflowLargeAlloc (Capability *cap, StgWord rHpAlloc)
         // infinite loop if the nursery has only one block.
         cap->r.rNursery->n_blocks != 1) {
 
-        return false; // failure: must now GC
+        return NULL; // failure: must now GC
     }
 
     bdescr *bd = allocGroupOnNode_lock(cap->node,blocks);
@@ -627,19 +624,26 @@ threadHeapOverflowLargeAlloc (Capability *cap, StgWord rHpAlloc)
         x->flags = 0;
     }
 
-    // This assert can be a performance killer if the app is doing lots
-    // of large block allocations.
-    IF_DEBUG(sanity, checkNurserySanity(cap->r.rNursery));
-
-    // now update the nursery to point to the new block
-    finishedNurseryBlock(cap, cap->r.rCurrentNursery);
-    cap->r.rCurrentNursery = bd;
-
-    return true; // success: no need to GC
-
-    // The caller should now use OPEN_NURSERY to use the new block.
+    return bd; // success: no need to GC
 }
 
+void assignThreadNurseryBlock(Capability *cap, bdescr *bd)
+{
+  // The thread has asked for a large block.
+  // Push it on the front of the nursery.
+  //
+  // Precondition: the existing nursery block must have been closed using
+  // CLOSE_NURSERY.
+
+  // This assert can be a performance killer if the app is doing lots
+  // of large block allocations.
+  IF_DEBUG(sanity, checkNurserySanity(cap->r.rNursery));
+
+  // now update the nursery to point to the new block
+  finishedNurseryBlock(cap, cap->r.rCurrentNursery);
+  cap->r.rCurrentNursery = bd;
+  // The caller should now use OPEN_NURSERY to use the new block.
+}
 
 /* -----------------------------------------------------------------------------
    Stack overflow

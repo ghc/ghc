@@ -39,7 +39,8 @@ bool removeThreadFromDeQueue   (Capability *cap, StgTSO **head, StgTSO **tail, S
 StgBool isThreadBound (StgTSO* tso);
 
 // Large heap allocation requests from generated code
-bool threadHeapOverflowLargeAlloc (Capability *cap, StgWord rHpAlloc);
+bdescr * threadHeapOverflowLargeAlloc (Capability *cap, StgWord rHpAlloc);
+void assignThreadNurseryBlock(Capability *cap, bdescr *bd);
 
 // Overflow/underflow
 void threadStackOverflow  (Capability *cap, StgTSO *tso);
