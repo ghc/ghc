@@ -19,7 +19,7 @@ test('testmblockalloc',
 # See bug #101, test requires +RTS -c (or equivalently +RTS -M<something>)
 # only GHCi triggers the bug, but we run the test all ways for completeness.
 test('bug1010',
-     extra_ways(['compacting_gc']),
+     [extra_ways(['compacting_gc']), all_available_io_managers],
      compile_and_run, [''])
 
 def normalise_address(str):
@@ -54,7 +54,7 @@ test('derefnull',
       # since these test are supposed to crash the
       # profile report will be empty always.
       # so disable the check for profiling
-      when(opsys('mingw32'), omit_ways(prof_ways))],
+      when(opsys('mingw32'), omit_ways(prof_ways)), all_available_io_managers],
      compile_and_run, ['-with-rtsopts="--generate-stack-traces=no"'])
 test('divbyzero',
      [# SIGFPE on Linux
@@ -97,7 +97,7 @@ test('divbyzero',
       # since these test are supposed to crash the
       # profile report will be empty always.
       # so disable the check for profiling
-      when(opsys('mingw32'), omit_ways(prof_ways))],
+      when(opsys('mingw32'), omit_ways(prof_ways)), all_available_io_managers],
      compile_and_run, ['-with-rtsopts="--generate-stack-traces=no"'])
 
 def remove_parenthesis(s):
@@ -122,13 +122,14 @@ test('outofmem2',
 test('T2047',
      [ignore_stdout,
       when(opsys('freebsd'), fragile(25751)),
-      extra_ways(['compacting_gc'])],
+      extra_ways(['compacting_gc']), all_available_io_managers],
      compile_and_run, ['-package containers'])
 
 # Blackhole-detection test.
 # Skip GHCi due to #2786
 test('T2783', [ omit_ghci, exit_code(1)
               , fragile_for(2783, ['threaded1'])
+              , all_available_io_managers
               ], compile_and_run, [''])
 
 # Test the work-stealing deque implementation.  We run this test in
@@ -151,21 +152,22 @@ test('testmutexstaticinit',
 
 test('T3236', [c_src, only_ways(['normal','threaded1']), exit_code(1)], compile_and_run, [''])
 
-test('stack001', extra_run_opts('+RTS -K32m -RTS'), compile_and_run, [''])
+test('stack001', [extra_run_opts('+RTS -K32m -RTS'), all_available_io_managers], compile_and_run, [''])
 test('stack002', [extra_files(['stack001.hs']),
-                  extra_run_opts('+RTS -K32m -k4m -RTS')],
+                  extra_run_opts('+RTS -K32m -k4m -RTS'), all_available_io_managers],
      compile_and_run, [''])
 
 # run this test with very small stack chunks to exercise the stack
 # overflow/underflow machinery.
 test('stack003', [ omit_ghci, # parameter 50000 is not passed
-                   extra_run_opts('500000 +RTS -kc1k -kb100 -K96m -RTS') ],
+                   extra_run_opts('500000 +RTS -kc1k -kb100 -K96m -RTS'), all_available_io_managers ],
                  compile_and_run, [''])
 
 # Test that +RTS -K0 (e.g. no stack limit) parses correctly
 test('stack004', [ extra_run_opts('+RTS -K0 -RTS')
                  , js_broken(22374)
                  , expect_broken_for(14913, ['ghci'])
+                 , all_available_io_managers
                  ], compile_and_run, [''])
 
 test('atomicinc', [ c_src, only_ways(['normal','threaded1', 'threaded2']) ], compile_and_run, [''])
@@ -175,7 +177,8 @@ compile_and_run, [''])
 test('T3424',
      [ when(unregisterised(), fragile(16349)),
        when(fast(), skip),
-       only_ways(['normal','threaded1','ghci'])
+       only_ways(['normal','threaded1','ghci']),
+       all_available_io_managers
      ],
      compile_and_run, [''])
 
@@ -183,24 +186,27 @@ test('T3424',
 test('rtsflags001', [ only_ways(['normal']),
                       exit_code(1),
                       extra_run_opts('+RTS -H1k -RTS'),
-                      js_skip # JS backend uses its own rts.
+                      js_skip, # JS backend uses its own rts.
+                      all_available_io_managers
                     ],
                      compile_and_run, [''])
 
 # Crashed with 7.2 and earlier
-test('rtsflags002', [ only_ways(['normal']), js_broken(22261) ], compile_and_run, ['-with-rtsopts="-B -B -B"'])
+test('rtsflags002', [ only_ways(['normal']), js_broken(22261), all_available_io_managers ], compile_and_run, ['-with-rtsopts="-B -B -B"'])
 
 # omit dyn and profiling ways, because we don't build dyn_l or p_l
 # variants of the RTS by default
 test('traceEvent', [ omit_ways(['dyn'] + ghci_ways + prof_ways),
                      extra_run_opts('+RTS -ls -RTS'),
-                     js_skip # JS backend has no payload size limit
+                     js_skip, # JS backend has no payload size limit
+                     all_available_io_managers
                    ],
                    compile_and_run, [''])
 
 test('traceBinaryEvent', [ omit_ways(['dyn'] + ghci_ways + prof_ways),
                            extra_run_opts('+RTS -ls -RTS'),
-                           js_skip # traceBinaryEvent not supported
+                           js_skip, # traceBinaryEvent not supported
+                           all_available_io_managers
                            ],
                          compile_and_run, [''])
 
@@ -242,6 +248,7 @@ test('exec_signals',
       pre_cmd('$MAKE -s --no-print-directory exec_signals-prep'),
       cmd_prefix('./exec_signals_prepare'),
       req_process,
+      all_available_io_managers,
       req_c], # C compiler is used to build exec_signals_prepare/child programs.
               # With the JS backend, it fails because these programs are
               # compiled with Emscipten and they can't be directly executed
@@ -273,7 +280,7 @@ test('EPollBadFd',
       omit_ghci, io_managers(['epoll'])],
      compile_and_run, [''])
 
-test('return_mem_to_os', normal, compile_and_run, [''])
+test('return_mem_to_os', all_available_io_managers, compile_and_run, [''])
 
 test('T4850',
   [ when(opsys('mingw32'), expect_broken(4850))
@@ -287,12 +294,12 @@ def config_T5250(name, opts):
 test('T5250', [extra_files(['spalign.c']),
                 config_T5250,
                 when(platform('i386-unknown-linux'),
-                            expect_broken_for(4211,['llvm']))],
+                            expect_broken_for(4211,['llvm'])), all_available_io_managers],
               compile_and_run, ['spalign.c'])
 
 test('T5423', cmm_src, makefile_test, ['T5423'])
 
-test('T5993', extra_run_opts('+RTS -k8 -RTS'), compile_and_run, [''])
+test('T5993', [extra_run_opts('+RTS -k8 -RTS'), all_available_io_managers], compile_and_run, [''])
 
 test('T6006', [ omit_ways(prof_ways + ghci_ways),
                  pre_cmd('$MAKE -s --no-print-directory T6006_setup'),
@@ -312,13 +319,14 @@ test('UserSignalAfterExit',
 
 test('T7037', req_c, makefile_test, ['T7037'])
 
-test('T7087', exit_code(1), compile_and_run, [''])
+test('T7087', [exit_code(1), all_available_io_managers], compile_and_run, [''])
 test('T7160', [ # finalization order is different in the nonmoving
                 omit_ways(['nonmoving', 'nonmoving_thr', 'nonmoving_thr_ghc', 'nonmoving_thr_sanity'])
               , js_broken(22261)
+              , all_available_io_managers
               ], compile_and_run, [''])
 
-test('T7040', [req_c], compile_and_run, ['T7040_c.c'])
+test('T7040', [req_c, all_available_io_managers], compile_and_run, ['T7040_c.c'])
 
 test('T7040_ghci',
      [extra_files(['T7040_c.h']),
@@ -329,23 +337,23 @@ test('T7040_ghci',
       when(opsys('linux') and not ghc_dynamic() and not arch('wasm32'), fragile(20706))],
      compile_and_run, ['T7040_ghci_c.o'])
 
-test('T7227', [extra_run_opts('+RTS -tT7227.stat --machine-readable -RTS')],
+test('T7227', [extra_run_opts('+RTS -tT7227.stat --machine-readable -RTS'), all_available_io_managers],
      compile_and_run, [''])
 
-test('T7636', [ exit_code(1), extra_run_opts('100000') ], compile_and_run, [''] )
+test('T7636', [ exit_code(1), extra_run_opts('100000'), all_available_io_managers ], compile_and_run, [''] )
 
-test('stablename001', [expect_fail_for(['hpc'])], compile_and_run, [''])
+test('stablename001', [expect_fail_for(['hpc']), all_available_io_managers], compile_and_run, [''])
 # hpc should fail this, because it tags every variable occurrence with
 # a different tick.  It's probably a bug if it works, hence expect_fail.
 
 test('T7815', [ multi_cpu_race,
                 extra_run_opts('50000 +RTS -N2 -RTS'),
                 req_target_smp, req_ghc_smp,
-                only_ways(['threaded1', 'threaded2']) ], compile_and_run, [''] )
+                only_ways(['threaded1', 'threaded2']), all_available_io_managers ], compile_and_run, [''] )
 
 # ignore_stderr because it contains a unique:
 #   ffishutdown: Main_dul: interrupted
-test('ffishutdown', [ignore_stderr, only_ways(['threaded1','threaded2'])],
+test('ffishutdown', [ignore_stderr, only_ways(['threaded1','threaded2']), all_available_io_managers],
      compile_and_run, [''])
 
 # Times out in ghci way.
@@ -355,17 +363,18 @@ test('T7919', [ when(fast(), skip)
               , req_th
               , when(arch('i386') or platform('x86_64-unknown-linux'), fragile(22283))
               , js_fragile(24259)
+              , all_available_io_managers
               ]
               , compile_and_run, [config.ghc_th_way_flags])
 
-test('T8035', normal, compile_and_run, [''])
+test('T8035', all_available_io_managers, compile_and_run, [''])
 
 test('T8209', [ req_target_smp, req_ghc_smp, only_ways(threaded_ways), ignore_stdout,
                 when(opsys('freebsd') or opsys('darwin'),
-                     fragile_for(27948, ['ghci', 'ghci-opt'])) ],
+                     fragile_for(27948, ['ghci', 'ghci-opt'])), all_available_io_managers ],
               compile_and_run, [''])
 
-test('T8242', [ req_target_smp, req_ghc_smp, only_ways(threaded_ways), ignore_stdout ],
+test('T8242', [ req_target_smp, req_ghc_smp, only_ways(threaded_ways), ignore_stdout, all_available_io_managers ],
               compile_and_run, [''])
 
 test('T8124', [ only_ways(threaded_ways), omit_ghci,
@@ -378,17 +387,17 @@ test('T8124', [ only_ways(threaded_ways), omit_ghci,
 
 # +RTS -A8k makes it fail faster
 # The ghci way gets confused by the RTS options
-test('T9045', [ omit_ghci, extra_run_opts('10000 +RTS -A8k -RTS') ], compile_and_run, [''])
+test('T9045', [ omit_ghci, extra_run_opts('10000 +RTS -A8k -RTS'), all_available_io_managers ], compile_and_run, [''])
 
 # T9078 needs to be compiled with -debug, which threaded1 does for us.
 # Assert failure is reproducible with ghc-7.8.2.
-test('T9078', only_ways(['threaded1']), compile_and_run, [''])
+test('T9078', [only_ways(['threaded1']), all_available_io_managers], compile_and_run, [''])
 
 test('T10017', [ when(opsys('mingw32'), skip)
                , when(unregisterised(), skip)
                , req_target_smp
                , req_ghc_smp
-               , only_ways(threaded_ways), extra_run_opts('+RTS -N2 -RTS') ], compile_and_run, [''])
+               , only_ways(threaded_ways), extra_run_opts('+RTS -N2 -RTS'), all_available_io_managers ], compile_and_run, [''])
 
 test('UserSignalException',
      [when(opsys('mingw32'), skip), when(arch('wasm32'), skip), js_skip,
@@ -401,25 +410,26 @@ test('T28067',
       only_ways(['normal']), all_available_io_managers],
      compile_and_run, [''])
 
-test('T11108', normal, compile_and_run, [''])
+test('T11108', all_available_io_managers, compile_and_run, [''])
 
 test('GcStaticPointers', [ when(doing_ghci()
                          , extra_hc_opts('-fobject-code'))
                          , js_broken(22261)
+                         , all_available_io_managers
                          ],
      compile_and_run, [''])
-test('ListStaticPointers', [when(doing_ghci(), extra_hc_opts('-fobject-code'))],
+test('ListStaticPointers', [when(doing_ghci(), extra_hc_opts('-fobject-code')), all_available_io_managers],
      compile_and_run, [''])
 
 # 251 = RTS exit code for "out of memory"
-test('overflow1', [ js_skip, exit_code(251), when(wordsize(32), expect_broken(15255)) ],
+test('overflow1', [ js_skip, exit_code(251), when(wordsize(32), expect_broken(15255)), all_available_io_managers ],
      compile_and_run, [''])
 test('overflow2', [ js_skip,
                     exit_code(1 if arch('wasm32') else 251),
-                    when(arch('wasm32'), ignore_stderr) ], compile_and_run, [''])
+                    when(arch('wasm32'), ignore_stderr), all_available_io_managers ], compile_and_run, [''])
 test('overflow3', [ js_skip,
                     exit_code(1 if arch('wasm32') else 251),
-                    when(arch('wasm32'), ignore_stderr) ], compile_and_run, [''])
+                    when(arch('wasm32'), ignore_stderr), all_available_io_managers ], compile_and_run, [''])
 
 def grep_stderr(pattern):
     def wrapper(cmd, pattern=pattern):
@@ -432,26 +442,27 @@ test('T9839_01',
      [ omit_ghci, extra_run_opts('+RTS -T-s'), no_check_hp
      , grep_stderr('given an argument when none was expected')
      , js_broken(22261)
+     , all_available_io_managers
      ],
      compile_and_run, [''])
 
 test('T9839_02',
      [only_ways(prof_ways), extra_run_opts('+RTS -Pax'), no_check_hp,
-      grep_stderr('given an argument when none was expected')],
+      grep_stderr('given an argument when none was expected'), all_available_io_managers],
      compile_and_run, [''])
 
 test('T9839_03',
      [only_ways(prof_ways), extra_run_opts('+RTS -Px'), no_check_hp,
-      grep_stderr('given an argument when none was expected')],
+      grep_stderr('given an argument when none was expected'), all_available_io_managers],
      compile_and_run, [''])
 
 test('T9839_04',
-     [only_ways(prof_ways), extra_run_opts('+RTS -xc')],
+     [only_ways(prof_ways), extra_run_opts('+RTS -xc'), all_available_io_managers],
      compile_and_run, [''])
 
 test('T9839_05',
      [only_ways(prof_ways), extra_run_opts('+RTS -xcx'), no_check_hp,
-      grep_stderr('given an argument when none was expected')],
+      grep_stderr('given an argument when none was expected'), all_available_io_managers],
      compile_and_run, [''])
 
 # mingw32 skip as UNIX pipe and close(fd) is used to exercise the problem
@@ -477,13 +488,14 @@ test('T24450',
      # than that of the program running under it, which tests nothing.
      , when(arch('wasm32'), skip)
      , cmd_wrapper(lambda c: c + ' <&- >&-')
+     , all_available_io_managers
      ], compile_and_run, [''])
 
 # 20000 was easily enough to trigger the bug with 7.10
-test('T10904', [ extra_run_opts('20000'), req_c ],
+test('T10904', [ extra_run_opts('20000'), req_c, all_available_io_managers ],
                compile_and_run, ['T10904lib.c'])
 
-test('T10728', [extra_run_opts('+RTS -maxN3 -RTS'), only_ways(['threaded2'])],
+test('T10728', [extra_run_opts('+RTS -maxN3 -RTS'), only_ways(['threaded2']), all_available_io_managers],
                compile_and_run, [''])
 
 test('T9405', [when(opsys('mingw32'), fragile(21361)), js_broken(22261)], makefile_test, ['T9405'])
@@ -494,9 +506,9 @@ test('T11788', [ when(ghc_dynamic(), skip)
 
 test('T10296a', [req_ghc_smp, req_c], makefile_test, ['T10296a'])
 
-test('T10296b', [only_ways(['threaded2'])], compile_and_run, [''])
+test('T10296b', [only_ways(['threaded2']), all_available_io_managers], compile_and_run, [''])
 
-test('numa001', [ extra_run_opts('8'), unless(unregisterised(), extra_ways(['debug_numa'])), req_ghc_with_threaded_rts ]
+test('numa001', [ extra_run_opts('8'), unless(unregisterised(), extra_ways(['debug_numa'])), req_ghc_with_threaded_rts, all_available_io_managers ]
                 , compile_and_run, [''])
 
 test('T12497', unless(opsys('mingw32'), skip), makefile_test, ['T12497'])
@@ -510,7 +522,7 @@ test('T12903', [ fragile(21184)
                , js_broken(22374)
                # The threaded nonmoving-gc doesn't support forkProcess. See #27547
                , omit_ways(['nonmoving_thr', 'nonmoving_thr_ghc', 'nonmoving_thr_sanity'])
-               , req_process]
+               , req_process, all_available_io_managers]
                , compile_and_run, [''])
 
 test('UserSignalForkProcess',
@@ -523,12 +535,13 @@ test('UserSignalForkProcess',
 test('T13832', [exit_code(1), req_ghc_with_threaded_rts], compile_and_run, ['-threaded'])
 # js_skip T13894 because the JS backend only allocates pinned arrays so this
 # test will always fail
-test('T13894', js_skip, compile_and_run, [''])
+test('T13894', [js_skip, all_available_io_managers], compile_and_run, [''])
 # this test fails with the profasm way on some machines but not others,
 # so we just skip it.
 test('T14497', [ omit_ways(['profasm'])
                , extra_ways(['compacting_gc'])
                , multi_cpu_race
+               , all_available_io_managers
                ]
                , compile_and_run, ['-O'])
 test('T14695', [js_broken(22359), ignore_stderr], makefile_test, ['T14695'])
@@ -537,11 +550,13 @@ test('T14702', [ ignore_stdout
                , when(opsys('mingw32'), fragile(18953))
                , only_ways(['threaded1', 'threaded2'])
                , extra_run_opts('+RTS -A32m -N8 -T -RTS')
+               , all_available_io_managers
                ]
                , compile_and_run, [''])
 
 test('T14900',
-  [ js_skip # Compact regions not supported by the JS backend yet
+  [ js_skip, # Compact regions not supported by the JS backend yet
+    all_available_io_managers
   ], compile_and_run, ['-package ghc-compact'])
 
 test('InternalCounters',
@@ -552,7 +567,7 @@ test('InternalCounters',
     # Likewise when ghc is linked with debug RTS using +debug_ghc
   , when(debug_rts(), skip)
   ], makefile_test, ['InternalCounters'])
-test('alloccounter1', js_broken(22261), compile_and_run,
+test('alloccounter1', [js_broken(22261), all_available_io_managers], compile_and_run,
   [
     # avoid allocating stack chunks, which counts as
     # allocation and messes up the results:
@@ -564,6 +579,7 @@ test('nursery-chunks1',
   , req_ghc_smp
   , req_target_smp
   , only_ways(['threaded1','threaded2'])
+  , all_available_io_managers
   ],
   compile_and_run,
   [''])
@@ -595,11 +611,11 @@ test('keep-cafs',
 
 # Test proper functioning of C++ exceptions within a C++ program.
 # On darwin, this requires -fcompact-unwind.
-test('T11829', [ req_c, check_errmsg("This is a test"), when(arch('wasm32'), fragile(23244)) ], compile_and_run,
+test('T11829', [ req_c, check_errmsg("This is a test"), when(arch('wasm32'), fragile(23244)), all_available_io_managers ], compile_and_run,
      ['T11829_c.cpp -package system-cxx-std-lib'])
 
-test('T16514', [req_c, omit_ghci], compile_and_run, ['T16514_c.c'])
-test('test-zeroongc', extra_run_opts('-DZ'), compile_and_run, ['-debug'])
+test('T16514', [req_c, omit_ghci, all_available_io_managers], compile_and_run, ['T16514_c.c'])
+test('test-zeroongc', [extra_run_opts('-DZ'), all_available_io_managers], compile_and_run, ['-debug'])
 
 test('T13676',
      [when(opsys('mingw32'), expect_broken(17447)),
@@ -611,22 +627,24 @@ test('InitEventLogging',
      , extra_run_opts('+RTS -RTS')
      , when(ghc_with_ipe(), skip) # IPE builds can change eventlog writer call counts.
      , req_c
+     , all_available_io_managers
      ],
      compile_and_run, ['InitEventLogging_c.c'])
 test('RestartEventLogging',
      [only_ways(['threaded1','threaded2']),
       extra_run_opts('+RTS -la -RTS'),
-      when(opsys('freebsd'), fragile(19724))],
+      when(opsys('freebsd'), fragile(19724)), all_available_io_managers],
      compile_and_run, ['RestartEventLogging_c.c'])
 
 test('T17088',
      [ only_ways(['compacting_gc'])
      , extra_ways(['compacting_gc'])
      , extra_run_opts('+RTS -A128k -RTS')
+     , all_available_io_managers
      ],
      compile_and_run, ['-rtsopts -O1'])
 
-test('T15427', js_broken(22374), compile_and_run, [''])
+test('T15427', [js_broken(22374), all_available_io_managers], compile_and_run, [''])
 
 test('T19481',
      [extra_run_opts('+RTS -T -RTS'),
@@ -635,7 +653,7 @@ test('T19481',
       # allocator on wasm] in rts
       when(arch('wasm32'), skip),
       # memory behavior changes appreciably with the nonmoving collector
-      omit_ways(['nonmoving', 'nonmoving_thr', 'nonmoving_thr_sanity'] + ghci_ways)],
+      omit_ways(['nonmoving', 'nonmoving_thr', 'nonmoving_thr_sanity'] + ghci_ways), all_available_io_managers],
      compile_and_run, [''])
 test('T19381',
      [extra_run_opts('+RTS -T -RTS'),
@@ -644,7 +662,7 @@ test('T19381',
       # allocator on wasm] in rts
       when(arch('wasm32'), skip),
       # memory behavior changes appreciably with the nonmoving collector
-      omit_ways(['nonmoving', 'nonmoving_thr', 'nonmoving_thr_sanity'] + ghci_ways)],
+      omit_ways(['nonmoving', 'nonmoving_thr', 'nonmoving_thr_sanity'] + ghci_ways), all_available_io_managers],
      compile_and_run, [''])
 test('T20199', [ grep_errmsg('Hello'), req_c ]
       , makefile_test, [])
@@ -652,13 +670,14 @@ test('T20199', [ grep_errmsg('Hello'), req_c ]
 # We need to be precise about the used way here as different ways may lead to
 # different closures (and their orders) on the stack (which is checked by this
 # test).
-test('cloneMyStack', [req_c,only_ways(['normal']), extra_files(['cloneStackLib.c'])],
+test('cloneMyStack', [req_c,only_ways(['normal']), extra_files(['cloneStackLib.c']), all_available_io_managers],
      compile_and_run, ['cloneStackLib.c'])
 
 test('cloneMyStack2',
   [ ignore_stdout
   , only_ways(['normal'])
   , js_broken(22261) # cloneMyStack# not yet implemented
+  , all_available_io_managers
   ], compile_and_run, [''])
 
 test('cloneMyStack_retBigStackFrame',
@@ -666,6 +685,7 @@ test('cloneMyStack_retBigStackFrame',
   , only_ways(['normal'])
   , extra_files(['cloneStackLib.c'])
   , ignore_stdout
+  , all_available_io_managers
   ], compile_and_run, ['cloneStackLib.c'])
 
 test('cloneThreadStack',
@@ -674,6 +694,7 @@ test('cloneThreadStack',
   , extra_ways(['threaded1'])
   , extra_files(['cloneStackLib.c'])
   , req_ghc_with_threaded_rts
+  , all_available_io_managers
   ], compile_and_run, ['cloneStackLib.c -threaded'])
 
 test('cloneThreadStackMigrating',
@@ -683,12 +704,14 @@ test('cloneThreadStackMigrating',
   , extra_run_opts('+RTS -N -DS -RTS')
   , req_ghc_with_threaded_rts
   , req_target_smp
+  , all_available_io_managers
   ], compile_and_run, ['-threaded -debug -rtsopts'])
 
 test('decodeMyStack',
   [ only_ways(['normal'])
   , js_broken(22261) # cloneMyStack# not yet implemented
   , when(ghc_with_ipe(), skip) # IPE builds can change decoded stack output.
+  , all_available_io_managers
   ], compile_and_run, ['-finfo-table-map'])
 
 # Options:
@@ -698,6 +721,7 @@ test('decodeMyStack_underflowFrames',
   , only_ways(['threaded1'])
   , js_broken(22261) # cloneMyStack# not yet implemented
   , when(ghc_with_ipe(), skip) # IPE builds can change decoded stack layout/length.
+  , all_available_io_managers
   ], compile_and_run, ['-finfo-table-map -rtsopts'])
 
 # -finfo-table-map intentionally missing
@@ -707,18 +731,20 @@ test('decodeMyStack_emptyListForMissingFlag',
   , only_ways(['threaded1'])
   , js_broken(22261) # cloneMyStack# not yet implemented
   , when(ghc_with_ipe(), skip) # IPE builds can populate IPE info even without -finfo-table-map on this module.
+  , all_available_io_managers
   ], compile_and_run, [''])
 
 # Tests RTS flag parsing. Skipped on JS as it uses a distinct RTS.
 test('T20201a', [js_skip, exit_code(1)], compile_and_run, ['-with-rtsopts -AturtlesM'])
 test('T20201b', [js_skip, exit_code(1)], compile_and_run, ['-with-rtsopts -A64z'])
 
-test('T22012', [js_skip, extra_ways(['ghci'])], compile_and_run, ['T22012_c.c'])
+test('T22012', [js_skip, extra_ways(['ghci']), all_available_io_managers], compile_and_run, ['T22012_c.c'])
 
 test('T27131',
      [ only_ways(['threaded1', 'threaded2'])
      , req_ghc_with_threaded_rts
      , req_target_smp
+     , all_available_io_managers
      ],
      compile_and_run, ['T27131_c.c'])
 
@@ -727,7 +753,7 @@ test('T22795a', [only_ways(['normal']), js_skip, req_ghc_with_threaded_rts], com
 test('T22795b', [only_ways(['normal']), js_skip], compile_and_run, ['-single-threaded'])
 test('T22795c', [only_ways(['normal']), js_skip], compile_and_run, ['-threaded -single-threaded'])
 
-test('T17574', [js_skip], compile_and_run, ['-with-rtsopts -T'])
+test('T17574', [js_skip, all_available_io_managers], compile_and_run, ['-with-rtsopts -T'])
 
 test('T23221',
      [js_skip,
@@ -736,13 +762,13 @@ test('T23221',
       high_memory_usage,
       extra_run_opts('1500000'),
       unless(wordsize(64), skip),
-      omit_ghci],
+      omit_ghci, all_available_io_managers],
      compile_and_run,
      ['-O -with-rtsopts -T'])
 
 test('T23142', [unless(debug_rts(), skip), req_interp], makefile_test, ['T23142'])
 
-test('T23400', [], compile_and_run, ['-with-rtsopts -A8k'])
+test('T23400', all_available_io_managers, compile_and_run, ['-with-rtsopts -A8k'])
 
 test('IOManager', [js_skip, when(arch('wasm32'), skip), when(opsys('mingw32'), skip),
                    pre_cmd('$MAKE -s --no-print-directory IOManager.hs'),
@@ -757,22 +783,22 @@ test('IOMgrThreadWaitWin32',
 
 test('T24142', [req_target_smp], compile_and_run, ['-threaded -with-rtsopts "-N2"'])
 
-test('T25232', [unless(have_profiling(), skip), only_ways(['normal','nonmoving','nonmoving_prof','nonmoving_thr_prof']), extra_ways(['nonmoving', 'nonmoving_prof'] + (['nonmoving_thr_prof'] if have_threaded() else []))], compile_and_run, [''])
+test('T25232', [unless(have_profiling(), skip), only_ways(['normal','nonmoving','nonmoving_prof','nonmoving_thr_prof']), extra_ways(['nonmoving', 'nonmoving_prof'] + (['nonmoving_thr_prof'] if have_threaded() else [])), all_available_io_managers], compile_and_run, [''])
 test('T25280',
      [unless(opsys('linux'),skip)
      ,req_process,js_skip
      # The threaded nonmoving-gc doesn't support forkProcess. See #27547
-     , omit_ways(['nonmoving_thr', 'nonmoving_thr_ghc', 'nonmoving_thr_sanity'])]
+     , omit_ways(['nonmoving_thr', 'nonmoving_thr_ghc', 'nonmoving_thr_sanity']), all_available_io_managers]
      , compile_and_run , [''])
 
 test('SigQuitMessage',
      [when(opsys('mingw32'), skip), when(arch('wasm32'), skip), js_skip,
-      omit_ghci],
+      omit_ghci, all_available_io_managers],
      compile_and_run, [''])
 
 # N.B. This will likely issue a warning on stderr but we merely care that the
 # program doesn't crash.
-test('T25560', [req_c_rts, ignore_stderr], compile_and_run, [''])
+test('T25560', [req_c_rts, ignore_stderr, all_available_io_managers], compile_and_run, [''])
 
 test('TestProddableBlockSet',
      [ req_c_rts
@@ -783,16 +809,16 @@ test('T22859',
      [js_skip,
       # This test is vulnerable to changes in allocation behaviour, so we disable it in some ways
       when(arch('wasm32'), skip),
-      omit_ways(llvm_ways + ['nonmoving_thr', 'nonmoving_thr_sanity'])],
+      omit_ways(llvm_ways + ['nonmoving_thr', 'nonmoving_thr_sanity']), all_available_io_managers],
      compile_and_run, ['-with-rtsopts -A8K'])
 
 # Deadlock detection tests
 # A: check we can detect a partial deadlock that is not a system deadlock
-test('T26408a', [exit_code(1), run_timeout_multiplier(0.1)], compile_and_run, [''])
+test('T26408a', [exit_code(1), run_timeout_multiplier(0.1), all_available_io_managers], compile_and_run, [''])
 # B: check we can detect system deadlock with idle GC turned off (+RTS -I0)
 test('T26408b', [omit_ways(threaded_ways),
                  extra_run_opts('+RTS -I0 -RTS'),
-                 exit_code(1), run_timeout_multiplier(0.1)],
+                 exit_code(1), run_timeout_multiplier(0.1), all_available_io_managers],
                 compile_and_run, ['-rtsopts'])
 # C: check we do not falsely detect deadlock when blocked only on signals
 # Skip for win32, wasm and js since this test requires posix signals
@@ -802,19 +828,19 @@ test('T26408c', [when(opsys('mingw32'), skip),
                 makefile_test, ['T26408c'])
 # D: test manual performDeadlockDetection
 test('T26408d', [extra_run_opts('+RTS -I0 -RTS'),
-                 exit_code(1), run_timeout_multiplier(0.1)],
+                 exit_code(1), run_timeout_multiplier(0.1), all_available_io_managers],
                 compile_and_run, ['-rtsopts'])
 # E: check we do detect deadlock with idle GC off and a long pause
 test('T26408e', [omit_ways(threaded_ways), js_skip,
                  extra_run_opts('+RTS -I0 -RTS'),
-                 exit_code(1), run_timeout_multiplier(0.1)],
+                 exit_code(1), run_timeout_multiplier(0.1), all_available_io_managers],
                 compile_and_run, ['-rtsopts'])
 # F: same as E but with manually performed major GC
 test('T26408f', [omit_ways(threaded_ways), js_skip,
                  extra_run_opts('+RTS -I0 -RTS'),
-                 exit_code(1), run_timeout_multiplier(0.1)],
+                 exit_code(1), run_timeout_multiplier(0.1), all_available_io_managers],
                 compile_and_run, ['-rtsopts'])
-# TODO: swap omit_ways(threaded_ways) above for omit_ways(['threaded2']), all_available_io_managers
+# TODO: swap omit_ways(threaded_ways) above for omit_ways(['threaded2'])
 # TODO: test with I/O managers for threaded ways with +RTS -N1,
 # but it will be broken for now.
 
@@ -829,12 +855,12 @@ test('TimeoutQueue',
      ['-debug -optc-Wall -optc-DDEBUG -I{top}/../rts'])
 
 test('ClosureTable',
-     [req_c, only_ways(['normal', 'debug']), extra_files(['ClosureTable_c.c'])], compile_and_run,
+     [req_c, only_ways(['normal', 'debug']), extra_files(['ClosureTable_c.c']), all_available_io_managers], compile_and_run,
      ['-debug -O0 ClosureTable_c.c -I{top}/../rts -I{top}/../rts/include'])
 
-test('resizeMutableByteArrayInPlace', [req_cmm, extra_ways(['optasm', 'sanity']), only_ways(['optasm', 'sanity'])], compile_and_run, [''])
+test('resizeMutableByteArrayInPlace', [req_cmm, extra_ways(['optasm', 'sanity']), only_ways(['optasm', 'sanity']), all_available_io_managers], compile_and_run, [''])
 
-test('T27123', [when(have_profiling(), extra_ways(['prof']))], compile_and_run, ['-O'])
+test('T27123', [when(have_profiling(), extra_ways(['prof'])), all_available_io_managers], compile_and_run, ['-O'])
 
 # T27434 and T27649 test the compacting GC on large closures (AP and
 # CONSTR respectively) that only the bytecode interpreter allocates, so
@@ -857,6 +883,7 @@ test('T19048',
      , no_check_hp
      , js_skip
      , extra_run_opts('+RTS -hT -i0 -RTS')
+     , all_available_io_managers
      ],
      compile_and_run, ['-O -rtsopts'])
 
@@ -869,6 +896,7 @@ test('T27585',
      , when(have_profiling(), extra_ways(['prof_hb']))
      , only_ways(['prof_hb'])
      , extra_run_opts('+RTS -i0 -RTS')
+     , all_available_io_managers
      ],
      compile_and_run, ['-O -rtsopts'])
 
@@ -877,6 +905,7 @@ test('T27477',
      , req_ghc_smp
      , req_target_smp
      , only_ways(['threaded1', 'threaded2'])
+     , all_available_io_managers
      ],
      compile_and_run, ['-O2'])
 
@@ -885,14 +914,14 @@ test('T27618',
      compile_and_run, ['-O2 -threaded -with-rtsopts "-N4 -A32k"'])
 
 
-test('T28012', normal, compile_and_run, [''])
+test('T28012', all_available_io_managers, compile_and_run, [''])
 
 test('T27526',
      [req_profiling,
       only_ways(['profasm', 'profthreaded']),
       when(wordsize(32), skip),
       extra_hc_opts('-fno-prof-auto -fprof-late -rtsopts'),
-      extra_run_opts('+RTS -kc2k -kb256 -A64k -AL8k -RTS')],
+      extra_run_opts('+RTS -kc2k -kb256 -A64k -AL8k -RTS'), all_available_io_managers],
      compile_and_run, [''])
 
 test('T23160',
@@ -901,6 +930,7 @@ test('T23160',
      , only_ways(['nonmoving_thr_sanity'])
      , extra_run_opts('+RTS -A1M -N4 -RTS')
      , unless(slow(), skip)
+     , all_available_io_managers
      ],
      compile_and_run, [''])
 
@@ -916,18 +946,18 @@ test('T27272',
 test('T26169',
      [only_ways(['threaded1', 'threaded2']),
       req_target_smp,
-      extra_run_opts('+RTS -T -qn2 -RTS')],
+      extra_run_opts('+RTS -T -qn2 -RTS'), all_available_io_managers],
      compile_and_run, [''])
 
 test('T27376',
      [ req_target_smp,
        extra_ways(['nonmoving_thr', 'nonmoving_thr_sanity']),
        only_ways(['nonmoving_thr', 'nonmoving_thr_sanity']),
-       extra_run_opts('+RTS -A2m -RTS') ],
+       extra_run_opts('+RTS -A2m -RTS'), all_available_io_managers ],
      compile_and_run, ['-O2'])
 
 test('T28040',
      [only_ways(['threaded1', 'threaded2']),
       req_target_smp,
-      extra_run_opts('+RTS -T -N4 -qn1 -RTS')],
+      extra_run_opts('+RTS -T -N4 -qn1 -RTS'), all_available_io_managers],
      compile_and_run, [''])

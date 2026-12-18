@@ -43,7 +43,7 @@ test('T2615',
        when(arch('wasm32'), skip),
        pre_cmd('$MAKE -s --no-print-directory T2615-prep'),
        # Add current directory to dlopen search path
-       cmd_prefix('LD_LIBRARY_PATH=$LD_LIBRARY_PATH:. ')],
+       cmd_prefix('LD_LIBRARY_PATH=$LD_LIBRARY_PATH:. '), all_available_io_managers],
      compile_and_run,
      ['-package ghc'])
 
@@ -142,6 +142,7 @@ test('rdynamic', [ unless(opsys('linux') or opsys('mingw32') or opsys('openbsd')
                  , js_broken(22374)
                  # RTS linker doesn't work on non-dyn ways on wasm32
                  , when(arch('wasm32'), skip)
+                 , all_available_io_managers
                  ],
      compile_and_run, ['-rdynamic -package ghc'])
 

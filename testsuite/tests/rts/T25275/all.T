@@ -3,7 +3,8 @@ test(
     'T25275_A',
     [
         extra_files(['TraceIpe.hs']),
-        js_skip
+        js_skip,
+        all_available_io_managers
     ],
     multimod_compile_and_run,
     ['TraceIpe', ''],
@@ -15,7 +16,8 @@ test(
     [
         extra_files(['TraceIpe.hs']),
         extra_run_opts('+RTS -lI -RTS'),
-        js_skip
+        js_skip,
+        all_available_io_managers
     ],
     multimod_compile_and_run,
     ['TraceIpe', ''],
@@ -27,6 +29,7 @@ test(
     [
         only_ways(['debug']),
         extra_files(['DebugIpe.hs']),
+        all_available_io_managers,
     ],
     multimod_compile_and_run,
     ['DebugIpe', ''],
@@ -39,6 +42,7 @@ test(
         only_ways(['debug']),
         extra_files(['DebugIpe.hs']),
         extra_run_opts('+RTS -DI -RTS'),
+        all_available_io_managers,
     ],
     multimod_compile_and_run,
     ['DebugIpe', ''],
