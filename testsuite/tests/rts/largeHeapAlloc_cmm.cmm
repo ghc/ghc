@@ -1,0 +1,20 @@
+#include "Cmm.h"
+
+// Allocate a byte array of the given size through an ordinary heap check,
+// as compiled code does via ALLOC_PRIM_N.
+//
+// Sizes above BLOCK_SIZE take the large-allocation path of stg_gc_noregs.
+allocHeapzh (W_ bytes)
+{
+    W_ p;
+    ALLOC_PRIM_N (bytes, allocHeapzh, bytes);
+    p = Hp - bytes + WDS(1);
+    SET_HDR(p, stg_ARR_WORDS_info, CCCS);
+    StgArrBytes_bytes(p) = bytes - SIZEOF_StgArrBytes;
+    return (p);
+}
+
+blockSizezh ()
+{
+    return (BLOCK_SIZE);
+}
