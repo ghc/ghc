@@ -154,7 +154,7 @@ arityTypeBotSigs_maybe :: ArityType ->  Maybe (Arity, DmdSig, CprSig)
 -- Arity of a divergent function
 arityTypeBotSigs_maybe (AT lams div)
   | isDeadEndDiv div = Just ( arity
-                            , mkVanillaDmdSig arity botDiv
+                            , mkVanillaDmdSig arity div
                             , mkCprSig arity botCpr)
   | otherwise        = Nothing
   where
@@ -828,6 +828,23 @@ SafeArityType to indicate where we believe the ArityType is safe.
 -- where the @at@ fields of @ALam@ are inductively subject to the same order.
 -- That is, @ALam os at1 < ALam os at2@ iff @at1 < at2@.
 --
+-- The diagram is only approximate; 'andArityType' departs from it in two ways:
+--
+-- * @AEnd exnDiv < ALam os at@ holds only if @at@ does not itself end in
+--   'botDiv'.  For example @\\.x@ and @\\1.⊥@ are incomparable; their least
+--   upper bound is @\\1.x@, not @\\1.⊥@ (#28333).
+--
+-- * When combining @\\.T@ with a type that has lambdas, the result depends
+--   on @-fpedantic-bottoms@, not on the one-shot info:
+--
+--     - Without the flag we keep the lambdas (marked as expensive), so
+--       combining with @\\?.T@ gives @\\?.T@, not @\\.T@.
+--
+--     - With the flag we drop the lambdas, so
+--       combining with @\\1.T@ gives @\\.T@, not @\\1.T@.
+--
+-- See Note [Combining case branches: andWithTail].
+--
 -- Why the strange Top element?
 --   See Note [Combining case branches: optimistic one-shot-ness]
 --
@@ -1439,10 +1456,15 @@ andArityType env (AT [] div1) at2 = andWithTail env div1 at2
 andArityType env at1 (AT [] div2) = andWithTail env div2 at1
 
 andWithTail :: ArityEnv -> Divergence -> ArityType -> ArityType
-andWithTail env div1 at2@(AT lams2 _)
+andWithTail env div1 (AT lams2 div2)
   | isDeadEndDiv div1    -- case x of { T -> error; F -> \y.e }
-  = at2                  -- See Note
-  | pedanticBottoms env  --    [Combining case branches: andWithTail]
+  = AT lams2 (div1 `lubDivergence` div2)
+      -- See Note [Combining case branches: andWithTail]
+      -- NB: lubDivergence, so that   exnDiv `lub` botDiv = exnDiv   (#28333)
+      --     See Note [Precise exceptions in arity analysis]
+      --     and botArityType really is a unit for andArityType
+
+  | pedanticBottoms env  -- See Note [Combining case branches: andWithTail]
   = AT [] topDiv
 
   | otherwise  -- case x of { T -> plusInt <expensive>; F -> \y.e }
@@ -1506,6 +1528,60 @@ TL;DR in `floatIn`, do not to look at the Cost argument until you have to.
 I found this when looking at #24471, although I don't think it was really
 the main culprit.
 
+Note [Precise exceptions in arity analysis]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+The Divergence in an ArityType may be `botDiv` (written ⊥ or `b`) or `exnDiv`
+(written `x`).  The latter means "diverges, or throws a /precise/ exception"; see
+Note [Precise exceptions and strictness analysis] in GHC.Types.Demand.  The
+difference matters, because the ArityType of a bottoming function is turned into a
+demand signature by `arityTypeBotSigs_maybe`; see `addLetBndrInfo` in
+GHC.Core.Opt.Simplify.Iteration.  If we say `b` when we should say `x`, a caller
+may become too strict, and evaluate an argument (thereby throwing an imprecise
+exception) before the precise exception is thrown (#28333).
+
+So arity analysis takes care to preserve `exnDiv`:
+* `arityTypeBotSigs_maybe` uses the Divergence from the ArityType.
+* `andWithTail` combines Divergences with `lubDivergence`.
+* A case with a visibly-bottoming scrutinee gets the Divergence of the scrutinee,
+  e.g. (case raiseIO# e s of {}); see `arityType` and `cheapArityType`.
+
+However, arity analysis is not a precise-exception analysis, and there are gaps in
+which GHC may still turn a precise exception into an imprecise one (#28350).
+In particular:
+
+(PE1) A scrutinee that /might/ throw a precise exception.  Consider
+         f n s = case maybeThrow n s of (# _, _ #) -> error "urk"
+      where `maybeThrow` has divergence topDiv, but may call raiseIO#.  We
+      give `f` the divergence of the alternatives, namely botDiv, but it
+      should be exnDiv.  The demand analyser gets this right, using
+      `exprMayThrowPreciseException` and `deferAfterPreciseException`.
+
+(PE2) An empty case whose scrutinee is not visibly bottom
+         case h (\_ s' -> raiseIO# exn s') m s of {}
+      We return botDiv, but the scrutinee might throw a precise exception.
+
+      How can such an empty case arise?  Suppose
+         k y s = h (\_ s' -> raiseIO# exn s') y s
+      where demand analysis gives `k` a bottoming signature `<L><L>x`, but
+      `h` has divergence topDiv.  Given (case k m s of alts) the Simplifier
+      discards the `alts`, because the scrutinee is a dead end.  If `k` is
+      then inlined, we get the empty case above, whose scrutinee is no
+      longer visibly bottom.
+
+(PE3) A bottoming scrutinee under a code tick, such as an SCC
+         case scc<foo> (raiseIO# e s) of alts
+      `exprIsDeadEnd` looks through all ticks, so it sees that the scrutinee
+      is bottom.  But `arityType` and `cheapArityType` stop at a code tick,
+      so they do not see the scrutinee's exnDiv, and we return botDiv.
+
+In all three cases demand analysis later computes the correct signature, so
+the gap is visible only if the signature from arity analysis survives, e.g.
+with -fno-strictness.  Fixing (PE1) and (PE2) would need something like
+`exprMayThrowPreciseException` (which lives in GHC.Core.Opt.DmdAnal, and
+needs FamInstEnvs) in arity analysis.  Fixing (PE3) just needs `arityType`
+to look through a code tick when the expression is a dead end.
+Ticket #28350 documents these gaps.
+
 Note [Combining case branches: andWithTail]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 When combining the ArityTypes for two case branches (with andArityType)
@@ -1520,6 +1596,17 @@ into `andWithTail`.
   Remember: \o1..on.⊥ means "if you apply to n args, it'll definitely
   diverge".  So we need \??.⊥ for the whole thing, the /max/ of both
   arities.
+
+  We keep the lambdas of the other branch, but we must combine the two
+  Divergences with `lubDivergence`, rather than just taking the Divergence
+  of the other branch.  Consider (#28333)
+        case x of
+             True  -> case raiseIO# exn s of {}    -- \.x
+             False -> \y. error "urk"              -- \1.⊥
+  The True branch throws a /precise/ exception, so the result must be \1.x,
+  not \1.⊥.  The latter would wrongly say that the function diverges, so a
+  caller might evaluate something else first.  See Note [Precise exceptions
+  and strictness analysis] in GHC.Types.Demand.
 
 * Otherwise, if pedantic-bottoms is on, we just have to return
   AT [] topDiv.  E.g. if we have
@@ -1755,7 +1842,16 @@ arityType env (Case scrut bndr _ altList)
 
       | otherwise            -- In the remaining cases we may not push
        -> addWork alts_type -- evaluation of the scrutinee in
-  | otherwise = botArityType    -- Do not eta expand. See (1) in Note [Dealing with bottom]
+      -- In all three cases we ignore the possibility that `scrut` might throw
+      -- a precise exception; see (PE1) in Note [Precise exceptions in arity analysis]
+  -- Otherwise the scrutinee is bottom, or there are no alternatives
+  -- Do not eta expand. See (1) in Note [Dealing with bottom]
+  | AT [] scrut_div <- arityType env scrut
+  , isDeadEndDiv scrut_div
+  = AT [] scrut_div    -- Keep scrut_div: it might be exnDiv (#28333)
+                       -- e.g. (case raiseIO# e s of {})
+  | otherwise
+  = botArityType       -- See (PE2), (PE3) in Note [Precise exceptions in arity analysis]
 
 arityType env (Let (NonRec b rhs) e)
   = -- See Note [arityType for non-recursive let-bindings]
@@ -1824,7 +1920,14 @@ cheapArityType e = go e
     go (Tick t e) | not (tickishIsCode t) = go e
 
     -- Null alts: see Note [Empty case alternatives] in GHC.Core
-    go (Case _ _ _ alts) | null alts = botArityType
+    -- If the scrutinee is visibly bottom, keep its Divergence, which
+    -- might be exnDiv:  (case raiseIO# e s of {}).  See #28333.
+    -- But if scrut::Void, say, we just want to return `botArityType`
+    -- See (PE2), (PE3) in Note [Precise exceptions in arity analysis]
+    go (Case scrut _ _ alts)
+      | null alts = case go scrut of
+                      at@(AT [] div) | isDeadEndDiv div -> at
+                      _                                 -> botArityType
 
     -- Give up on let, case.  In particular, unlike arityType,
     -- we make no attempt to look inside let's.
