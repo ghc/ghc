@@ -154,7 +154,7 @@ arityTypeBotSigs_maybe :: ArityType ->  Maybe (Arity, DmdSig, CprSig)
 -- Arity of a divergent function
 arityTypeBotSigs_maybe (AT lams div)
   | isDeadEndDiv div = Just ( arity
-                            , mkVanillaDmdSig arity botDiv
+                            , mkVanillaDmdSig arity div
                             , mkCprSig arity botCpr)
   | otherwise        = Nothing
   where
@@ -1317,6 +1317,11 @@ andArityType env (AT (lam1:lams1) div1) (AT (lam2:lams2) div2)
       = ( ch1 `addCost` ch2, os1 `bestOneShot` os2)
         -- bestOneShot: see Note [Combining case branches: optimistic one-shot-ness]
 
+andArityType _ (AT [] div1) (AT [] div2)
+  = AT [] (div1 `lubDivergence` div2)
+    -- Neither branch has lambdas, so just combine the divergence.
+    -- In particular   exnDiv `lubDivergence` botDiv = exnDiv
+    -- so botArityType really is a unit for andArityType.  See #28333.
 andArityType env (AT [] div1) at2 = andWithTail env div1 at2
 andArityType env at1 (AT [] div2) = andWithTail env div2 at1
 
@@ -1623,7 +1628,14 @@ arityType env (Case scrut bndr _ altList)
 
       | otherwise            -- In the remaining cases we may not push
        -> addWork alts_type -- evaluation of the scrutinee in
-  | otherwise = botArityType    -- Do not eta expand. See (1) in Note [Dealing with bottom]
+  -- Otherwise the scrutinee is bottom, or there are no alternatives
+  -- Do not eta expand. See (1) in Note [Dealing with bottom]
+  | AT [] scrut_div <- arityType env scrut
+  , isDeadEndDiv scrut_div
+  = AT [] scrut_div    -- Keep scrut_div: it might be exnDiv (#28333)
+                       -- e.g. (case raiseIO# e s of {})
+  | otherwise
+  = botArityType
 
 arityType env (Let (NonRec b rhs) e)
   = -- See Note [arityType for non-recursive let-bindings]
@@ -1691,7 +1703,13 @@ cheapArityType e = go e
     go (Tick t e) | not (tickishIsCode t) = go e
 
     -- Null alts: see Note [Empty case alternatives] in GHC.Core
-    go (Case _ _ _ alts) | null alts = botArityType
+    -- If the scrutinee is visibly bottom, keep its Divergence, which
+    -- might be exnDiv:  (case raiseIO# e s of {}).  See #28333.
+    -- But if scrut::Void, say, we just want to return `botArityType`
+    go (Case scrut _ _ alts)
+      | null alts = case go scrut of
+                      at@(AT [] div) | isDeadEndDiv div -> at
+                      _                                 -> botArityType
 
     -- Give up on let, case.  In particular, unlike arityType,
     -- we make no attempt to look inside let's.
