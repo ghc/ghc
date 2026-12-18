@@ -2444,6 +2444,9 @@ stg_handleIOSubmitResult ( CInt result )
         jump stg_block_io_unit();
     }
 
+    /* The I/O manager marked the thread as blocked, but it does not block */
+    %release StgTSO_why_blocked(CurrentTSO) = NotBlocked::I32;
+
     /* case IOSubmitResultSyncSuccess*/
     if (result == 1::CInt) (likely: True) {
         /* Success, don't even go via scheduler. */
