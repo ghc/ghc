@@ -132,6 +132,9 @@ class TestConfig:
         # I/O managers (GHC's `--io-manager` RTS flag) supported by the non-threaded runtime.
         self.io_managers_nonthreaded = []  # type: List[str]
 
+        # I/O managers (GHC's `--io-manager` RTS flag) supported by the runtime of GHC itself.
+        self.io_managers_ghc = []  # type: List[str]
+
         # All I/O managers (GHC's `--io-manager` RTS flag)
         self.io_managers_all = []  # type: List[str]
 

@@ -369,6 +369,12 @@ def get_compiler_info():
         else [])
     config.io_managers_all = list(set(config.io_managers_nonthreaded).union(set(config.io_managers_threaded)))
 
+    # The internal interpreter runs the program in the RTS of GHC itself.
+    try:
+        config.io_managers_ghc = list(discover_io_managers(strip_quotes(config.compiler), '.'))
+    except Exception as err:
+        print("Exception thrown in testsuite/config/ghc.discover_io_managers: ", err)
+
     config.cmm_cpp_is_gcc = test_compile(
         ['-c'],
         test_filename='test.cmm',
