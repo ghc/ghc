@@ -543,58 +543,6 @@ Then we expect that if f is applied to one arg, it'll be applied to two
 (that's the hack -- we don't really know, and sometimes it's false)
 See also Id.isOneShotBndr.
 
-Note [State hack and bottoming functions]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-It's a terrible idea to use the state hack on a bottoming function.
-Here's what happens (#2861):
-
-  f :: String -> IO T
-  f = \p. error "..."
-
-Eta-expand, using the state hack:
-
-  f = \p. (\s. ((error "...") |> g1) s) |> g2
-  g1 :: IO T ~ (S -> (S,T))
-  g2 :: (S -> (S,T)) ~ IO T
-
-Extrude the g2
-
-  f' = \p. \s. ((error "...") |> g1) s
-  f = f' |> (String -> g2)
-
-Discard args for bottoming function
-
-  f' = \p. \s. ((error "...") |> g1 |> g3
-  g3 :: (S -> (S,T)) ~ (S,T)
-
-Extrude g1.g3
-
-  f'' = \p. \s. (error "...")
-  f' = f'' |> (String -> S -> g1.g3)
-
-And now we can repeat the whole loop.  Aargh!  The bug is in applying the
-state hack to a function which then swallows the argument.
-
-This arose in another guise in #3959.  Here we had
-
-     catch# (throw exn >> return ())
-
-Note that (throw :: forall a e. Exn e => e -> a) is called with [a = IO ()].
-After inlining (>>) we get
-
-     catch# (\_. throw {IO ()} exn)
-
-We must *not* eta-expand to
-
-     catch# (\_ _. throw {...} exn)
-
-because 'catch#' expects to get a (# _,_ #) after applying its argument to
-a State#, not another function!
-
-In short, we use the state hack to allow us to push let inside a lambda,
-but not to introduce a new lambda.
-
-
 Note [ArityType]
 ~~~~~~~~~~~~~~~~
 ArityType can be thought of as an abstraction of an expression.
@@ -672,8 +620,7 @@ ArityType 'at', then
    really functions, or bottom, but *not* casts from a data type, in
    at least one case branch.  (If it's a function in one case branch but
    an unsafe cast from a data type in another, the program is bogus.)
-   So eta expansion is dynamically ok; see Note [State hack and
-   bottoming functions], the part about catch#
+   So eta expansion is dynamically ok.
 
 Wrinkles
 
@@ -983,7 +930,8 @@ combineWithCallCards env at@(AT lams div) cards
       = NoOneShotInfo
     zip_lams :: [ATLamInfo] -> [OneShotInfo] -> [ATLamInfo]
     zip_lams lams []  = lams
-    zip_lams []   oss | isDeadEndDiv div = []
+    zip_lams []   oss | isDeadEndDiv div = []  -- Don't bother to eta-expand a
+                                               -- bottoming expression; see idArityType
                       | otherwise        = [ (IsExpensive,OneShotLam)
                                            | _ <- takeWhile isOneShotInfo oss]
     zip_lams ((ch,os1):lams) (os2:oss)
@@ -1122,13 +1070,17 @@ in the binding.  E.g.
     let f2 = \y. error y in ...(f2 p q r)...
     -- Demand on f2 is C(x,C(1,C(1,L)))
 
-In both these cases we can eta expand f1 and f2 to arity 3.
-But /only/ for called-once demands.  Suppose we had
+We can eta expand f1 to arity 3, but we don't bother to eta-expand
+the bottoming f2; see the dead-end case of `zip_lams` in
+`combineWithCallCards`.  (In practice the Simplifier will in any case have
+trimmed the call to (case f2 p of {}); see Note [Trimming the continuation
+for bottoming functions] in GHC.Core.Opt.Simplify.Iteration.)
+
+But we eta-expand only for called-once demands.  Suppose we had
     let f1 = \y. g x x in ...let h = f1 p q in ...(h r1)...(h r2)...
 
 Now we don't want to eta-expand f1 to have 3 args; only two.
-Nor, in the case of f2, do we want to push that error call under
-a lambda.  Hence the takeWhile in combineWithDemandDoneShots.
+Hence the takeWhile in combineWithCallCards.
 
 Wrinkles:
 
@@ -1650,6 +1602,11 @@ idArityType v
   , (ds, div) <- splitDmdSig strict_sig
   , isDeadEndDiv div
   = AT (takeList ds one_shots) div
+    -- For a bottoming function, take only as many lambdas as its demand
+    -- signature has arguments, not as many as its type allows.  We don't
+    -- bother to eta-expand a bottoming expression: the call will diverge
+    -- anyway, so extra lambdas just add code (and with -fpedantic-bottoms
+    -- they would make (e `seq` ()) converge).
 
   | isEmptyTy id_ty
   = botArityType
