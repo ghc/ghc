@@ -882,3 +882,9 @@ test('largeChunks',
      , extra_run_opts('+RTS -A64m -n4m -T -RTS')
      ],
      compile_and_run, ['-O'])
+
+test('largeHeapAlloc',
+     [req_cmm, only_ways(['normal', 'threaded1']),
+      extra_run_opts('+RTS -A16m -n64k -T -RTS')],
+     multi_compile_and_run,
+     ['largeHeapAlloc', [('largeHeapAlloc_cmm.cmm', '')], '-rtsopts'])
