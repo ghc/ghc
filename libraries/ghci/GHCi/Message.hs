@@ -27,6 +27,7 @@ module GHCi.Message
   , getMessage, putMessage, getTHMessage, putTHMessage
 
   , Pipe(..), mkPipeFromHandles, mkPipeFromContinuations, closePipe, isPipeOpen
+  , halfClosePipe
   , remoteCall, remoteCallInterleaving, remoteTHCall, remoteTHCall'
   , handleRemoteCall, handleRemoteTHCall, writeReply
   , RemoteProcessException(..), PipeClosedException(..)

@@ -7,7 +7,7 @@ module GHCi.Message.Async
   (
     -- * Pipes
     Pipe(..), mkPipeFromHandles, mkPipeFromContinuations
-  , closePipe, PipeClosedException(..)
+  , closePipe, halfClosePipe, PipeClosedException(..)
   , closingPipe, isPipeOpen
 
     -- * Interface for async bidirectional RPC
@@ -163,9 +163,19 @@ mkPipeFromContinuations getSome putAll pipeCloseRead pipeCloseWrite = mdo
 -- can't be interrupted, so this waits for the other side to close its write end
 -- too.
 closePipe :: Pipe -> IO ()
-closePipe Pipe{..} = do
+closePipe p@Pipe{..} = do
+  halfClosePipe p
+  throwTo (asyncDrainTid pipeAsyncMngr) (PipeReadClosedException Nothing)
+
+-- | Close only our write end of the pipe, so the other side sees EOF, and wait
+-- until it is closed. The drain thread keeps reading until EOF or 'closePipe'.
+halfClosePipe :: Pipe -> IO ()
+halfClosePipe Pipe{..} = do
   throwTo (asyncFillTid pipeAsyncMngr) (PipeWriteClosedException Nothing)
-    `finally` throwTo (asyncDrainTid pipeAsyncMngr) (PipeReadClosedException Nothing)
+  -- 'fillPipe' sets 'Closed' only after it has closed the write end.
+  atomically $ readTVar pipeWriteStatus >>= \case
+    Closed{} -> pure ()
+    _        -> retry
 
 isPipeOpen :: Pipe -> STM Bool
 isPipeOpen pipe = liftM2 (&&)
@@ -607,8 +617,9 @@ drainPipe p unmask = catch loop (void . replyToPendings . toException . PipeRead
             Just q  -> writeTQueue q (uq,bs)
     Cancel uq -> cancelRequest am uq
 
-  replyToPendings e = finally (pipeCloseRead p `catch` \(_ :: IOException) -> pure ()) -- TODO: log with verbose.
-    . atomically $ failPendingReplies p e
+  replyToPendings e = (pipeCloseRead p `catch` \(_ :: IOException) -> pure ()) -- TODO: log with verbose.
+                        `finally`
+                           atomically (failPendingReplies p e)
 
   am = pipeAsyncMngr p
 
@@ -675,8 +686,12 @@ fillPipe p unmask = loop `catch` cleanup Nothing where
 
   am = pipeAsyncMngr p
 
-  cleanup last_write e0 = finally (pipeCloseWrite p `catch` \(_ :: IOException) -> pure ()) -- TODO: log with verbose
-    . atomically $ do
+  cleanup last_write e0 = (pipeCloseWrite p `catch` \(_ :: IOException) -> pure ()) -- TODO: log with verbose
+                            `finally`
+                               failLastAndPendingWrites p last_write e0
+
+failLastAndPendingWrites :: Pipe -> Maybe (TMVar (Either SomeException ())) -> SomeException -> IO ()
+failLastAndPendingWrites p last_write e0 = atomically $ do
       -- deactivate here too so we keep track of the exception if end still 'Open'.
       s <- deactivatePipeEnd (pipeWriteStatus p) (Just e0)
       case last_write of

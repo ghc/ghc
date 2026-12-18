@@ -773,7 +773,7 @@ stopInterpWhen shouldStop (SafeInterp interp) = case interpInstance interp of
     writeExitCode ref (Just ec) = atomicWriteIORef ref (Just ec)
     gracefulShutdown :: ExtInterpInstance c -> IORef (Maybe ExitCode) -> (forall a. IO a -> IO a) -> IO (Either SomeException (Maybe ExitCode))
     gracefulShutdown i ecRef restore = do
-      x <- try (liftM2 (>>) (timeLimited restore (sendMessage i Shutdown)) (timeLimited restore (closePipe (interpPipe (instProcess i)))))
+      x <- try (liftM2 (>>) (timeLimited restore (sendMessage i Shutdown)) (timeLimited restore (halfClosePipe (interpPipe (instProcess i)))))
       let ph = interpHandle (instProcess i)
       e <- case x of
         -- happy path: ext. interp. should be shutting down of its own accord.
@@ -788,6 +788,12 @@ stopInterpWhen shouldStop (SafeInterp interp) = case interpInstance interp of
           returnUnexpectedException e
       mexitCode <- timeLimited restore $ waitForProcess ph
       writeExitCode ecRef mexitCode
+      -- Close our read end only after waiting for the interpreter. With the
+      -- non-threaded RTS on Windows, 'closePipe' does not stop a read that
+      -- is in progress, and the close of the read end then waits for that
+      -- read with every Haskell thread blocked.
+      when (isJust mexitCode) $ do
+        void $ timeLimited restore (closePipe (interpPipe (instProcess i)))
       pure $ maybe (Right mexitCode) Left e
     timeLimited restore m = timeout 1_000_000 (restore m)
     returnUnexpectedException e
