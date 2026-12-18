@@ -1088,7 +1088,7 @@ bool awaitCompletedTimeoutsOrIOEPoll(CapIOManager *iomgr)
             } else if (res > 0) {
                 int ncompletions = res;
                 ASSERT(ncompletions <= maxevents);
-                interrupt = processIOCompletions(iomgr, ncompletions, events);
+                interrupt |= processIOCompletions(iomgr, ncompletions, events);
                 /* We do _not_ need to check for timeouts again here. We know
                  * that epoll_wait() returned due to I/O being ready before
                  * the timeout. If we were woken late by the OS then we may be
