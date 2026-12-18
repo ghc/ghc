@@ -358,7 +358,7 @@ To be concrete, let's see what happens to fooM:
 and voila! fooM has arity 2.
 
 The trick is very similar to the built-in "state hack"
-(see Note [The state-transformer hack] in "GHC.Core.Opt.Arity") but is
+(see Note [The state hack] in "GHC.Core.Opt.Arity") but is
 applicable on a monad-by-monad basis under programmer control.
 
 Using pattern synonyms
