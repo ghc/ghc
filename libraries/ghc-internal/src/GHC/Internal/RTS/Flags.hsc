@@ -184,6 +184,7 @@ data IoManagerFlag =
      | IoManagerFlagSelect        -- ^ Unix only, non-threaded RTS only
      | IoManagerFlagSelectBis     -- ^ Unix only, non-threaded RTS only
      | IoManagerFlagPoll          -- ^ Unix only, non-threaded RTS only
+     | IoManagerFlagEPoll         -- ^ Linux only, non-threaded RTS only
      | IoManagerFlagMIO           -- ^ cross-platform, threaded RTS only
      | IoManagerFlagWinIO         -- ^ Windows only
      | IoManagerFlagWin32Legacy   -- ^ Windows only, non-threaded RTS only

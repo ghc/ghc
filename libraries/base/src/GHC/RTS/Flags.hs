@@ -400,6 +400,9 @@ internal_to_base_MiscFlags i@Internal.MiscFlags{..} =
       -- RTS flags here. Using "auto" is the least bad translation.
       -- https://github.com/haskell/core-libraries-committee/issues/362
 #endif
+#if __GLASGOW_HASKELL__ >= 1001
+    internal_to_base_ioManager Internal.IoManagerFlagEPoll       = IoManagerFlagAuto
+#endif
     internal_to_base_ioManager Internal.IoManagerFlagMIO         = IoManagerFlagMIO
     internal_to_base_ioManager Internal.IoManagerFlagWinIO       = IoManagerFlagWinIO
     internal_to_base_ioManager Internal.IoManagerFlagWin32Legacy = IoManagerFlagWin32Legacy

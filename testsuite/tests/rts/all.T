@@ -281,6 +281,9 @@ test('EPollStaleWaiters',
       omit_ghci, io_managers(['epoll'])],
      compile_and_run, [''])
 
+test('IOManagerFlag', [js_skip, omit_ghci, all_available_io_managers],
+     compile_and_run, [''])
+
 test('EPollBadFd',
      [when(opsys('mingw32'), skip), when(arch('wasm32'), skip), js_skip,
       omit_ghci, io_managers(['epoll'])],
