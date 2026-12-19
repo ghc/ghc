@@ -27,8 +27,8 @@ typedef uint16_t cinst_t;
 // TODO: These instances could be static. They are not yet, because we might
 // need their debugging symbols.
 RTS_PUBLIC char *relocationTypeToString(Elf64_Xword type);
-RTS_PUBLIC int32_t decodeAddendRISCV64(Section *section, Elf_Rel *rel);
-RTS_PUBLIC bool encodeAddendRISCV64(Section *section, Elf_Rel *rel, int32_t addend);
+RTS_PUBLIC int64_t decodeAddendRISCV64(Section *section, Elf_Rel *rel);
+RTS_PUBLIC bool encodeAddendRISCV64(Section *section, Elf_Rel *rel, int64_t addend);
 RTS_PUBLIC void write8le(uint8_t *p, uint8_t v);
 RTS_PUBLIC uint8_t read8le(const uint8_t *P);
 RTS_PUBLIC void write16le(cinst_t *p, uint16_t v);
@@ -38,16 +38,16 @@ RTS_PUBLIC void write32le(inst_t *p, uint32_t v);
 RTS_PUBLIC uint64_t read64le(const uint64_t *P);
 RTS_PUBLIC void write64le(uint64_t *p, uint64_t v);
 RTS_PUBLIC uint32_t extractBits(uint64_t v, uint32_t begin, uint32_t end);
-RTS_PUBLIC void setCJType(cinst_t *loc, uint32_t val);
-RTS_PUBLIC void setCBType(cinst_t *loc, uint32_t val);
-RTS_PUBLIC void setBType(inst_t *loc, uint32_t val);
-RTS_PUBLIC void setSType(inst_t *loc, uint32_t val);
-RTS_PUBLIC int32_t computeAddend(ElfRelocationATable * relaTab, unsigned relNo, Elf_Rel *rel, ElfSymbol *symbol,
+RTS_PUBLIC void setCJType(cinst_t *loc, int64_t val);
+RTS_PUBLIC void setCBType(cinst_t *loc, int64_t val);
+RTS_PUBLIC void setBType(inst_t *loc, int64_t val);
+RTS_PUBLIC void setSType(inst_t *loc, int64_t val);
+RTS_PUBLIC int64_t computeAddend(ElfRelocationATable * relaTab, unsigned relNo, Elf_Rel *rel, ElfSymbol *symbol,
                       int64_t addend, ObjectCode *oc);
-RTS_PUBLIC void setJType(inst_t *loc, uint32_t val);
-RTS_PUBLIC void setIType(inst_t *loc, int32_t val);
-RTS_PUBLIC void checkInt(inst_t *loc, int32_t v, int n);
-RTS_PUBLIC void setUType(inst_t *loc, int32_t val);
+RTS_PUBLIC void setJType(inst_t *loc, int64_t val);
+RTS_PUBLIC void setIType(inst_t *loc, int64_t val);
+RTS_PUBLIC void checkInt(inst_t *loc, int64_t v, int n);
+RTS_PUBLIC void setUType(inst_t *loc, int64_t val);
 
 
 char *relocationTypeToString(Elf64_Xword type) {
@@ -110,18 +110,18 @@ char *relocationTypeToString(Elf64_Xword type) {
 }
 
 STG_NORETURN
-int32_t decodeAddendRISCV64(Section *section STG_UNUSED,
+int64_t decodeAddendRISCV64(Section *section STG_UNUSED,
                             Elf_Rel *rel STG_UNUSED) {
   barf("decodeAddendRISCV64: Relocations with explicit addend are not supported."
        " Please open a ticket; providing the causing code/binary.");
 }
 
 // Make sure that V can be represented as an N bit signed integer.
-void checkInt(inst_t *loc, int32_t v, int n) {
-  if (!isInt(n, v)) {
-    barf("Relocation at 0x%x is out of range. value: 0x%x (%d), "
-               "sign-extended value: 0x%x (%d), max bits 0x%x (%d)\n",
-               *loc, v, v, signExtend32(v, n), signExtend32(v, n), n, n);
+void checkInt(inst_t *loc, int64_t v, int n) {
+  if (!isInt64(n, v)) {
+    barf("Relocation at 0x%x is out of range. value: 0x%lx (%ld), "
+               "max bits %d\n",
+               *loc, (unsigned long)v, (long)v, n);
   }
 }
 
@@ -155,25 +155,25 @@ uint32_t extractBits(uint64_t v, uint32_t begin, uint32_t end) {
 
 // Set immediate val in the instruction at *loc. In U-type instructions the
 // upper 20bits carry the upper 20bits of the immediate.
-void setUType(inst_t *loc, int32_t val) {
-  const unsigned bits = 32;
-  uint32_t hi = val + 0x800;
-  checkInt(loc, signExtend32(hi, bits) >> 12, 20);
-  IF_DEBUG(linker, debugBelch("setUType: hi 0x%x val 0x%x\n", hi, val));
+void setUType(inst_t *loc, int64_t val) {
+  int64_t hi = (val >> 12) + ((val & 0x800) != 0);
+  checkInt(loc, hi, 20);
+  IF_DEBUG(linker, debugBelch("setUType: hi 0x%lx val 0x%lx\n", hi, val));
 
-  uint32_t imm = hi & 0xFFFFF000;
+  uint32_t imm = (uint32_t)hi << 12;
   write32le(loc, (read32le(loc) & 0xFFF) | imm);
 }
 
 // Set immediate val in the instruction at *loc. In I-type instructions the
 // upper 12bits carry the lower 12bit of the immediate.
-void setIType(inst_t *loc, int32_t val) {
-  uint64_t hi = (val + 0x800) >> 12;
-  uint64_t lo = val - (hi << 12);
+void setIType(inst_t *loc, int64_t val) {
+  int32_t val32 = (int32_t)val;
+  uint64_t hi = (val32 + 0x800) >> 12;
+  uint64_t lo = val32 - (hi << 12);
 
   IF_DEBUG(linker, debugBelch("setIType: hi 0x%lx lo 0x%lx\n", hi, lo));
   IF_DEBUG(linker, debugBelch("setIType: loc %p  *loc 0x%x  val 0x%x\n", loc,
-                              *loc, val));
+                              *loc, val32));
 
   uint32_t imm = lo & 0xfff;
   uint32_t instr = (read32le(loc) & 0xfffff) | (imm << 20);
@@ -181,15 +181,16 @@ void setIType(inst_t *loc, int32_t val) {
   IF_DEBUG(linker, debugBelch("setIType: insn 0x%x\n", instr));
   write32le(loc, instr);
   IF_DEBUG(linker, debugBelch("setIType: loc %p  *loc' 0x%x  val 0x%x\n", loc,
-                              *loc, val));
+                              *loc, val32));
 }
 
 // Set immediate val in the instruction at *loc. In S-type instructions the
 // lower 12 bits of the immediate are at bits 7 to 11 ([0:4]) and 25 to 31
 // ([5:11]).
-void setSType(inst_t *loc, uint32_t val) {
-  uint64_t hi = (val + 0x800) >> 12;
-  uint64_t lo = val - (hi << 12);
+void setSType(inst_t *loc, int64_t val) {
+  uint32_t val32 = (uint32_t)val;
+  uint64_t hi = (val32 + 0x800) >> 12;
+  uint64_t lo = val32 - (hi << 12);
 
   uint32_t imm = lo;
   uint32_t instr = (read32le(loc) & 0x1fff07f) | (extractBits(imm, 11, 5) << 25) |
@@ -207,7 +208,7 @@ void setSType(inst_t *loc, uint32_t val) {
 // [19:12] -> [19:12]
 //
 // N.B. bit 0 of the immediate is missing!
-void setJType(inst_t *loc, uint32_t val) {
+void setJType(inst_t *loc, int64_t val) {
   checkInt(loc, val, 21);
 
   uint32_t insn = read32le(loc) & 0xFFF;
@@ -229,7 +230,7 @@ void setJType(inst_t *loc, uint32_t val) {
 // 7 -> 11
 //
 // N.B. bit 0 of the immediate is missing!
-void setBType(inst_t *loc, uint32_t val) {
+void setBType(inst_t *loc, int64_t val) {
   checkInt(loc, val, 13);
 
   uint32_t insn = read32le(loc) & 0x1FFF07F;
@@ -254,7 +255,7 @@ void setBType(inst_t *loc, uint32_t val) {
 // 2 -> 5
 //
 // N.B. bit 0 of the immediate is missing!
-void setCBType(cinst_t *loc, uint32_t val) {
+void setCBType(cinst_t *loc, int64_t val) {
   checkInt((inst_t *)loc, val, 9);
   uint16_t insn = read16le(loc) & 0xE383;
   uint16_t imm8 = extractBits(val, 8, 8) << 12;
@@ -281,7 +282,7 @@ void setCBType(cinst_t *loc, uint32_t val) {
 // 2 -> 5
 //
 // N.B. bit 0 of the immediate is missing!
-void setCJType(cinst_t *loc, uint32_t val) {
+void setCJType(cinst_t *loc, int64_t val) {
   checkInt((inst_t *)loc, val, 12);
   uint16_t insn = read16le(loc) & 0xE003;
   uint16_t imm11 = extractBits(val, 11, 11) << 12;
@@ -298,23 +299,38 @@ void setCJType(cinst_t *loc, uint32_t val) {
 }
 
 // Encode the addend according to the relocaction into the instruction.
-bool encodeAddendRISCV64(Section *section, Elf_Rel *rel, int32_t addend) {
+bool encodeAddendRISCV64(Section *section, Elf_Rel *rel, int64_t addend) {
   // instruction to rewrite (P: Position of the relocation)
   addr_t P = (addr_t)((uint8_t *)section->start + rel->r_offset);
   IF_DEBUG(linker,
            debugBelch(
-               "Relocation type %s 0x%lx (%lu) symbol 0x%lx addend 0x%x (%u / "
-               "%d) P 0x%lx\n",
+               "Relocation type %s 0x%lx (%lu) symbol 0x%lx addend 0x%lx (%lu / "
+               "%ld) P 0x%lx\n",
                relocationTypeToString(rel->r_info), ELF64_R_TYPE(rel->r_info),
                ELF64_R_TYPE(rel->r_info), ELF64_R_SYM(rel->r_info), addend,
                addend, addend, P));
   switch (ELF64_R_TYPE(rel->r_info)) {
-  case R_RISCV_32_PCREL:
-  case R_RISCV_32:
-    write32le((inst_t *)P, addend);
+  case R_RISCV_32_PCREL: {
+    if (addend < INT32_MIN || addend > INT32_MAX) {
+      barf("Relocation at %p is out of range. value: 0x%lx (%ld), "
+           "does not fit signed 32-bit PC-relative range\n",
+           (void *)P, (unsigned long)addend, (long)addend);
+    }
+    write32le((inst_t *)P, (uint32_t)addend);
     break;
+  }
+  case R_RISCV_32: {
+    // Accept signed or unsigned 32-bit values.
+    if (addend < INT32_MIN || addend > UINT32_MAX) {
+      barf("Relocation at %p is out of range. value: 0x%lx (%ld), "
+           "does not fit signed or unsigned 32-bit range\n",
+           (void *)P, (unsigned long)addend, (long)addend);
+    }
+    write32le((inst_t *)P, (uint32_t)addend);
+    break;
+  }
   case R_RISCV_64:
-    write64le((uint64_t *)P, addend);
+    write64le((uint64_t *)P, (uint64_t)addend);
     break;
   case R_RISCV_GOT_HI20:
   case R_RISCV_PCREL_HI20:
@@ -352,51 +368,51 @@ bool encodeAddendRISCV64(Section *section, Elf_Rel *rel, int32_t addend) {
     break;
   }
   case R_RISCV_ADD8:
-    write8le((uint8_t *)P, read8le((uint8_t *)P) + addend);
+    write8le((uint8_t *)P, (uint8_t)(read8le((uint8_t *)P) + addend));
     break;
   case R_RISCV_ADD16:
-    write16le((cinst_t *)P, read16le((cinst_t *)P) + addend);
+    write16le((cinst_t *)P, (uint16_t)(read16le((cinst_t *)P) + addend));
     break;
   case R_RISCV_ADD32:
-    write32le((inst_t *)P, read32le((inst_t *)P) + addend);
+    write32le((inst_t *)P, (uint32_t)(read32le((inst_t *)P) + addend));
     break;
   case R_RISCV_ADD64:
-    write64le((uint64_t *)P, read64le((uint64_t *)P) + addend);
+    write64le((uint64_t *)P, (uint64_t)(read64le((uint64_t *)P) + addend));
     break;
   case R_RISCV_SUB6: {
     uint8_t keep = *((uint8_t *)P) & 0xc0;
-    uint8_t imm = (((*(uint8_t *)P) & 0x3f) - addend) & 0x3f;
+    uint8_t imm = (uint8_t)((((*(uint8_t *)P) & 0x3f) - addend) & 0x3f);
 
     write8le((uint8_t *)P, keep | imm);
     break;
   }
   case R_RISCV_SUB8:
-    write8le((uint8_t *)P, read8le((uint8_t *)P) - addend);
+    write8le((uint8_t *)P, (uint8_t)(read8le((uint8_t *)P) - addend));
     break;
   case R_RISCV_SUB16:
-    write16le((cinst_t *)P, read16le((cinst_t *)P) - addend);
+    write16le((cinst_t *)P, (uint16_t)(read16le((cinst_t *)P) - addend));
     break;
   case R_RISCV_SUB32:
-    write32le((inst_t *)P, read32le((inst_t *)P) - addend);
+    write32le((inst_t *)P, (uint32_t)(read32le((inst_t *)P) - addend));
     break;
   case R_RISCV_SUB64:
-    write64le((uint64_t *)P, read64le((uint64_t *)P) - addend);
+    write64le((uint64_t *)P, (uint64_t)(read64le((uint64_t *)P) - addend));
     break;
   case R_RISCV_SET6: {
     uint8_t keep = *((uint8_t *)P) & 0xc0;
-    uint8_t imm = (addend & 0x3f) & 0x3f;
+    uint8_t imm = (uint8_t)((addend & 0x3f) & 0x3f);
 
     write8le((uint8_t *)P, keep | imm);
     break;
   }
   case R_RISCV_SET8:
-    write8le((uint8_t *)P, addend);
+    write8le((uint8_t *)P, (uint8_t)addend);
     break;
   case R_RISCV_SET16:
-    write16le((cinst_t *)P, addend);
+    write16le((cinst_t *)P, (uint16_t)addend);
     break;
   case R_RISCV_SET32:
-    write32le((inst_t *)P, addend);
+    write32le((inst_t *)P, (uint32_t)addend);
     break;
   case R_RISCV_PCREL_LO12_S:
   case R_RISCV_TPREL_LO12_S:
@@ -426,7 +442,7 @@ bool encodeAddendRISCV64(Section *section, Elf_Rel *rel, int32_t addend) {
  * @param addend  The existing addend. Either explicit or implicit.
  * @return The new computed addend.
  */
-int32_t computeAddend(ElfRelocationATable * relaTab, unsigned relNo, Elf_Rel *rel, ElfSymbol *symbol,
+int64_t computeAddend(ElfRelocationATable * relaTab, unsigned relNo, Elf_Rel *rel, ElfSymbol *symbol,
                       int64_t addend, ObjectCode *oc) {
   Section * section = &oc->sections[relaTab->targetSectionIndex];
 
@@ -505,9 +521,9 @@ int32_t computeAddend(ElfRelocationATable * relaTab, unsigned relNo, Elf_Rel *re
                        relocationTypeToString(rel->r_info), P, S, symbol->name,
                        relocationTypeToString(rel_prime->r_info), P_prime,
                        symbol_prime->addr, symbol_prime->name, i));
-          int32_t result = computeAddend(relaTab, i, (Elf_Rel *)rel_prime,
+          int64_t result = computeAddend(relaTab, i, (Elf_Rel *)rel_prime,
                                          symbol_prime, addend_prime, oc);
-          IF_DEBUG(linker, debugBelch("Result of computeAddend: 0x%x (%d)\n",
+          IF_DEBUG(linker, debugBelch("Result of computeAddend: 0x%lx (%ld)\n",
                                       result, result));
           return result;
         }

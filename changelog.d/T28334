@@ -1,0 +1,10 @@
+section: linker
+synopsis: Use PIC in the RISC-V RTS linker on Linux
+issues: #28334
+mrs: !17222
+description: {
+  The RISC-V RTS linker now expects position-independent code (PIC) on Linux,
+  matching the native code generator. This avoids memory allocation conflicts
+  and increases the available address space. Relocation addends are now handled
+  as 64-bit values instead of being truncated to 32 bits.
+}

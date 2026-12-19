@@ -51,7 +51,17 @@ bool needStubForRelaRISCV64(Elf_Rela *rela) {
 // addressing here.
 bool makeStubRISCV64(Stub *s) {
   uint32_t *P = (uint32_t *)s->addr;
-  int32_t addr = (uint64_t)s->got_addr - (uint64_t)P;
+  int64_t addr = (int64_t)((uint64_t)s->got_addr - (uint64_t)P);
+
+  // AUIPC supplies a signed 20-bit high part shifted by 12 and LD a signed
+  // 12-bit low part, so the representable offsets are
+  // [INT32_MIN - 0x800, INT32_MAX - 0x800].
+  if (addr < (int64_t)INT32_MIN - 0x800 ||
+      addr > (int64_t)INT32_MAX - 0x800) {
+    barf("Stub at %p is out of range. value: 0x%lx (%ld), "
+         "does not fit 32-bit PC-relative range\n",
+         (void *)P, (unsigned long)addr, (long)addr);
+  }
 
   uint64_t hi = (addr + 0x800) >> 12;
   uint64_t lo = addr - (hi << 12);
@@ -59,9 +69,9 @@ bool makeStubRISCV64(Stub *s) {
   IF_DEBUG(
       linker,
       debugBelch(
-          "makeStubRISCV64: P = %p, got_addr = %p, target = %p, addr = 0x%x "
+          "makeStubRISCV64: P = %p, got_addr = %p, target = %p, addr = 0x%lx "
           ", hi = 0x%lx, lo = 0x%lx\n",
-          P, s->got_addr, s->target, addr, hi, lo));
+          P, s->got_addr, s->target, (unsigned long)addr, hi, lo));
 
   // AUIPC ip, %pcrel_hi(addr)
   uint32_t auipcInst = 0b0010111; // opcode

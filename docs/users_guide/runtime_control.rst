@@ -321,7 +321,8 @@ Miscellaneous RTS options
     problem is detected.
 
     On some platforms where PIC is always the case, e.g. macOS and OpenBSD on
-    x86_64, and macOS and Linux on aarch64 this flag is enabled by default.
+    x86_64, macOS and Linux on aarch64, and Linux on RISC-V, this flag is
+    enabled by default.
     One repercussion of this is that referenced system libraries also need to be
     compiled with ``-fPIC`` if we need to load them in the runtime linker.
 
