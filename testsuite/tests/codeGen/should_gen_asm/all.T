@@ -28,6 +28,7 @@ test('T25233', [unless(arch('x86_64'), skip),
 test('T25233b', [unless(arch('x86_64'), skip),
                  when(unregisterised(), skip)], compile_grep_asm, ['cmm', True, ''])
 test('T24813', is_amd64_codegen, compile_cmp_asm, ['cmm', '-msse4.2'])
+test('mul-word8', is_amd64_codegen, compile_grep_asm, ['cmm', True, ''])
 is_aarch64_codegen = [
     unless(arch('aarch64'), skip),
     when(unregisterised(), skip),

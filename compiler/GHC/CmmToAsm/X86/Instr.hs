@@ -69,6 +69,7 @@ import GHC.Utils.Misc ( HasDebugCallStack )
 
 import Data.Maybe ( catMaybes )
 
+
 -- Format of an x86/x86_64 memory address, in bytes.
 --
 archWordFormat :: Bool -> Format
@@ -154,7 +155,7 @@ data Instr
         | MUL         Format Operand Operand
         | MUL2        Format Operand         -- %edx:%eax = operand * %rax
         | IMUL        Format Operand Operand -- signed int mul
-        | IMUL2       Format Operand         -- %edx:%eax = operand * %eax
+        | IMUL2       Format Operand         -- %edx:%eax = operand * %eax, %ax at II8
 
         | DIV         Format Operand         -- eax := eax:edx/op, edx := eax:edx%op
         | IDIV        Format Operand         -- ditto, but signed
@@ -441,10 +442,6 @@ regUsageOfInstr platform instr
     SBB    fmt src dst    -> usageRM fmt src dst
     IMUL   fmt src dst    -> usageRM fmt src dst
 
-    -- Result of IMULB will be in just in %ax
-    IMUL2  II8 src       -> mkRU (mk II8 eax:use_R II8 src []) [mk II16 eax]
-    -- Result of IMUL for wider values, will be split between %dx/%edx/%rdx and
-    -- %ax/%eax/%rax.
     IMUL2  fmt src        -> mkRU (mk fmt eax:use_R fmt src []) [mk fmt eax,mk fmt edx]
 
     MUL    fmt src dst    -> usageRM fmt src dst

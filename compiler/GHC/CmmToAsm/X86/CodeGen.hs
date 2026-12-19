@@ -1372,7 +1372,12 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
 
       MO_S_MulMayOflo rep -> imulMayOflo rep x y
 
-      MO_Mul W8  -> imulW8 x y
+      -- IMUL has no two-operand form for bytes, but the low byte of a 32-bit
+      -- product is right whatever the upper bits of the factors. A y in memory
+      -- is loaded first, as a 32-bit operand would read past the byte.
+      MO_Mul W8  -> genTrivialCode True II32 (\op -> IMUL II32 op . OpReg) x y'
+        where y' | CmmLoad{} <- y = CmmMachOp (MO_UU_Conv W8 W32) [y]
+                 | otherwise      = y
       MO_Mul rep -> triv_op rep IMUL
       MO_And rep -> triv_op rep AND
       MO_Or  rep -> triv_op rep OR
@@ -1552,62 +1557,17 @@ getRegister' platform is32Bit (CmmMachOp mop [x, y]) = do -- dyadic MachOps
     --------------------
     triv_op width instr
       = trivialCode (Just mop) width (instr (intFormat width)) x y
-    -- Special case for IMUL for bytes, since the result of IMULB will be in
-    -- %ax, the split to %dx/%edx/%rdx and %ax/%eax/%rax happens only for wider
-    -- values.
-    imulW8 :: CmmExpr -> CmmExpr -> NatM Register
-    imulW8 arg_a arg_b = do
-        (a_reg, a_code) <- getNonClobberedReg arg_a
-        b_code <- getAnyReg arg_b
-
-        let code = a_code `appOL` b_code eax `appOL`
-                   toOL [ IMUL2 format (OpReg a_reg) ]
-            format = intFormat W8
-
-        return (Fixed format eax code)
 
     imulMayOflo :: Width -> CmmExpr -> CmmExpr -> NatM Register
-    imulMayOflo W8 a b = do
-         -- The general case (W16, W32, W64) doesn't work for W8 as its
-         -- multiplication doesn't use two registers.
-         --
-         -- The plan is:
-         -- 1. truncate and sign-extend a and b to 8bit width
-         -- 2. multiply a' = a * b in 32bit width
-         -- 3. copy and sign-extend 8bit from a' to c
-         -- 4. compare a' and c: they are equal if there was no overflow
-         (a_reg, a_code) <- getNonClobberedReg a
-         (b_reg, b_code) <- getNonClobberedReg b
-         let
-             code = a_code `appOL` b_code `appOL`
-                        toOL [
-                           MOVSxL II8 (OpReg a_reg) (OpReg a_reg),
-                           MOVSxL II8 (OpReg b_reg) (OpReg b_reg),
-                           IMUL II32 (OpReg b_reg) (OpReg a_reg),
-                           MOVSxL II8 (OpReg a_reg) (OpReg eax),
-                           CMP II16 (OpReg a_reg) (OpReg eax),
-                           SETCC NE (OpReg eax)
-                        ]
-         return (Fixed II8 eax code)
     imulMayOflo rep a b = do
          (a_reg, a_code) <- getNonClobberedReg a
          b_code <- getAnyReg b
-         let
-             shift_amt  = case rep of
-                           W16 -> 15
-                           W32 -> 31
-                           W64 -> 63
-                           w -> panic ("shift_amt: " ++ show w)
-
-             format = intFormat rep
+         let format = intFormat rep
              code = a_code `appOL` b_code eax `appOL`
                         toOL [
-                           IMUL2 format (OpReg a_reg),   -- result in %edx:%eax
-                           SAR format (OpImm (ImmInt shift_amt)) (OpReg eax),
-                                -- sign extend lower part
-                           SUB format (OpReg edx) (OpReg eax)
-                                -- compare against upper
-                           -- eax==0 if high part == sign extended low part
+                           IMUL2 format (OpReg a_reg),
+                           SETCC OFLO (OpReg eax),
+                           MOVZxL II8 (OpReg eax) (OpReg eax)
                         ]
          return (Fixed format eax code)
 

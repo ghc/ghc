@@ -1,0 +1,5 @@
+// A product of bytes is a two-operand IMUL of 32-bit registers, not IMULB,
+// which needs %al.
+mul(bits8 x, bits8 y) {
+    return (%zx64(x * y * (7 :: bits8)));
+}
