@@ -971,16 +971,15 @@ lower_CmmReg lbl (CmmGlobal (GlobalRegUse greg reg_use_ty)) = do
 -- | Lower a 'CmmRegOff'.
 lower_CmmRegOff :: CLabel -> CmmReg -> Int -> WasmCodeGenM w (SomeWasmExpr w)
 lower_CmmRegOff lbl reg 0 = lower_CmmReg lbl reg
-lower_CmmRegOff lbl reg o = do
-  SomeWasmExpr ty (WasmExpr reg_instr) <- lower_CmmReg lbl reg
-  pure $
-    SomeWasmExpr ty $
-      WasmExpr $
-        reg_instr
-          `WasmConcat` WasmConst
-            ty
-            (toInteger o)
-          `WasmConcat` WasmAdd ty
+lower_CmmRegOff lbl reg o =
+  -- Re-construct CmmRegOff to an expression, to ensure proper sub-word
+  -- handling.
+  lower_CmmExpr lbl $
+    CmmMachOp
+      (MO_Add width)
+      [CmmReg reg, CmmLit (CmmInt (toInteger o) width)]
+  where
+    width = cmmRegWidth reg
 
 -- | Lower a 'CmmLoad', passing in the expected wasm representation
 -- type, and also the Cmm type (which contains width info needed for

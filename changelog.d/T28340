@@ -1,0 +1,12 @@
+section: wasm-backend
+synopsis: Wasm NCG: Proper handling of sub-word ``CmmRegOff``
+issues: #28340
+mrs: !17223
+
+description: {
+  The Wasm native code generator lowered ``CmmRegOff`` directly to a Wasm
+  addition without truncating sub-word results. W8 and W16 values could
+  therefore retain bits above their width, violating the zero-extended sub-word
+  invariant. ``CmmRegOff`` is now expanded to a width-aware ``MO_Add`` and uses
+  the existing sub-word truncation path.
+}
