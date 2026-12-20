@@ -1,0 +1,11 @@
+section: wasm-backend
+synopsis: Fix incorrect results for sub-word arithmetic on the Wasm backend
+issues: #28340
+mrs: !17223
+
+description: {
+  Some operations on 8-bit and 16-bit values could produce incorrect results
+  on the Wasm backend because the result was not truncated to the value's
+  width. For example, adding or subtracting a constant could leave bits above
+  the value's width set.
+}

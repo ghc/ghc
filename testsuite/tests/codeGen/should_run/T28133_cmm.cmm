@@ -1,0 +1,64 @@
+#include "Cmm.h"
+
+addOne8zh (W_ x) {
+    I8 a;
+    a = %lobits8(x);
+    a = a + (1::I8);
+    return (TO_ZXW_(a));
+}
+
+addOne16zh (W_ x) {
+    I16 a;
+    a = %lobits16(x);
+    a = a + (1::I16);
+    return (TO_ZXW_(a));
+}
+
+addOne32zh (W_ x) {
+    I32 a;
+    a = %lobits32(x);
+    a = a + (1::I32);
+    return (TO_ZXW_(a));
+}
+
+subOne8zh (W_ x) {
+    I8 a;
+    a = %lobits8(x);
+    a = a - (1::I8);
+    return (TO_ZXW_(a));
+}
+
+subOne16zh (W_ x) {
+    I16 a;
+    a = %lobits16(x);
+    a = a - (1::I16);
+    return (TO_ZXW_(a));
+}
+
+subOne32zh (W_ x) {
+    I32 a;
+    a = %lobits32(x);
+    a = a - (1::I32);
+    return (TO_ZXW_(a));
+}
+
+orMinusOne8zh (W_ x) {
+    I8 a;
+    a = %lobits8(x);
+    a = a | (-1::I8);
+    return (TO_ZXW_(a));
+}
+
+orMinusOne16zh (W_ x) {
+    I16 a;
+    a = %lobits16(x);
+    a = a | (-1::I16);
+    return (TO_ZXW_(a));
+}
+
+orMinusOne32zh (W_ x) {
+    I32 a;
+    a = %lobits32(x);
+    a = a | (-1::I32);
+    return (TO_ZXW_(a));
+}

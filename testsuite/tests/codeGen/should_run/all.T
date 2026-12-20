@@ -322,3 +322,8 @@ test('T27537', normal, compile_and_run, ['-O'])
 test('T27538', normal, compile_and_run, ['-O'])
 
 test('T28050', normal, compile_and_run, ['-O'])
+
+test('T28133',
+     [ req_cmm
+     ], multi_compile_and_run,
+     ['T28133', [('T28133_cmm.cmm', '')], ''])
