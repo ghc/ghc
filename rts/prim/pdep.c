@@ -27,17 +27,17 @@ hs_pdep64(StgWord64 src, StgWord64 mask)
 StgWord
 hs_pdep32(StgWord src, StgWord mask)
 {
-  return hs_pdep64(src, mask);
+  return (StgWord) ((StgWord32) hs_pdep64(src, mask));
 }
 
 StgWord
 hs_pdep16(StgWord src, StgWord mask)
 {
-  return hs_pdep64(src, mask);
+  return (StgWord) ((StgWord16) hs_pdep64(src, mask));
 }
 
 StgWord
 hs_pdep8(StgWord src, StgWord mask)
 {
-  return hs_pdep64(src, mask);
+  return (StgWord) ((StgWord8) hs_pdep64(src, mask));
 }

@@ -225,6 +225,7 @@ genCall t@(PrimTarget (MO_Pdep w)) dsts args =
     genCallSimpleCast2 w t dsts args
 genCall t@(PrimTarget (MO_Pext w)) dsts args =
     genCallSimpleCast2 w t dsts args
+
 genCall t@(PrimTarget (MO_Clz w)) dsts args =
     genCallSimpleCast w t dsts args
 genCall t@(PrimTarget (MO_Ctz w)) dsts args =
@@ -910,8 +911,8 @@ cmmPrimOpFunctions mop = do
       W512 -> fsLit "llvm.cttz.i512"
     MO_Pdep w
       | isBmi2Enabled -> case w of
-          W8   -> fsLit "llvm.x86.bmi.pdep.8"
-          W16  -> fsLit "llvm.x86.bmi.pdep.16"
+          W8   -> fsLit "hs_pdep8"
+          W16  -> fsLit "hs_pdep16"
           W32  -> fsLit "llvm.x86.bmi.pdep.32"
           W64  -> fsLit "llvm.x86.bmi.pdep.64"
           W128 -> fsLit "llvm.x86.bmi.pdep.128"
@@ -927,8 +928,8 @@ cmmPrimOpFunctions mop = do
           W512 -> fsLit "hs_pdep512"
     MO_Pext w
       | isBmi2Enabled -> case w of
-          W8   -> fsLit "llvm.x86.bmi.pext.8"
-          W16  -> fsLit "llvm.x86.bmi.pext.16"
+          W8   -> fsLit "hs_pext8"
+          W16  -> fsLit "hs_pext16"
           W32  -> fsLit "llvm.x86.bmi.pext.32"
           W64  -> fsLit "llvm.x86.bmi.pext.64"
           W128 -> fsLit "llvm.x86.bmi.pext.128"
