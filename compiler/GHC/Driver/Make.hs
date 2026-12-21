@@ -1,5 +1,6 @@
 {-# LANGUAGE NondecreasingIndentation #-}
 
+{-# LANGUAGE CPP #-}
 {-# LANGUAGE GADTs #-}
 {-# LANGUAGE DerivingStrategies #-}
 {-# LANGUAGE ApplicativeDo #-}
@@ -66,8 +67,13 @@ import GHC.Driver.Errors.Types
 import GHC.Driver.Main
 import GHC.Driver.MakeSem
 
+#if defined(wasm32_HOST_ARCH) || defined(javascript_HOST_ARCH)
+import System.Semaphore
+  ( SemaphoreIdentifier )
+#else
 import System.Semaphore
   ( SemaphoreError, SemaphoreIdentifier )
+#endif
 
 import GHC.Parser.Header
 
@@ -2904,6 +2910,14 @@ runNjobsAbstractSem n_jobs action = do
   MC.bracket_ updNumCapabilities resetNumCapabilities $ action asem
 
 runWorkerLimit :: Logger -> DynFlags -> WorkerLimit -> (AbstractSem -> IO a) -> IO a
+#if defined(wasm32_HOST_ARCH) || defined(javascript_HOST_ARCH)
+-- No -jsem support on these platforms in this version: fall back to -j1.
+runWorkerLimit _logger _dflags worker_limit action = case worker_limit of
+    NumProcessorsLimit n_jobs ->
+      runNjobsAbstractSem n_jobs action
+    JSemLimit _sem_ident ->
+      runNjobsAbstractSem 1 action
+#else
 runWorkerLimit logger dflags worker_limit action = case worker_limit of
     NumProcessorsLimit n_jobs ->
       runNjobsAbstractSem n_jobs action
@@ -2916,6 +2930,7 @@ runWorkerLimit logger dflags worker_limit action = case worker_limit of
               msg  = singleMessage $ mkPlainMsgEnvelope (initDiagOpts dflags) noSrcSpan diag
           printOrThrowDiagnostics logger (initPrintConfig dflags) (initDiagOpts dflags) (GhcDriverMessage <$> msg)
           runNjobsAbstractSem 1 action
+#endif
 
 -- | Build and run a pipeline
 runParPipelines :: WorkerLimit -- ^ How to limit work parallelism
