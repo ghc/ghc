@@ -18,6 +18,7 @@ import Control.Concurrent.Async
 import Control.Concurrent.STM
 import Control.Exception
 import GHC.IO.Exception (ioe_errno)
+import System.Environment (getArgs)
 import System.Timeout
 
 import Foreign
@@ -25,6 +26,7 @@ import Foreign.C
 import System.Posix.Types (Fd(Fd))
 
 import Prelude hiding (read)
+import qualified Prelude
 
 #include <sys/socket.h>
 #include <fcntl.h>
@@ -100,11 +102,16 @@ These scenarios make use of two protocols: the "empty buffer" protocol and the
 
 main :: IO ()
 main = do
-    putStrLn "I/O manager tests"
-    sequence_
-      [ do putStrLn (show n ++ ". " ++ show scenario)
-           runScenario scenario
-      | (n, scenario) <- zip [1 :: Int ..] scenarios ]
+    args <- getArgs
+    case map Prelude.read args of
+      -- For the IOManagerSyscalls tests
+      [size, nsockets, nthreads] -> scenarioEmptyBuffers size nsockets nthreads
+      _ -> do
+        putStrLn "I/O manager tests"
+        sequence_
+          [ do putStrLn (show n ++ ". " ++ show scenario)
+               runScenario scenario
+          | (n, scenario) <- zip [1 :: Int ..] scenarios ]
 
 data Scenario =
      Scenario {

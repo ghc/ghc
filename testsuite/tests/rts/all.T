@@ -790,6 +790,43 @@ test('IOManager', [js_skip, when(arch('wasm32'), skip), when(opsys('mingw32'), s
                    all_available_io_managers_except(['winio'])],
                    compile_and_run, [''])
 
+# The IOManagerSyscalls tests count the epoll system calls of one IOManager
+# scenario with strace, and record the counts as performance metrics. With
+# +RTS -V0 the non-threaded RTS makes the same number of calls on every run.
+# In the threaded RTS the counts vary by about 2%.
+import shutil
+import subprocess
+
+can_strace = not needsTargetWrapper() and shutil.which('strace') is not None \
+    and subprocess.run(['strace', '-o', '/dev/null', 'true'],
+                       stderr=subprocess.DEVNULL).returncode == 0
+
+def strace_calls(*syscalls):
+    def calls(way):
+        with open(in_testdir('strace.out')) as f:
+            rows = [line.split() for line in f]
+        return sum(int(row[3]) for row in rows if row and row[-1] in syscalls)
+    return calls
+
+def iomanager_syscalls(io_manager, way, deviation):
+    return [ unless(can_strace, skip),
+             only_ways([way]),
+             io_managers([io_manager]),
+             extra_files(['IOManager.hsc']),
+             pre_cmd('$MAKE -s --no-print-directory IOManager.hs'),
+             cmd_prefix('strace -f -c -o strace.out'),
+             collect_generic_stat('epoll_ctl calls', deviation,
+                                  strace_calls('epoll_ctl')),
+             collect_generic_stat('epoll_wait calls', deviation,
+                                  strace_calls('epoll_wait', 'epoll_pwait', 'epoll_pwait2')),
+             extra_run_opts('20 200 2 +RTS -V0 -RTS') ]
+
+test('IOManagerSyscalls_epoll', iomanager_syscalls('epoll', 'normal', 1),
+     multimod_compile_and_run, ['IOManager', ''])
+
+test('IOManagerSyscalls_mio', iomanager_syscalls('mio', 'threaded1', 5),
+     multimod_compile_and_run, ['IOManager', ''])
+
 test('IOMgrThreadWaitWin32',
      [ unless(opsys('mingw32'), skip), omit_ghci,
        extra_ways(['threaded1']), all_available_io_managers ],
