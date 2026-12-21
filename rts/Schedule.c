@@ -554,7 +554,7 @@ schedule (Capability *initialCapability, Task *task)
           // Service any large block request. If we still want to GC, try to
           // grab a new nursery and if that fails then we really want to GC.
           if (scheduleHandleHeapOverflow(cap,t)) {
-              if (doYouWantToGC(cap)) {
+              if ((onLastNurseryBlock(cap) && !tryGrabNewNursery(cap)) || isLargeAllocLimitReached()) {
                   if (!tryGrabNewNursery(cap)) {
                       ready_to_gc = true;
                   }
@@ -932,7 +932,7 @@ scheduleProcessInbox (Capability **pcap USED_IF_THREADS)
 
     while (!emptyInbox(cap)) {
         // Executing messages might use heap, so we should check for GC.
-        if (doYouWantToGC(cap) && !tryGrabNewNursery(cap)) {
+        if ((onLastNurseryBlock(cap) && !tryGrabNewNursery(cap)) || isLargeAllocLimitReached()) {
             scheduleDoGC(pcap, cap->running_task, false, false, false, false);
             cap = *pcap;
         }

@@ -68,17 +68,28 @@ bool     tryGrabNewNursery    (Capability *cap);
    -------------------------------------------------------------------------- */
 
 INLINE_HEADER
+bool onLastNurseryBlock(Capability *cap)
+{
+   return cap->r.rCurrentNursery->link == NULL;
+}
+
+INLINE_HEADER
+bool isLargeAllocLimitReached()
+{
+   // This is necessarily approximate since otherwise we would need to take
+   // SM_LOCK to safely look at n_new_large_words.
+   TSAN_ANNOTATE_BENIGN_RACE(&g0->n_new_large_words, "isLargeAllocLimitReached(n_new_large_words)");
+   return RELAXED_LOAD(&g0->n_new_large_words) >= large_alloc_lim;
+}
+
+INLINE_HEADER
 bool doYouWantToGC(Capability *cap)
 {
-    // This is necessarily approximate since otherwise we would need to take
-    // SM_LOCK to safely look at n_new_large_words.
-    TSAN_ANNOTATE_BENIGN_RACE(&g0->n_new_large_words, "doYouWantToGC(n_new_large_words)");
-    // This condition is identical to CHECK_GC used in MAYBE_GC:
-    return ((cap->r.rCurrentNursery->link == NULL) ||
-            RELAXED_LOAD(&g0->n_new_large_words) >= large_alloc_lim);
-    // We do not consider grabbing extra nursery chunks here. That is done in
-    // the slow path if this condition holds.
+   // This condition is identical to CHECK_GC used in MAYBE_GC:
+   return (onLastNurseryBlock(cap) || isLargeAllocLimitReached());
 }
+
+// Note []
 
 /* -----------------------------------------------------------------------------
    Allocation accounting

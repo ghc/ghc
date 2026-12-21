@@ -449,9 +449,14 @@
 #define RELAXED_LOAD_CLOSURE_FIELD(fld, ptr) \
     REP_##fld![(ptr) + SIZEOF_StgHeader + OFFSET_##fld]
 
-#define CHECK_GC()                                                      \
-  (bdescr_link(CurrentNursery) == NULL ||                               \
-   RELAXED_LOAD_FIELD(generation_n_new_large_words, W_[g0]) >= TO_W_(CLong[large_alloc_lim]))
+#define CHECK_GC()                                            \
+  (ON_LAST_NURSERY_BLOCK() || IS_LARGE_ALLOC_LIMIT_REACHED())
+
+#define ON_LAST_NURSERY_BLOCK()         \
+  (bdescr_link(CurrentNursery) == NULL)
+
+#define IS_LARGE_ALLOC_LIMIT_REACHED()  \
+  (RELAXED_LOAD_FIELD(generation_n_new_large_words, W_[g0]) >= TO_W_(CLong[large_alloc_lim]))
 
 // allocate() allocates from the nursery, so we check to see
 // whether the nursery is nearly empty in any function that uses
