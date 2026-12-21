@@ -25,7 +25,7 @@ import GHC.Types.SourceText ( SourceText(..) )
 import GHC.Builtin.KnownOccs
 import GHC.Builtin.WiredIn.Ids ( leftSectionName, rightSectionName )
 import GHC.Rename.Utils
-import GHC.Rename.Env ( lookupOccRnNone, lookupSyntaxName )
+import GHC.Rename.Env ( lookupNameOccRn, lookupSyntaxName )
 
 import GHC.Utils.Panic
 import GHC.Utils.Outputable
@@ -35,6 +35,10 @@ import Data.List.NonEmpty ( NonEmpty(..), init, last, tail )
 
 import qualified GHC.LanguageExtensions as LangExt
 import GHC.Builtin.KnownKeys (getFieldClassOpOcc)
+
+-- imports for splice expansion
+import {-# SOURCE #-} GHC (lookupModule)
+import {-# SOURCE #-} GHC.Runtime.Eval (mkTopLevEnv)
 
 {- Note [Typechecking by expansion: overview]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -118,8 +122,8 @@ Wrinkle (TBE1)
 
 -}
 
-ifThenElseOcc :: KnownOcc
-ifThenElseOcc = rdrNameOcc $ mkVarUnqual (fsLit "ifThenElse")
+ifThenElse_rdr :: RdrName
+ifThenElse_rdr = mkVarUnqual (fsLit "ifThenElse")
 
 -- See Note [Typechecking by expansion: overview]
 tcExpand :: HsExpr GhcRn -> TcM (Maybe (HsExpansion GhcRn))
@@ -171,18 +175,43 @@ tcExpand e@(HsIf NoRebindable p b1 b2 )
        -- Check if we are actually expanding a template haskell generated spliced-in expression
        -- and the original expression was typed in a rebindable context
        ; case isRebindableOn of
-           Just mod ->
-             do { ifThenElseName <- lookupOccRnNone (mkRdrQual mod ifThenElseOcc)
-                -- This ought to pass as ifThenElse would be added into the enviornment
-                -- by the setThRebindableSyntax call below (hopefully)
-                ; return $ Just $
-                  HSE { hse_ctxt = ExprCtxt e
-                      , hse_exp = wrapGenSpan $ genHsApps ifThenElseName [p, b1, b2] }
+           Just mod_name ->
+             do { -- let qual_ite_occ = mkRdrQual mod_name ifThenElseOcc
+                  -- -- not right, as ite could be defined somewhere else. We need to get mod_name's GlobalRdrEnv
+                  -- ifThenElseName <- lookupOccRnNone qual_ite_occ -- TODO: Look it up in the mod_gre instead of
+                  mod <- lookupModule mod_name Nothing
+                         -- ideally a package-id instead of nothing
+                         -- TODO: When is the package-id created? maybe if the module is local, there
+                         -- is not package-id as it is created after all the modules for that package
+                         -- are compiled?
+                ; hsc_env <- getTopEnv
+                ; mod_gre_eth <- liftIO $ mkTopLevEnv hsc_env mod
+                --
+                ; case mod_gre_eth of
+                    Left s ->
+                      pprPanic "tcExpand" (text "mod_gre lookup" <+> text s)
+                    Right mod_gre ->
+                      do { ifThenElseNames <- lookupNameOccRn mod_gre ifThenElse_rdr
+                         ; case ifThenElseNames of
+                            [ifThenElseName] ->
+                              case lookupGRE_Name mod_gre ifThenElseName of
+                                Nothing -> pprPanic "tcExpand" (vcat [text "Should not happen: Not found"
+                                                                     , ppr ifThenElseName
+                                                                     , pprGlobalRdrEnv False mod_gre])
+                                  -- should not happen
+                                Just grelt ->
+                                  return $ Just $
+                                  HSE { hse_ctxt = ExprCtxt e
+                                      , hse_exp = wrapGenSpan $ genHsApps (gre_name grelt) [p, b1, b2] }
+                            _ -> pprPanic "tcExpand"  (vcat [ text "multiple or none ifThenElse names in scope"
+                                                            , ppr ifThenElseNames ])
+                         }
                 }
-           _ -> return Nothing
+           _ ->
+             return Nothing
        }
 tcExpand e@(HsIf (Rebindable _) p b1 b2)
-  = do { (ifThenElseName, _) <- lookupSyntaxName ifThenElseOcc
+  = do { (ifThenElseName, _) <- lookupSyntaxName (rdrNameOcc ifThenElse_rdr)
        ; return $ Just $
          HSE { hse_ctxt = ExprCtxt e
              , hse_exp = wrapGenSpan $ genHsApps ifThenElseName [p, b1, b2]

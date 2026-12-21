@@ -15,7 +15,7 @@ module GHC.Rename.Env (
         lookupLocatedOccRn, lookupLocatedOccRnGRE, lookupLocatedOccRnConstr, lookupLocatedOccRnRecField,
         lookupLocatedOccRnNone,
         lookupOccRn, lookupOccRnGRE, lookupOccRn_maybe, lookupSameOccRn_maybe,
-        lookupLocalOccRn_maybe, lookupInfoOccRn,
+        lookupLocalOccRn_maybe, lookupInfoOccRn, lookupNameOccRn,
         lookupLocalOccThLvl_maybe, lookupLocalOccRn,
         lookupTypeOccRn, lookupOccRnNone,
         lookupGlobalOccRn_maybe,
@@ -1525,6 +1525,13 @@ lookupInfoOccRn rdr_name =
        ; qual_nms <- map greName <$> lookupQualifiedNameGHCi WantBoth rdr_name
        ; return $ nms ++ (qual_nms `minusList` nms) }
 
+lookupNameOccRn :: GlobalRdrEnv -> RdrName -> RnM [Name]
+lookupNameOccRn rdr_env rdr_name =
+  lookupExactOrOrig rdr_name (\ gre -> [greName gre]) $
+    do { let nms = map greName $ lookupGRE rdr_env (LookupRdrName rdr_name (RelevantGREsFOS WantBoth))
+       ; qual_nms <- map greName <$> lookupQualifiedNameGHCi WantBoth rdr_name
+       ; return $ nms ++ (qual_nms `minusList` nms) }
+
 -- | Look up all record field names, available in the 'GlobalRdrEnv',
 -- that a given 'RdrName' might refer to.
 -- (Also includes implicit qualified imports in GHCi).
@@ -2542,4 +2549,3 @@ in_single_complete_match con_nm = go
       = True
       | otherwise
       = go comps
-

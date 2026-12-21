@@ -16,7 +16,7 @@ module GHC.Tc.Utils.Monad(
 
   -- * Simple accessors
   discardResult,
-  getTopEnv, updTopEnv, updTopEnvIO, getGblEnv, updGblEnv,
+  getTopEnv, setTopEnv, updTopEnv, updTopEnvIO, getGblEnv, updGblEnv,
   setGblEnv, getLclEnv, updLclEnv, updLclCtxt, setLclEnv, restoreLclEnv,
   updTopFlags,
   getEnvs, setEnvs, updEnvs, restoreEnvs,
@@ -556,6 +556,11 @@ discardResult a = a >> return ()
 
 getTopEnv :: TcRnIf gbl lcl HscEnv
 getTopEnv = do { env <- getEnv; return (env_top env) }
+
+setTopEnv :: HscEnv -> TcRnIf gbl lcl ()
+setTopEnv hsc_env =  do { env <- getEnv
+                        ; return $ env {env_top = hsc_env} } >> return ()
+
 
 updTopEnv :: (HscEnv -> HscEnv) -> TcRnIf gbl lcl a -> TcRnIf gbl lcl a
 updTopEnv upd = updEnv (\ env@(Env { env_top = top }) ->

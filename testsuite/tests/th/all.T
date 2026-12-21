@@ -679,4 +679,4 @@ test('TH_cvt_InvalidCCallImpent', normal, compile_fail, ['-v0'])
 test('TH_cvt_SumAltArityExceeded', normal, compile_fail, ['-v0'])
 test('TH_cvt_IllegalSumAlt', normal, compile_fail, ['-v0'])
 test('TH_ReifyModuleFail', normal, compile_fail, ['-v0'])
-
+test('T27156', extra_files(['T27156Lib.hs', 'T27156LibImports.hs']), compile_and_run, [''])

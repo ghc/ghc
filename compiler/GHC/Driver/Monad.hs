@@ -55,6 +55,9 @@ import Control.Monad.Catch as MC
 import Control.Monad.Trans.Reader
 import Data.IORef
 
+import GHC.Tc.Types ( TcM )
+import {-# SOURCE #-} GHC.Tc.Utils.Monad ( getTopEnv, setTopEnv )
+
 -- -----------------------------------------------------------------------------
 -- | A monad that has all the features needed by GHC API calls.
 --
@@ -239,3 +242,8 @@ type WarnErrLogger = forall m. (MonadIO m, HasLogger m) => Maybe SourceError -> 
 defaultWarnErrLogger :: WarnErrLogger
 defaultWarnErrLogger Nothing  = return ()
 defaultWarnErrLogger (Just e) = printException e
+
+
+instance GhcMonad TcM where
+  getSession = getTopEnv
+  setSession = setTopEnv -- TODO Is this right?
