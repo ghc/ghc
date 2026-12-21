@@ -717,8 +717,10 @@ tcTypedBracket rn_expr expr res_ty
        ; codeco <- tcLookupKnownOccId unsafeCodeCoerceOcc
        ; bracket_ty <- mkAppTy m_var <$> tcMetaKnownOccTy expTyConOcc
        -- wrap the expression with ReSynBinds if rebindable syntax is on in this module
+       -- We do this here, and not while desugaring because desugaring monad does not
+       -- store which language extensions are enabled
        ; isRebindableSyntaxOn <- xoptM LangExt.RebindableSyntax
-       ; mod <- moduleName <$> getModule
+       ; mod <- getModule
        ; let expr' = if isRebindableSyntaxOn
                     then case expr of { L loc e -> L loc (XExpr $ ReSynBindsRn mod e) }
                     else expr

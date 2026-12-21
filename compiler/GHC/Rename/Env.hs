@@ -123,6 +123,10 @@ import qualified Data.List.NonEmpty as NE
 import qualified Data.Semigroup as Semi
 import System.IO.Unsafe ( unsafePerformIO )
 
+-- imports for splice expansion
+import {-# SOURCE #-} GHC (lookupModule)
+import {-# SOURCE #-} GHC.Runtime.Eval (mkTopLevEnv)
+
 {-
 *********************************************************
 *                                                      *
@@ -1521,9 +1525,7 @@ lookupInfoOccRn :: RdrName -> RnM [Name]
 lookupInfoOccRn rdr_name =
   lookupExactOrOrig rdr_name (\ gre -> [greName gre]) $
     do { rdr_env <- getGlobalRdrEnv
-       ; let nms = map greName $ lookupGRE rdr_env (LookupRdrName rdr_name (RelevantGREsFOS WantBoth))
-       ; qual_nms <- map greName <$> lookupQualifiedNameGHCi WantBoth rdr_name
-       ; return $ nms ++ (qual_nms `minusList` nms) }
+       ; lookupNameOccRn rdr_env rdr_name }
 
 lookupNameOccRn :: GlobalRdrEnv -> RdrName -> RnM [Name]
 lookupNameOccRn rdr_env rdr_name =
@@ -2458,12 +2460,41 @@ lookupSyntaxName :: HasDebugCallStack
 -- - When RS is on, look up the OccName of the supplied Name; return
 --   what we find, or the supplied Name if there is nothing in scope
 lookupSyntaxName std_occ
-  = do { rebind <- xoptM LangExt.RebindableSyntax
-       ; if not rebind
-         then do { nm <- rnLookupKnownOccName std_occ
-                 ; return (nm, emptyFNs) }
-         else do { nm <- lookupOccRnNone $ mkRdrUnqual std_occ
-                 ; return (nm, unitFN nm) } }
+  = do { mb_info <- getRebindableSyntaxInfo
+       ; case mb_info of
+           RebindableOff ->
+             do { nm <- rnLookupKnownOccName std_occ
+                ; return (nm, emptyFNs) }
+           Local ->
+             do { nm <- lookupOccRnNone $ mkRdrUnqual std_occ
+                ; return (nm, unitFN nm) }
+           SpliceFrom mod -> -- TODO: move GlobalRdrEnv into tcl_th_gre
+             do { let mod_nm = moduleName mod
+                      pkg_nm = (unitIdFS . moduleUnitId) mod
+                ; mod <- lookupModule mod_nm (Just pkg_nm)
+                ; hsc_env <- getTopEnv
+                ; mod_gre_eth <- liftIO $ mkTopLevEnv hsc_env mod
+                ; case mod_gre_eth of
+                    Left s ->
+                      pprPanic "lookupSyntaxName" (text "mod_gre lookup" <+> text s)
+                    Right mod_gre ->
+                      do { names <- lookupNameOccRn mod_gre (mkRdrUnqual std_occ)
+                         ; case names of
+                            [nm] ->
+                              case lookupGRE_Name mod_gre nm of
+                                Nothing -> pprPanic "lookupSyntaxName" (vcat [text "Should not happen: Not found"
+                                                                             , ppr mod_gre
+                                                                             , pprGlobalRdrEnv False mod_gre])
+                                Just grelt -> return (gre_name grelt, unitFN $ gre_name grelt)
+                            _ -> pprPanic "lookupSyntaxName" (vcat [ text "multiple or no names in"
+                                                                     <+> ppr mod <+> text "scope"
+                                                                   , ppr names ])
+
+                         }
+
+                }
+       }
+
 
 lookupSyntaxExpr :: KnownOcc                       -- ^ The standard name
                  -> RnM (HsExpr GhcRn, FreeNames)  -- ^ Possibly a non-standard name

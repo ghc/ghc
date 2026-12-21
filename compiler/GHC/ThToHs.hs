@@ -1273,8 +1273,9 @@ cvtl e = wrapLA (cvt e)
          ; let tele = setTelescopeBndrsNameSpace varName $
                       mkHsForAllVisTele noAnn tvs'
          ; return $ HsForAll noExtField tele body' }
-    cvt (ReSynBindsE m e) = do { e' <- cvt e
-                              ; return $ XExpr (ReSynBindsPs (mk_modtext m) e') }
+    cvt (ReSynBindsE (TH.Module pn mn) e) =
+      do { e' <- cvt e
+         ; return $ XExpr (ReSynBindsPs (mk_pkg pn) (mk_modtext mn) e') }
 
 {- | #16895 Ensure an infix expression's operator is a variable/constructor.
 Consider this example:

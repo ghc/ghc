@@ -8,7 +8,6 @@
 module GHC.Tc.Gen.Expand( tcExpand ) where
 
 import GHC.Prelude hiding (last, init, tail)
-import GHC.Data.FastString
 
 import GHC.Hs
 
@@ -25,9 +24,8 @@ import GHC.Types.SourceText ( SourceText(..) )
 import GHC.Builtin.KnownOccs
 import GHC.Builtin.WiredIn.Ids ( leftSectionName, rightSectionName )
 import GHC.Rename.Utils
-import GHC.Rename.Env ( lookupNameOccRn, lookupSyntaxName )
+import GHC.Rename.Env ( lookupSyntaxName, lookupIfThenElse )
 
-import GHC.Utils.Panic
 import GHC.Utils.Outputable
 
 import qualified Data.List.NonEmpty as NE ( map, head, (<|) )
@@ -35,10 +33,6 @@ import Data.List.NonEmpty ( NonEmpty(..), init, last, tail )
 
 import qualified GHC.LanguageExtensions as LangExt
 import GHC.Builtin.KnownKeys (getFieldClassOpOcc)
-
--- imports for splice expansion
-import {-# SOURCE #-} GHC (lookupModule)
-import {-# SOURCE #-} GHC.Runtime.Eval (mkTopLevEnv)
 
 {- Note [Typechecking by expansion: overview]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -122,9 +116,6 @@ Wrinkle (TBE1)
 
 -}
 
-ifThenElse_rdr :: RdrName
-ifThenElse_rdr = mkVarUnqual (fsLit "ifThenElse")
-
 -- See Note [Typechecking by expansion: overview]
 tcExpand :: HsExpr GhcRn -> TcM (Maybe (HsExpansion GhcRn))
 
@@ -168,51 +159,15 @@ tcExpand e@(OpApp _ arg1 op arg2)
 -- NoRebindable <=> rebindable is turned off
 --             so we typecheck the HsIf in tcExprNoExpand
 tcExpand e@(HsIf _ p b1 b2 )
-  = do { isTHRebindableOn <- getThRebindableSyntax
-       -- Check if we are actually expanding a template haskell generated spliced-in expression
-       -- and the original expression was typed in a rebindable context
-       ; case isTHRebindableOn of
-           Just mod_name ->
-             do { mod <- lookupModule mod_name Nothing
-                         -- ideally a package-id instead of nothing
-                         -- TODO: When is the package-id created?
-                         -- If the module is local and it is created after
-                         -- all the modules for that package
-                         -- are compiled, then ReSynBindsRn could never insert
-                         -- a package-id
-                ; hsc_env <- getTopEnv
-                ; mod_gre_eth <- liftIO $ mkTopLevEnv hsc_env mod
-                ; case mod_gre_eth of
-                    Left s ->
-                      pprPanic "tcExpand" (text "mod_gre lookup" <+> text s)
-                    Right mod_gre ->
-                      do { ifThenElseNames <- lookupNameOccRn mod_gre ifThenElse_rdr
-                         ; case ifThenElseNames of
-                            [ifThenElseName] ->
-                              case lookupGRE_Name mod_gre ifThenElseName of
-                                Nothing -> pprPanic "tcExpand" (vcat [text "Should not happen: Not found"
-                                                                     , ppr ifThenElseName
-                                                                     , pprGlobalRdrEnv False mod_gre])
-                                Just grelt ->
-                                  return $ Just $
-                                  HSE { hse_ctxt = ExprCtxt e
-                                      , hse_exp = wrapGenSpan $ genHsApps (gre_name grelt) [p, b1, b2] }
-                            _ -> pprPanic "tcExpand"  (vcat [ text "multiple or none ifThenElse names in scope"
-                                                            , ppr ifThenElseNames ])
-                         }
-                }
+  = do { mb_ite <- lookupIfThenElse
+       ; case mb_ite of
+           Just ifThenElseName ->
+             return $ Just $
+               HSE { hse_ctxt = ExprCtxt e
+                   , hse_exp = wrapGenSpan $ genHsApps ifThenElseName [p, b1, b2]
+                   }
            Nothing ->
-             do { isRebindableOn <- xoptM LangExt.RebindableSyntax
-                ; if isRebindableOn
-                  then
-                    do { (ifThenElseName, _) <- lookupSyntaxName (rdrNameOcc ifThenElse_rdr)
-                       ; return $ Just $
-                         HSE { hse_ctxt = ExprCtxt e
-                             , hse_exp = wrapGenSpan $ genHsApps ifThenElseName [p, b1, b2]
-                             }
-                       }
-                  else return Nothing
-                }
+             return Nothing
        }
 
 ------------------------------------------
@@ -320,8 +275,8 @@ tcExpand e@(HsUntypedSplice splice_res _)
 ------------------------
 -- XExpr
 
-tcExpand e@(XExpr (ReSynBindsRn m inner_e))
-  = setThRebindableSyntax m $
+tcExpand e@(XExpr (ReSynBindsRn mod inner_e))
+  = setRebindableSyntaxInfo mod $
       -- set environment variable to be in rebindable syntax
       -- add the required rebindable syntax binding names into the environment
 

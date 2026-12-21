@@ -468,3 +468,7 @@ noNamespaceSpecifierDataConName,
 noNamespaceSpecifierDataConName   = mkDataOcc "NoNamespaceSpecifier"
 typeNamespaceSpecifierDataConName = mkDataOcc "TypeNamespaceSpecifier"
 dataNamespaceSpecifierDataConName = mkDataOcc "DataNamespaceSpecifier"
+
+-- data Module
+moduleDataConName :: KnownOcc
+moduleDataConName = mkDataOcc "Module"

@@ -57,7 +57,7 @@ import GHC.Core.Type
 import GHC.Builtin.WiredIn.Types (mkTupleStr)
 import GHC.Tc.Utils.TcType (TcType)
 import {-# SOURCE #-} GHC.Tc.Types.LclEnv (TcLclEnv)
-import GHC.Unit.Module.Name ( ModuleName )
+import GHC.Unit.Types ( Unit, Module )
 
 import GHCi.RemoteTypes ( ForeignRef )
 import qualified GHC.Boot.TH.Monad as TH (Q)
@@ -668,9 +668,9 @@ type instance XXExpr GhcTc = XXExprGhcTc
 *                                                                      *
 ********************************************************************* -}
 
+-- | A package name/UnitId obtained from a Template haskell syntax tree
 data XXExprGhcPs
-  = ReSynBindsPs HsModuleName (HsExpr GhcPs)
-
+  = ReSynBindsPs Unit HsModuleName (HsExpr GhcPs)
 
 -- See Note [Rebindable syntax and XXExprGhcRn]
 -- See Note [Expanding HsDo with XXExprGhcRn] in `GHC.Tc.Gen.Do`
@@ -687,7 +687,7 @@ data XXExprGhcRn
   | HsRecSelRn  (FieldOcc GhcRn)   -- ^ Variable pointing to record selector
                            -- See Note [Non-overloaded record field selectors] and
                            -- Note [Record selectors in the AST]
-  | ReSynBindsRn ModuleName (HsExpr GhcRn)
+  | ReSynBindsRn Module (HsExpr GhcRn)
 
 
 data XXExprGhcTc
@@ -1043,7 +1043,7 @@ ppr_expr (XExpr x) = case ghcPass @p of
   GhcTc -> ppr x
 
 instance Outputable XXExprGhcPs where
-  ppr (ReSynBindsPs m e) = text "{{" <+> ppr m <+> text "}}" <+> ppr e
+  ppr (ReSynBindsPs p m e) = text "{{" <+> ppr p <+> colon <+> ppr m <+> text "}}" <+> ppr e
 
 ppr_hse :: forall p. (IsPass p) => HsExpansion (GhcPass p) -> SDoc
 ppr_hse hse
@@ -1065,7 +1065,7 @@ ppr_hse hse
 instance Outputable XXExprGhcRn where
   ppr (HsRecSelRn f)        = pprPrefixOcc f
   ppr (ExpandedThingRn hse) = ppr_hse hse
-  ppr (ReSynBindsRn m e)      = text "{{" <+> ppr m <+> text "}}" <+> ppr e
+  ppr (ReSynBindsRn mod e)      = text "{{" <+> ppr mod <+> text "}}" <+> ppr e
 
 
 instance Outputable XXExprGhcTc where
@@ -1111,8 +1111,8 @@ ppr_infix_expr_ps (ReSynBindsPs{}) = Nothing
 
 ppr_infix_expr_rn :: XXExprGhcRn -> Maybe SDoc
 ppr_infix_expr_rn (ExpandedThingRn (HSE thing _)) = ppr_infix_hs_expansion thing
-ppr_infix_expr_rn (HsRecSelRn f)            = Just (pprInfixOcc f)
-ppr_infix_expr_rn (ReSynBindsRn _ e)          = ppr_infix_expr e
+ppr_infix_expr_rn (HsRecSelRn f)                  = Just (pprInfixOcc f)
+ppr_infix_expr_rn (ReSynBindsRn _ e)            = ppr_infix_expr e
 
 ppr_infix_expr_tc :: XXExprGhcTc -> Maybe SDoc
 ppr_infix_expr_tc (WrapExpr _ e)    = ppr_infix_expr e
@@ -1120,7 +1120,7 @@ ppr_infix_expr_tc (ExpandedThingTc (HSE thing _))  = ppr_infix_hs_expansion thin
 ppr_infix_expr_tc (ConLikeTc con)            = Just (pprInfixOcc (conLikeName con))
 ppr_infix_expr_tc (HsTick {})                = Nothing
 ppr_infix_expr_tc (HsBinTick {})             = Nothing
-ppr_infix_expr_tc (HsRecSelTc f)            = Just (pprInfixOcc f)
+ppr_infix_expr_tc (HsRecSelTc f)             = Just (pprInfixOcc f)
 
 ppr_infix_hs_expansion :: HsCtxt -> Maybe SDoc
 ppr_infix_hs_expansion (ExprCtxt e) = ppr_infix_expr e
@@ -1205,7 +1205,7 @@ hsExprNeedsParens prec = go
                      GhcRn -> go_x_rn x
 
     go_x_ps :: XXExprGhcPs -> Bool
-    go_x_ps (ReSynBindsPs _ e) = hsExprNeedsParens prec e
+    go_x_ps (ReSynBindsPs _ _ e) = hsExprNeedsParens prec e
 
     go_x_tc :: XXExprGhcTc -> Bool
     go_x_tc (WrapExpr _ e)                   = hsExprNeedsParens prec e

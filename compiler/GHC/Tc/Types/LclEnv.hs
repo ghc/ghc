@@ -12,7 +12,7 @@ module GHC.Tc.Types.LclEnv (
   , getLclEnvRdrEnv
   , getLclEnvTcLevel
   , getLclEnvThLevel
-  , getLclEnvThRebindable
+  , getLclEnvRebindable
   , setLclEnvTcLevel
   , setLclEnvLoc
   , setLclEnvRdrEnv
@@ -20,8 +20,9 @@ module GHC.Tc.Types.LclEnv (
   , setLclEnvErrCtxt
   , setLclEnvThLevel
   , setLclEnvTypeEnv
-  , setLclEnvThRebindable
-  , unsetLclEnvThRebindable
+  , setLclEnvRebindableOff
+  , setLclEnvRebindableLocal
+  , setLclEnvRebindable
   , modifyLclEnvTcLevel
 
   , setLclEnvHsCtxt
@@ -34,6 +35,7 @@ module GHC.Tc.Types.LclEnv (
   , ArrowCtxt(..)
   , ThBindEnv
   , TcTypeEnv
+  , RebindableSyntaxInfo (..)
 ) where
 
 import GHC.Prelude
@@ -56,7 +58,7 @@ import GHC.Tc.Types.TcRef
 import GHC.Tc.Types.ErrCtxt
 import GHC.Tc.Types.Constraint ( WantedConstraints )
 
-import GHC.Unit.Module.Name ( ModuleName )
+import GHC.Unit.Types ( Module )
 
 {-
 ************************************************************************
@@ -95,6 +97,12 @@ data TcLclEnv           -- Changes as we move inside an expression
     }
 
 
+data RebindableSyntaxInfo
+  = RebindableOff     -- ^ Rebindable syntax is turned off
+  | Local             -- ^ Rebindable syntax is turned on for this module
+  | SpliceFrom Module -- ^ We are typechecking a quoted expression from the module
+
+
 data TcLclCtxt
   = TcLclCtxt {
         tcl_loc         :: RealSrcSpan,     -- Source span
@@ -116,7 +124,7 @@ data TcLclCtxt
                 -- We still need the unsullied global name env so that
                 --   we can look up record field names
 
-        tcl_th_rs      :: Maybe ModuleName, -- Are we type checking a splice
+        tcl_rs      :: RebindableSyntaxInfo, -- Are we type checking a splice
                                             -- declared with rebindable syntax enabled?
                                             -- Nothing <=> No rebindable syntax
                                             -- Just m <=> Rebindable syntax enabled in module m
@@ -143,14 +151,17 @@ setLclEnvThLevel l = modifyLclCtxt (\env -> env { tcl_th_ctxt = l })
 getLclEnvThBndrs :: TcLclEnv -> ThBindEnv
 getLclEnvThBndrs = tcl_th_bndrs . tcl_lcl_ctxt
 
-getLclEnvThRebindable :: TcLclEnv -> Maybe ModuleName
-getLclEnvThRebindable = tcl_th_rs . tcl_lcl_ctxt
+getLclEnvRebindable :: TcLclEnv -> RebindableSyntaxInfo
+getLclEnvRebindable = tcl_rs . tcl_lcl_ctxt
 
-setLclEnvThRebindable :: ModuleName -> TcLclEnv -> TcLclEnv
-setLclEnvThRebindable mod = modifyLclCtxt (\env -> env {tcl_th_rs = Just mod} )
+setLclEnvRebindable :: Module -> TcLclEnv -> TcLclEnv
+setLclEnvRebindable mod = modifyLclCtxt (\env -> env {tcl_rs = SpliceFrom mod } )
 
-unsetLclEnvThRebindable :: TcLclEnv -> TcLclEnv
-unsetLclEnvThRebindable = modifyLclCtxt (\env -> env {tcl_th_rs = Nothing} )
+setLclEnvRebindableLocal :: TcLclEnv -> TcLclEnv
+setLclEnvRebindableLocal = modifyLclCtxt (\env -> env {tcl_rs = Local } )
+
+setLclEnvRebindableOff :: TcLclEnv -> TcLclEnv
+setLclEnvRebindableOff = modifyLclCtxt (\env -> env {tcl_rs = RebindableOff } )
 
 getLclEnvArrowCtxt :: TcLclEnv -> ArrowCtxt
 getLclEnvArrowCtxt = tcl_arrow_ctxt . tcl_lcl_ctxt

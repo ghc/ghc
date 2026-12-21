@@ -129,8 +129,8 @@ module GHC.Tc.Utils.Monad(
   recordThUse, recordThNeededRuntimeDeps,
   keepAlive, getThLevel, getCurrentAndBindLevel, setThLevel,
   addModFinalizersWithLclEnv,
-  setThRebindableSyntax, unsetThRebindableSyntax,
-  getThRebindableSyntax,
+  getRebindableSyntaxInfo,
+  setRebindableSyntaxInfo,
 
   -- * Safe Haskell context
   recordUnsafeInfer, finalSafeMode, fixSafeInstances,
@@ -478,7 +478,7 @@ initTcWithGbl hsc_env gbl_env loc do_this
                 tcl_in_gen_code = False,
                 tcl_err_ctxt   = [],
                 tcl_rdr        = emptyLocalRdrEnv,
-                tcl_th_rs      = Nothing,
+                tcl_rs         = RebindableOff,
                 tcl_th_ctxt    = topLevel,
                 tcl_th_bndrs   = emptyNameEnv,
                 tcl_arrow_ctxt = NoArrowCtxt,
@@ -2509,15 +2509,17 @@ addModFinalizersWithLclEnv mod_finalizers
        updTcRef th_modfinalizers_var $ \fins ->
          (lcl_env, mod_finalizers) : fins
 
-setThRebindableSyntax :: ModuleName -> TcM a -> TcM a
-setThRebindableSyntax m = updLclEnv (setLclEnvThRebindable m)
+setRebindableSyntaxInfo :: Module -> TcM a -> TcM a
+setRebindableSyntaxInfo mod = updLclEnv (setLclEnvRebindable mod)
 
--- TODO: ANI we probably won't need the unset bit
-unsetThRebindableSyntax :: TcM a -> TcM a
-unsetThRebindableSyntax = updLclEnv (unsetLclEnvThRebindable)
+setRebindableSyntaxInfoLocal :: TcM a -> TcM a
+setRebindableSyntaxInfoLocal = updLclEnv setLclEnvRebindableLocal
 
-getThRebindableSyntax :: TcM (Maybe ModuleName)
-getThRebindableSyntax = getLclEnvThRebindable <$> getLclEnv
+setRebindableSyntaxOff :: TcM a -> TcM a
+setRebindableSyntaxOff = updLclEnv setLclEnvRebindableOff
+
+getRebindableSyntaxInfo :: TcM RebindableSyntaxInfo
+getRebindableSyntaxInfo = getLclEnvRebindable <$> getLclEnv
 
 
 {-
