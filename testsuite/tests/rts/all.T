@@ -874,3 +874,11 @@ test('T28040',
       req_target_smp,
       extra_run_opts('+RTS -T -N4 -qn1 -RTS')],
      compile_and_run, [''])
+
+# Cloned stacks are large objects: cloning must trigger GCs at the -AL rate,
+# even when spare nursery chunks remain.
+# The test only works if `-AL` < `-ki` option.
+test('cloneStackGC',
+     [only_ways(['threaded1', 'threaded2']),
+      extra_run_opts('+RTS -A16m -n1m -ki1m -AL512k -T -RTS')],
+     compile_and_run, [''])
