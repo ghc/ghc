@@ -570,9 +570,7 @@ dsExpr (RecordCon { rcon_con  = L _ con_like
 -- Template Haskell stuff
 -- See Note [The life cycle of a TH quotation]
 
-dsExpr (HsTypedBracket   bracket_tc _) = do
-  tracePm "dsExpr:dsBracket typed bracket" empty
-  dsBracket bracket_tc
+dsExpr (HsTypedBracket   bracket_tc _) = dsBracket bracket_tc
 dsExpr (HsUntypedBracket bracket_tc _) = dsBracket bracket_tc
 dsExpr (HsTypedSplice   _   s) = pprPanic "dsExpr:typed splice" (pprTypedSplice Nothing s)
 dsExpr (HsUntypedSplice ext _) = dataConCantHappen ext

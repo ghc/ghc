@@ -447,7 +447,7 @@ tcExprNoExpand e@HsQualLit{} _ = pprPanic "tcExpr: HsQualLit" (ppr e)
 -- list type, so that's all we need concern ourselves with here.  See
 -- GHC.Rename.Expr. Note [Handling overloaded and rebindable constructs]
 tcExprNoExpand (ExplicitList x exprs) res_ty
-  = assert (isNoRebindable x) $
+  = assert (x == DoNotExpandExplicitList) $
     do  { res_ty <- expTypeToType res_ty
         ; (coi, elt_ty) <- matchExpectedListTy res_ty
         ; let tc_elt expr = tcCheckPolyExpr expr elt_ty
@@ -539,11 +539,10 @@ tcExprNoExpand (HsCase ctxt scrut matches) res_ty
         ; matches' <- tcCaseMatches ctxt tcBody (Scaled mult scrut_ty) matches res_ty
         ; return (HsCase ctxt scrut' matches') }
 
-tcExprNoExpand (HsIf x pred b1 b2) res_ty
+tcExprNoExpand (HsIf _ pred b1 b2) res_ty
   -- HsIf in rebindable case would be expanded out so we would not
   -- have a Just RebindableSyntaxTable here, only Nothing
-  = assert (isNoRebindable x) $
-    do { pred'    <- tcCheckMonoExpr pred boolTy
+  = do { pred'    <- tcCheckMonoExpr pred boolTy
        ; let res_ty' = adjustExpTypeForCaseBranches res_ty [b1,b2]
        ; (u1,b1') <- tcCollectingUsage $ tcMonoLExpr b1 res_ty'
        ; (u2,b2') <- tcCollectingUsage $ tcMonoLExpr b2 res_ty'
@@ -1671,7 +1670,7 @@ disambiguateRecordBinds record_expr record_rho possible_parents rbnds res_ty
                              RegularRecUpdFields
                               { xRecUpdFields = parents
                               , recUpdFields  = rbnds }
-                         , rupd_ext = NoRebindable }
+                         , rupd_ext = noExtField }
         loc  = getLocA (head rbnds)
 
 {-

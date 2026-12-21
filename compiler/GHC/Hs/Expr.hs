@@ -223,8 +223,7 @@ type instance XRecSel              GhcTc = NoExtField
 -- OverLabel not present in GhcTc pass; see GHC.Rename.Expr
 -- Note [Handling overloaded and rebindable constructs]
 type instance XOverLabel     GhcPs = SourceText
-type instance XOverLabel     GhcRn = ( SourceText              -- Needed for pretty printing
-                                     , RebindableSyntaxTable)  -- contains the fromLabel Name
+type instance XOverLabel     GhcRn = SourceText
 
 type instance XOverLabel     GhcTc = DataConCantHappen
 
@@ -282,7 +281,7 @@ type instance XCase          GhcRn = HsMatchContextRn
 type instance XCase          GhcTc = HsMatchContextRn
 
 type instance XIf            GhcPs = AnnsIf
-type instance XIf            GhcRn = RebindableSyntaxTable -- NoRebindable <=> RebindableSyntax is off
+type instance XIf            GhcRn = NoExtField
 type instance XIf            GhcTc = NoExtField
 
 type instance XMultiIf       GhcPs = (EpToken "if", AnnList)
@@ -299,8 +298,11 @@ type instance XDo            GhcTc = Type
 
 type DoAnn = (Either (EpToken "[", EpToken "]") AnnList, EpaLocation)
 
+data XXExplicitListRn = ExpandExplicitList | DoNotExpandExplicitList
+  deriving ( Data, Eq )
+
 type instance XExplicitList  GhcPs = (EpToken "[", EpToken "]")
-type instance XExplicitList  GhcRn = RebindableSyntaxTable -- NoRebindable <=> RebindableSyntax is off
+type instance XExplicitList  GhcRn = XXExplicitListRn -- should the explicit list be expanded?
 type instance XExplicitList  GhcTc = Type
 -- GhcPs: ExplicitList includes all source-level
 --   list literals, including overloaded ones
@@ -316,7 +318,7 @@ type instance XRecordCon     GhcTc = PostTcExpr   -- Instantiated constructor fu
 
 
 type instance XRecordUpd     GhcPs = (EpToken "{", EpToken "}")
-type instance XRecordUpd     GhcRn = RebindableSyntaxTable -- NoRebindable <=> RebindableSyntaxTable is off
+type instance XRecordUpd     GhcRn = NoExtField
 type instance XRecordUpd     GhcTc = DataConCantHappen
   -- We desugar record updates in the typechecker.
   -- See [Handling overloaded and rebindable constructs],
@@ -348,13 +350,13 @@ type instance XLHsRecUpdLabels GhcTc = DataConCantHappen
 type instance XLHsOLRecUpdLabels p = NoExtField
 
 type instance XGetField     GhcPs = NoExtField
-type instance XGetField     GhcRn = RebindableSyntaxTable
+type instance XGetField     GhcRn = NoExtField
 type instance XGetField     GhcTc = DataConCantHappen
 -- HsGetField is eliminated by the expansion in GHC.Tc.Expand
 -- See [Handling overloaded and rebindable constructs].
 
 type instance XProjection     GhcPs = AnnProjection
-type instance XProjection     GhcRn = RebindableSyntaxTable
+type instance XProjection     GhcRn = NoExtField
 type instance XProjection     GhcTc = DataConCantHappen
 -- HsProjection is eliminated by the expansion in GHC.Tc.Expand
 -- See [Handling overloaded and rebindable constructs].
@@ -832,7 +834,7 @@ ppr_expr (HsHole x) = case (ghcPass @p, x) of
   (GhcTc, (HoleError, _)) -> pprPrefixOcc unnamedHoleRdrName
 ppr_expr (HsOverLabel s l) = case ghcPass @p of
                GhcPs -> helper s
-               GhcRn -> helper (fst s)
+               GhcRn -> helper s
                GhcTc -> dataConCantHappen s
 
     where helper :: SourceText -> SDoc
@@ -1520,14 +1522,6 @@ instance Typeable p => Data (CmdSyntaxTable p) where
     gunfold _ _  = error "gunfold:CmdSyntaxTable"
     dataTypeOf _ = mkNoRepType "CmdSyntaxTable"
 
--- | Syntax lookup table for rebindable constructs
-data RebindableSyntaxTable = NoRebindable | Rebindable [(OccName, Name)]
--- See Note [RebindableSyntaxTable]
-
-isNoRebindable :: RebindableSyntaxTable -> Bool
-isNoRebindable NoRebindable = True
-isNoRebindable Rebindable{} = False
-
 {-
 Note [CmdSyntaxTable]
 ~~~~~~~~~~~~~~~~~~~~~
@@ -1563,32 +1557,6 @@ is Less Cool because
     pre-ordained.  (And this flexibility is useful; for example we can
     typecheck do-notation with (>>=) :: m1 a -> (a -> m2 b) -> m2 b.)
 -}
-
-{-
-Note [RebindableSyntaxTable]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-During renaming of constructs that support rebindable syntax (eg. HsIf),
-we store the function (eg. ifThenElse) in a rebindable syntax table. Then
-in the the expansion phase, right before typechecking, we use the
-function (eg. ifThenElse) to build the actual expression to be typechecked.
-
-Why do we need to do this?
-The renamer identifies the free variables of the expressions to perform dependency analysis.
-When rebindable sytax is turned on, we want to treat the expression
-
-      HsIf b e1 e2
-
-As if it is
-
-      ifThenElse b e1 e2
-
-Thus the renamer needs to return `ifThenElse` as a free variable.
-
-Rebindable syntax stores this `ifThenElse` name so that it can be
-used to build the correct expanded expression in GHC.Tc.Gen.Expand.tcExpand.
-
--}
-
 
 data CmdTopTc
   = CmdTopTc

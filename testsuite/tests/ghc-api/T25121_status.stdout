@@ -47,7 +47,7 @@ X(UntypedSplice) mismatch
   >>> HsUntypedSpliceResult (HsExpr (GhcPass 'Renamed))
   <<< HsUntypedSpliceResult (GenLocated (EpAnn [TrailingAnn]) (HsType (GhcPass 'Renamed)))
 X(ExplicitList) mismatch
-  >>> RebindableSyntaxTable
+  >>> XXExplicitListRn
   <<< NoExtField
 X(ExplicitTuple) match = NoExtField
 X(Hole) match = HoleKind

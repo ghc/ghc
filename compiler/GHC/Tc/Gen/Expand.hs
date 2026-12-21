@@ -130,18 +130,15 @@ tcExpand :: HsExpr GhcRn -> TcM (Maybe (HsExpansion GhcRn))
 
 ------------------------------------------
 -- Overloaded labels
-tcExpand e@(HsOverLabel (_, Rebindable rs_table) v)
-  | Just fromLabelName <- lookup fromLabelClassOpOcc rs_table
-  , let hs_ty_arg = mkEmptyWildCardBndrs $ wrapGenSpan $
+tcExpand e@(HsOverLabel _ v)
+  = do { (fromLabelName, _) <- lookupSyntaxName fromLabelClassOpOcc
+       ; let hs_ty_arg = mkEmptyWildCardBndrs $ wrapGenSpan $
                       HsTyLit noExtField (HsString NoSourceText v)
-  = return $ Just $
-    HSE { hse_ctxt = ExprCtxt e
-        , hse_exp = wrapGenSpan $ HsAppType noExtField (genLHsVar fromLabelName) hs_ty_arg
-        }
-
-  | otherwise
-  = pprPanic "tcExpand" (vcat [ text "Should Never Happen: could not find fromLabel in rs_table"
-                              , ppr e] )
+       ; return $ Just $
+           HSE { hse_ctxt = ExprCtxt e
+               , hse_exp = wrapGenSpan $ HsAppType noExtField (genLHsVar fromLabelName) hs_ty_arg
+               }
+       }
 
 ------------------------------------------
 -- Qualified Literals
@@ -170,23 +167,21 @@ tcExpand e@(OpApp _ arg1 op arg2)
 
 -- NoRebindable <=> rebindable is turned off
 --             so we typecheck the HsIf in tcExprNoExpand
-tcExpand e@(HsIf NoRebindable p b1 b2 )
-  = do { isRebindableOn <- getThRebindableSyntax
+tcExpand e@(HsIf _ p b1 b2 )
+  = do { isTHRebindableOn <- getThRebindableSyntax
        -- Check if we are actually expanding a template haskell generated spliced-in expression
        -- and the original expression was typed in a rebindable context
-       ; case isRebindableOn of
+       ; case isTHRebindableOn of
            Just mod_name ->
-             do { -- let qual_ite_occ = mkRdrQual mod_name ifThenElseOcc
-                  -- -- not right, as ite could be defined somewhere else. We need to get mod_name's GlobalRdrEnv
-                  -- ifThenElseName <- lookupOccRnNone qual_ite_occ -- TODO: Look it up in the mod_gre instead of
-                  mod <- lookupModule mod_name Nothing
+             do { mod <- lookupModule mod_name Nothing
                          -- ideally a package-id instead of nothing
-                         -- TODO: When is the package-id created? maybe if the module is local, there
-                         -- is not package-id as it is created after all the modules for that package
-                         -- are compiled?
+                         -- TODO: When is the package-id created?
+                         -- If the module is local and it is created after
+                         -- all the modules for that package
+                         -- are compiled, then ReSynBindsRn could never insert
+                         -- a package-id
                 ; hsc_env <- getTopEnv
                 ; mod_gre_eth <- liftIO $ mkTopLevEnv hsc_env mod
-                --
                 ; case mod_gre_eth of
                     Left s ->
                       pprPanic "tcExpand" (text "mod_gre lookup" <+> text s)
@@ -198,7 +193,6 @@ tcExpand e@(HsIf NoRebindable p b1 b2 )
                                 Nothing -> pprPanic "tcExpand" (vcat [text "Should not happen: Not found"
                                                                      , ppr ifThenElseName
                                                                      , pprGlobalRdrEnv False mod_gre])
-                                  -- should not happen
                                 Just grelt ->
                                   return $ Just $
                                   HSE { hse_ctxt = ExprCtxt e
@@ -207,46 +201,52 @@ tcExpand e@(HsIf NoRebindable p b1 b2 )
                                                             , ppr ifThenElseNames ])
                          }
                 }
-           _ ->
-             return Nothing
+           Nothing ->
+             do { isRebindableOn <- xoptM LangExt.RebindableSyntax
+                ; if isRebindableOn
+                  then
+                    do { (ifThenElseName, _) <- lookupSyntaxName (rdrNameOcc ifThenElse_rdr)
+                       ; return $ Just $
+                         HSE { hse_ctxt = ExprCtxt e
+                             , hse_exp = wrapGenSpan $ genHsApps ifThenElseName [p, b1, b2]
+                             }
+                       }
+                  else return Nothing
+                }
        }
-tcExpand e@(HsIf (Rebindable _) p b1 b2)
-  = do { (ifThenElseName, _) <- lookupSyntaxName (rdrNameOcc ifThenElse_rdr)
-       ; return $ Just $
-         HSE { hse_ctxt = ExprCtxt e
-             , hse_exp = wrapGenSpan $ genHsApps ifThenElseName [p, b1, b2]
-             }
-       }
-
 
 ------------------------------------------
 -- Record dot syntax
 
-tcExpand e@(HsGetField (Rebindable _)  expr f)
- = do { (getFieldName, _) <- lookupSyntaxName getFieldClassOpOcc
-      ; return $ Just $
-        HSE { hse_ctxt = ExprCtxt e
-            , hse_exp = wrapGenSpan $ (mkGetField getFieldName expr (fmap (unLoc . dfoLabel) f)) }
-      }
-tcExpand (HsGetField _ _ _) = return Nothing
+tcExpand e@(HsGetField _  expr f)
+  = do { (getFieldName, _) <- lookupSyntaxName getFieldClassOpOcc
+       ; return $ Just $
+           HSE { hse_ctxt = ExprCtxt e
+               , hse_exp = wrapGenSpan $ (mkGetField getFieldName expr (fmap (unLoc . dfoLabel) f)) }
+       }
 
-tcExpand e@(HsProjection (Rebindable _) fs)
+tcExpand e@(HsProjection _ fs)
   = do { (getFieldName, _) <- lookupSyntaxName getFieldClassOpOcc
        ; (circName, _) <- lookupSyntaxName (rdrNameOcc compose_RDR)
        ; return $ Just $
-         HSE { hse_ctxt = ExprCtxt e
-             , hse_exp = wrapGenSpan $ (mkProjection getFieldName circName $ NE.map (unLoc . dfoLabel) fs) }
+           HSE { hse_ctxt = ExprCtxt e
+               , hse_exp = wrapGenSpan $ (mkProjection getFieldName circName $ NE.map (unLoc . dfoLabel) fs) }
        }
-tcExpand (HsProjection _ _) = return Nothing
 
-tcExpand e@(RecordUpd (Rebindable _) (L l expr) (OverloadedRecUpdFields { olRecUpdFields = us}))
- = do {
-        (getFieldName, _) <- lookupSyntaxName getFieldClassOpOcc
-      ; (setFieldName, _) <- lookupSyntaxName setFieldClassOpOcc
-      ; return $ Just $
-        HSE { hse_ctxt = ExprCtxt e
-            , hse_exp = wrapGenSpan $ mkRecordDotUpd getFieldName setFieldName (L l expr) us } }
-tcExpand (RecordUpd NoRebindable _ _ ) = return Nothing -- until #27160 is fixed
+tcExpand e@(RecordUpd _ (L l expr) (OverloadedRecUpdFields { olRecUpdFields = us}))
+  = do { isRebindableOn <- xoptM LangExt.RebindableSyntax
+       ; if isRebindableOn
+         then
+           do { (getFieldName, _) <- lookupSyntaxName getFieldClassOpOcc
+              ; (setFieldName, _) <- lookupSyntaxName setFieldClassOpOcc
+              ; return $ Just $
+                HSE { hse_ctxt = ExprCtxt e
+                    , hse_exp = wrapGenSpan $ mkRecordDotUpd getFieldName setFieldName (L l expr) us }
+              }
+         else return Nothing
+       }
+
+tcExpand (RecordUpd _ _ _ ) = return Nothing -- until #27160 is fixed
 
 ------------------------------------------
 -- Left and Right Sections
@@ -271,25 +271,18 @@ tcExpand e@(SectionL _ expr op)
 ------------------------------------------
 -- Explicit Lists
 
-tcExpand (ExplicitList NoRebindable _ )
-  = return Nothing -- rebindable syntax is off
-tcExpand e@(ExplicitList (Rebindable rs_table) exps)
-  | Just from_list_n_name <- lookup fromListNClassOpOcc rs_table
+tcExpand (ExplicitList DoNotExpandExplicitList _) = return Nothing -- we have already expanded out.
+tcExpand e@(ExplicitList ExpandExplicitList exps)
   = do { loc <- getSrcSpanM -- See Note [Source locations for implicit function calls]
+       ; (from_list_n_name, _) <- lookupSyntaxName fromListNClassOpOcc
        ; let lit_n    = mkIntegralLit (length exps)
              hs_lit   = genHsIntegralLit lit_n
              exp_list = genHsApps' (wrapGenSpan' loc from_list_n_name)
-                           [hs_lit, wrapGenSpan (ExplicitList NoRebindable exps)]
-                                                               -- important to make it NoRebindable
-                                                               -- Or we will go into an infinite loop
+                               [hs_lit, wrapGenSpan (ExplicitList DoNotExpandExplicitList exps)]
        ; return $ Just $
-         HSE { hse_ctxt = ExprCtxt e
-             , hse_exp = wrapGenSpan $ exp_list }
+           HSE { hse_ctxt = ExprCtxt e
+               , hse_exp = wrapGenSpan $ exp_list }
        }
-   | otherwise
-   = pprPanic "tcExpand" (vcat [text "Should Never Happen: could not find fromListN in rs_table"
-                               , ppr e] )
-
 
 ------------------------------------------
 -- Do statements

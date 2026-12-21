@@ -95,18 +95,17 @@ rebindable constructs (e.g. if-then-else), our general plan is this,
 using overloaded labels #foo as an example:
 
 * In the RENAMER (GHC.Tc.Rename.rnExpr):
-  Identify if we need to transform the rebindable construct
-  and store the appropriate `fromLabel` function in the RebindableSyntaxTable
-  field associated with HsOverLabel.
+  Identify the appropriate free variables to enable dependency analysis.
+  Eg. `fromLabel` function associated with HsOverLabel.
 
       HsOverLabel "foo"
-      ==> HsOverLabel (Rebindable [("fromLabel", fromLabelClassOpName)]) "foo"
+      ==> (HsOverLabel "foo", {fromLabel})
 
 * In the EXPANSION (GHC.Tc.Gen.Expand.tcExpand):
   Expand the HsOverLabel to an Expanded expression
-  using the fromLabel function stored in the rebindable syntax table
+  by looking up the `fromLabel` function
 
-      HsOverLabel (Rebindable [("fromLabel", fromLabelClassOpName)]) "foo"
+      HsOverLabel _ "foo"
       ==> XExpr (ExpandedThingRn HSE { hse_ctxt = (HsOverLabel #foo)
                                      , hse_exp  = L genLoc (fromLabel `HsAppType` "foo") })
 
@@ -326,9 +325,8 @@ rnExpr (HsHole h)
 
 -- HsOverLabel: see Note [Handling overloaded and rebindable constructs]
 rnExpr (HsOverLabel src v)
-  = do { (from_label, fvs) <- lookupSyntaxName fromLabelClassOpOcc
-       ; let rs_table = Rebindable [(fromLabelClassOpOcc, from_label)]
-       ; return (HsOverLabel (src, rs_table) v, fvs)
+  = do { (_, fvs) <- lookupSyntaxName fromLabelClassOpOcc
+       ; return (HsOverLabel src v, fvs)
        }
 
 rnExpr (HsLit x lit) | HsString src s <- lit
@@ -397,18 +395,16 @@ rnExpr (NegApp _ e _)
 -- Record dot syntax
 
 rnExpr (HsGetField _ e f)
- = do { (getField, fv_getField) <- lookupSyntaxName getFieldClassOpOcc
+ = do { (_, fv_getField) <- lookupSyntaxName getFieldClassOpOcc
       ; (e, fv_e) <- rnLExpr e
       ; let f' = rnDotFieldOcc <$> f
-            rs_table = Rebindable  [(getFieldClassOpOcc, getField)]
-      ; return (HsGetField rs_table e f', fv_e `plusFN` fv_getField) }
+      ; return (HsGetField noExtField e f', fv_e `plusFN` fv_getField) }
 
 rnExpr (HsProjection _ fs)
-  = do { (getFieldName, fv_getField) <- lookupSyntaxName getFieldClassOpOcc
+  = do { (_, fv_getField) <- lookupSyntaxName getFieldClassOpOcc
        ; circName <- rnLookupKnownOccName composeIdOcc
        ; let fs' = NE.map rnDotFieldOcc fs
-             rs_table = Rebindable  [(nameOccName getFieldName , getFieldName), (rdrNameOcc compose_RDR, circName)]
-       ; return (HsProjection rs_table fs', unitFN circName `plusFN` fv_getField) }
+       ; return (HsProjection noExtField fs', unitFN circName `plusFN` fv_getField) }
 
 ------------------------------------------
 -- Template Haskell extensions
@@ -472,11 +468,10 @@ rnExpr (ExplicitList _ exps)
   = do  { (exps', fvs) <- rnExprs exps
         ; opt_OverloadedLists <- xoptM LangExt.OverloadedLists
         ; if not opt_OverloadedLists
-          then return  (ExplicitList NoRebindable exps', fvs)
+          then return  (ExplicitList DoNotExpandExplicitList exps', fvs)
           else
-    do { (from_list_n_name, fvs') <- lookupSyntaxName fromListNClassOpOcc
-       ; let rs_table = Rebindable  [(fromListNClassOpOcc, from_list_n_name)]
-             rn_list  = ExplicitList rs_table exps'
+    do { (_, fvs') <- lookupSyntaxName fromListNClassOpOcc
+       ; let rn_list  = ExplicitList ExpandExplicitList exps'
        ; return ( rn_list
                 , fvs `plusFN` fvs') } }
 
@@ -521,7 +516,7 @@ rnExpr (RecordUpd { rupd_expr = L l expr, rupd_flds = rbinds })
                     RegularRecUpdFields
                     { xRecUpdFields = parents
                     , recUpdFields  = flds }
-            ; return ( RecordUpd NoRebindable (L l e) upd_flds
+            ; return ( RecordUpd noExtField (L l e) upd_flds
                      , fv_e `plusFN` fv_flds ) }
 
       -- 'OverloadedRecordUpdate' is in effect. Record dot update desugaring.
@@ -532,15 +527,14 @@ rnExpr (RecordUpd { rupd_expr = L l expr, rupd_flds = rbinds })
            ; punsEnabled <- xoptM LangExt.NamedFieldPuns
            ; unless (null punnedFields || punsEnabled) $
                addErr TcRnNoFieldPunsRecordDot
-           ; (getField, fv_getField) <- lookupSyntaxName getFieldClassOpOcc
-           ; (setField, fv_setField) <- lookupSyntaxName setFieldClassOpOcc
+           ; (_, fv_getField) <- lookupSyntaxName getFieldClassOpOcc
+           ; (_, fv_setField) <- lookupSyntaxName setFieldClassOpOcc
            ; (e, fv_e) <- rnExpr expr
            ; (us, fv_us) <- rnHsUpdProjs flds
            ; let upd_flds = OverloadedRecUpdFields
                             { xOLRecUpdFields = noExtField
                             , olRecUpdFields  = us }
-                 rs_table = Rebindable [(nameOccName getField, getField) , (nameOccName setField, setField)]
-           ; return (RecordUpd rs_table (L l e) upd_flds
+           ; return (RecordUpd noExtField (L l e) upd_flds
                     , plusFNs [fv_getField, fv_setField, fv_e, fv_us] )
            }
 
@@ -2710,11 +2704,11 @@ rnHsIf p b1 b2
        ; mb_ite <- lookupIfThenElse
        ; case mb_ite of
             Nothing  -- Non rebindable-syntax case
-              -> return (HsIf NoRebindable  p' b1' b2', fvs_if)
+              -> return (HsIf noExtField  p' b1' b2', fvs_if)
 
             Just ite_name   -- Rebindable-syntax case
               -> do { let fvs   = plusFNs [fvs_if, unitFN ite_name]
-                    ; return (HsIf (Rebindable [(rdrNameOcc $ mkVarUnqual (fsLit "ifThenElse"), ite_name)]) p' b1' b2', fvs) } }
+                    ; return (HsIf noExtField p' b1' b2', fvs) } }
 
 
 rnHsUpdProjs :: [LHsRecUpdProj GhcPs] -> RnM ([LHsRecUpdProj GhcRn], FreeNames)
