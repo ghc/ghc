@@ -189,6 +189,7 @@ rnfExp (TypeE t)                 = rnfType t
 rnfExp (ForallE tvs e)           = liftRnf (rnfTyVarBndr rnfSpecificity) tvs `seq` rnfExp e
 rnfExp (ForallVisE tvs e)        = liftRnf (rnfTyVarBndr rnf) tvs `seq` rnfExp e
 rnfExp (ConstrainedE es e)       = liftRnf rnfExp es `seq` rnfExp e
+rnfExp (ReSynBindsE mn e)        = rnfModName mn `seq` rnfExp e
 
 rnfBody :: Body -> ()
 rnfBody (GuardedB ges) = liftRnf (liftRnf2 rnfGuard rnfExp) ges
