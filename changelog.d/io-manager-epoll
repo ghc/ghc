@@ -1,6 +1,6 @@
 section: rts
 synopsis: New epoll I/O manager
-mrs: !11588
+mrs: !11588 !17211
 issues: #27781
 description:
   Added a new I/O manager based on epoll. This is available for the
