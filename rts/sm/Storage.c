@@ -787,6 +787,14 @@ assignNurseryToCapability (Capability *cap, uint32_t n)
     ASSERT(cap->r.rCurrentNursery->node == cap->node);
 }
 
+void
+assignThreadNurseryChunk (Capability *cap, nursery *chunk)
+{
+    // Precondition: the nursery is closed (CLOSE_NURSERY).
+    finishedNurseryBlock(cap, cap->r.rCurrentNursery);
+    assignNurseryToCapability(cap, chunk - nurseries);
+}
+
 /*
  * Give each Capability a nursery from the pool. No need to do atomic increments
  * here, everything must be stopped to call this function.
@@ -940,8 +948,24 @@ resizeNurseries (W_ blocks)
 // Try to grab an unused nursery chunk and assign it to the current
 // capability. Returns true on success, false on failure. In the false
 // case we almost certainly want to GC.
+//
+// Precondition: the nursery must be closed before calling this function.
 bool
 tryGrabNewNursery (Capability *cap)
+{
+    nursery *chunk = claimNewNurseryBlock(cap);
+    if (chunk == NULL) {
+      return false;
+    } else {
+      assignNurseryToCapability(cap, chunk - nurseries);
+      return true;
+    }
+}
+
+// Try to claim a new nursery block if one is free.
+// Returns null if none is free.
+nursery *
+claimNewNurseryBlock (Capability *cap)
 {
     StgWord i;
     uint32_t node = cap->node;
@@ -951,8 +975,7 @@ tryGrabNewNursery (Capability *cap)
         i = next_nursery[node];
         if (i < n_nurseries) {
             if (cas(&next_nursery[node], i, i+n_numa_nodes) == i) {
-                assignNurseryToCapability(cap, i);
-                return true;
+                return &nurseries[i];
             }
         } else if (n_numa_nodes > 1) {
             // Try to find an unused nursery chunk on other nodes.  We'll get
@@ -964,16 +987,15 @@ tryGrabNewNursery (Capability *cap)
                 i = next_nursery[n];
                 if (i < n_nurseries) {
                     if (cas(&next_nursery[n], i, i+n_numa_nodes) == i) {
-                        assignNurseryToCapability(cap, i);
-                        return true;
+                        return &nurseries[i];
                     } else {
                         lost = true; /* lost a race */
                     }
                 }
             }
-            if (!lost) return false;
+            if (!lost) return NULL;
         } else {
-            return false;
+            return NULL;
         }
     }
 }

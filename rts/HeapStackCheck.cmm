@@ -167,6 +167,18 @@ stg_gc_noregs
     }
 
   alloc_large_block:
+    // Before allocating for the large object,
+    // check whether we need to claim a new nursery block.
+    if (bdescr_link(CurrentNursery) == NULL) {
+        W_ chunk; // (nursery *)
+        (chunk) = ccall claimNewNurseryBlock(MyCapability() "ptr");
+        if (chunk != NULL) {
+            CLOSE_NURSERY();
+            ccall assignThreadNurseryChunk(MyCapability() "ptr", chunk "ptr");
+            goto continue_or_yield;
+        }
+    }
+    // Now, allocate for the large object
     W_ next; // (bdescr *)
     (next) = ccall threadHeapOverflowLargeAlloc(MyCapability() "ptr", HpAlloc);
     if (next == NULL) {
@@ -174,27 +186,32 @@ stg_gc_noregs
         goto scheduler;
     } else {
         CLOSE_NURSERY();
-        ccall assignThreadNurseryBlock(MyCapability() "ptr", next);
+        ccall assignThreadNurseryBlock(MyCapability() "ptr", next "ptr");
         goto continue_or_yield;
     }
 
   alloc_one_block:
     if (bdescr_link(CurrentNursery) == NULL) {
-        CBool got_one;
-        (got_one) = ccall tryGrabNewNursery(MyCapability() "ptr");
-        if (got_one == 0 :: CBool) {
+        W_ chunk; // (nursery *)
+        (chunk) = ccall claimNewNurseryBlock(MyCapability() "ptr");
+        if (chunk != NULL) {
+            CLOSE_NURSERY();
+            ccall assignThreadNurseryChunk(MyCapability() "ptr", chunk "ptr");
+            goto continue_or_yield;
+        } else {
             ret = HeapOverflow;
             goto scheduler;
         }
+    } else  {
+        CLOSE_NURSERY();
+        Capability_total_allocated(MyCapability()) =
+        Capability_total_allocated(MyCapability()) +
+        %zx64(BYTES_TO_WDS(bdescr_free(CurrentNursery) -
+                            bdescr_start(CurrentNursery)));
+        CurrentNursery = bdescr_link(CurrentNursery);
+        bdescr_free(CurrentNursery) = bdescr_start(CurrentNursery);
+        goto continue_or_yield;
     }
-    CLOSE_NURSERY();
-    Capability_total_allocated(MyCapability()) =
-      Capability_total_allocated(MyCapability()) +
-      %zx64(BYTES_TO_WDS(bdescr_free(CurrentNursery) -
-                         bdescr_start(CurrentNursery)));
-    CurrentNursery = bdescr_link(CurrentNursery);
-    bdescr_free(CurrentNursery) = bdescr_start(CurrentNursery);
-    goto continue_or_yield;
 
   continue_or_yield:
     HpAlloc = 0;
@@ -238,12 +255,15 @@ stg_gc_noregs
 /* Called from MAYBE_GC and analogous to stg_gc_noregs */
 stg_maybe_gc_fail_noregs
 {
-    CBool got_one;
-    (got_one) = ccall tryGrabNewNursery(MyCapability() "ptr");
-    if (got_one == 0 :: CBool) {
+    W_ chunk; // (nursery *)
+    (chunk) = ccall claimNewNurseryBlock(MyCapability() "ptr");
+    if (chunk == NULL) {
         PRE_RETURN(HeapOverflow,ThreadRunGHC);
         jump stg_returnToSched [R1];
     } else {
+        CLOSE_NURSERY();
+        ccall assignThreadNurseryChunk(MyCapability() "ptr", chunk "ptr");
+        OPEN_NURSERY();
         jump %ENTRY_CODE(Sp(0)) [];
     }
 }

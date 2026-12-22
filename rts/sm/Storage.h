@@ -62,6 +62,8 @@ void     resizeNurseries      (StgWord blocks);
 void     resizeNurseriesFixed (void);
 StgWord  countNurseryBlocks   (void);
 bool     tryGrabNewNursery    (Capability *cap);
+nursery * claimNewNurseryBlock (Capability *cap);
+void     assignThreadNurseryChunk (Capability *cap, nursery *chunk);
 
 /* -----------------------------------------------------------------------------
    Should we GC?
