@@ -1,0 +1,11 @@
+section: compiler
+synopsis: make the output of -ddump-timings more accurate with multiple cores
+description:
+  We used to measure the time taken for a particular phase of the compiler for
+  -ddump-timings using CPU time.  This metric leads to overestimation when the
+  application uses multiple CPUs, ie, if two modules each took 1s to compile in
+  parallel, then they would each be recordedd as taking 2s as the application
+  took 2s of CPU time while they were being compiled. We now use an elapsed time
+  metric, which should be more accurate.
+issues: #22398
+mrs: !17239

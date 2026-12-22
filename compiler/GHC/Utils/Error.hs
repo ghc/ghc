@@ -86,7 +86,7 @@ import Control.Monad
 import Control.Monad.IO.Class
 import Control.Monad.Catch as MC (handle)
 import GHC.Conc         ( getAllocationCounter )
-import System.CPUTime
+import Data.Time (getCurrentTime, diffUTCTime)
 import Data.List.NonEmpty (NonEmpty (..))
 import qualified Data.List.NonEmpty as NE
 
@@ -415,18 +415,18 @@ withTiming' logger what force_result prtimings action
                 text "***" <+> what <> colon
             let ctx = log_default_user_context (logFlags logger)
             alloc0 <- liftIO getAllocationCounter
-            start <- liftIO getCPUTime
+            start <- liftIO getCurrentTime
             eventBegins ctx what
             recordAllocs alloc0
             !r <- action
             () <- pure $ force_result r
             eventEnds ctx what
-            end <- liftIO getCPUTime
+            end <- liftIO getCurrentTime
             alloc1 <- liftIO getAllocationCounter
             recordAllocs alloc1
             -- recall that allocation counter counts down
             let alloc = alloc0 - alloc1
-                time = realToFrac (end - start) * 1e-9
+                time = realToFrac (diffUTCTime end start) * 1e-9
 
             when (logVerbAtLeast logger 2 && printTimingsNotDumpToFile)
                 $ liftIO $ logInfo logger $ withPprStyle defaultUserStyle
