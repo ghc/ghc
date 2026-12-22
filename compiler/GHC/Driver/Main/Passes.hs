@@ -660,16 +660,17 @@ hscRecompStatus
                  OutOfDateItem reason _ -> do
                    return $ HscRecompNeeded (Just $ mi_iface_hash $ checked_iface) reason
 
-reportHscRecompStatus :: Maybe Messager
-                -> HscEnv
-                -> ModSummary
-                -> (Int,Int)
-                -> HscRecompStatus
-                -> IO ()
-reportHscRecompStatus mHscMessage hsc_env mod_summary mod_index hscRecompStatus =
-  case mHscMessage of
-          Just (Messager {messageStart = hscMessage}) -> hscMessage hsc_env mod_index what (ModuleNode [] (ModuleNodeCompile mod_summary))
-          _ -> return ()
+reportHscRecompStatus
+  :: Maybe Messager
+  -> HscEnv
+  -> ModSummary
+  -> (Int,Int)
+  -> HscRecompStatus
+  -> IO ()
+reportHscRecompStatus mHscMessager hsc_env mod_summary mod_index hscRecompStatus =
+  case mHscMessager of
+    Just (Messager {messageStart = hscMessage}) -> hscMessage hsc_env mod_index what (ModuleNode [] (ModuleNodeCompile mod_summary))
+    Nothing -> pure ()
     where
       what = case hscRecompStatus of
         HscRecompNeeded _ reason -> NeedsRecompile reason

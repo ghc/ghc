@@ -1,5 +1,6 @@
 module GHC.Driver.Messager
   ( Messager(..)
+  , noopMsg
   , oneShotMsg
   , batchMsg
   , batchMultiMsg
@@ -27,7 +28,7 @@ data Messager =
   }
 
 type StartMessage a = HscEnv -> (Int,Int) -> RecompileRequired -> ModuleGraphNode -> a
-type DoneMessage a = HscEnv -> (Int,Int) -> ModuleGraphNode ->  Maybe ModIface -> a
+type DoneMessage a = HscEnv -> (Int,Int) -> ModuleGraphNode -> Maybe ModIface -> a
 
 
 --------------------------------------------------------------
