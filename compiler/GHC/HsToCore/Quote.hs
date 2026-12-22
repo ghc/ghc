@@ -2621,17 +2621,12 @@ repMDoE = repDoBlock mdoEOcc
 
 repReSynBindsE :: Module -> Core (M TH.Exp) -> MetaM (Core (M TH.Exp))
 repReSynBindsE mod (MkC e) = do
-   MkC mod <- coreModM
-   krep2 resynbindEOcc [mod, e]
+   MkC pkgn <- lift $ coreStringLit name_pkg
+   MkC modn <- lift $ coreStringLit name_mod
+   krep2 resynbindEOcc [pkgn, modn, e]
   where
     name_mod = moduleNameFS (moduleName mod)
     name_pkg = unitFS (moduleUnit mod)
-
-    coreModM = do
-      MkC pkg <- lift $ coreStringLit name_pkg
-      MkC mod <- lift $ coreStringLit name_mod
-      krep2 moduleDataConName [pkg, mod] -- TODO: See if this works
-
 
 repDoBlock :: KnownOcc -> Maybe HsModuleName -> Core [(M TH.Stmt)] -> MetaM (Core (M TH.Exp))
 repDoBlock doName maybeModName (MkC ss) = do

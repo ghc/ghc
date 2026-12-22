@@ -45,7 +45,7 @@ import GHC.Tc.Errors.Types ( TcRnMessage )
 
 import GHC.Core.UsageEnv ( UsageEnv )
 
-import GHC.Types.Name.Reader ( LocalRdrEnv )
+import GHC.Types.Name.Reader ( LocalRdrEnv, GlobalRdrEnv )
 import GHC.Types.Name.Env ( NameEnv )
 import GHC.Types.SrcLoc ( RealSrcSpan )
 import GHC.Types.Basic ( TopLevelFlag )
@@ -100,7 +100,7 @@ data TcLclEnv           -- Changes as we move inside an expression
 data RebindableSyntaxInfo
   = RebindableOff     -- ^ Rebindable syntax is turned off
   | Local             -- ^ Rebindable syntax is turned on for this module
-  | SpliceFrom Module -- ^ We are typechecking a quoted expression from the module
+  | SpliceFrom (Module, GlobalRdrEnv) -- ^ We are typechecking a quoted expression from the module
 
 
 data TcLclCtxt
@@ -154,8 +154,8 @@ getLclEnvThBndrs = tcl_th_bndrs . tcl_lcl_ctxt
 getLclEnvRebindable :: TcLclEnv -> RebindableSyntaxInfo
 getLclEnvRebindable = tcl_rs . tcl_lcl_ctxt
 
-setLclEnvRebindable :: Module -> TcLclEnv -> TcLclEnv
-setLclEnvRebindable mod = modifyLclCtxt (\env -> env {tcl_rs = SpliceFrom mod } )
+setLclEnvRebindable :: Module -> GlobalRdrEnv -> TcLclEnv -> TcLclEnv
+setLclEnvRebindable mod gre = modifyLclCtxt (\env -> env {tcl_rs = SpliceFrom (mod, gre) } )
 
 setLclEnvRebindableLocal :: TcLclEnv -> TcLclEnv
 setLclEnvRebindableLocal = modifyLclCtxt (\env -> env {tcl_rs = Local } )

@@ -124,8 +124,8 @@ import qualified Data.Semigroup as Semi
 import System.IO.Unsafe ( unsafePerformIO )
 
 -- imports for splice expansion
-import {-# SOURCE #-} GHC (lookupModule)
-import {-# SOURCE #-} GHC.Runtime.Eval (mkTopLevEnv)
+-- import {-# SOURCE #-} GHC (lookupModule)
+-- import {-# SOURCE #-} GHC.Runtime.Eval (mkTopLevEnv)
 
 {-
 *********************************************************
@@ -2444,11 +2444,22 @@ checks the type of the user thing against the type of the standard thing.
 lookupIfThenElse :: RnM (Maybe Name)
 -- Looks up "ifThenElse" if rebindable syntax is on
 lookupIfThenElse
-  = do { rebindable_on <- xoptM LangExt.RebindableSyntax
-       ; if not rebindable_on
-         then return Nothing
-         else do { ite <- lookupOccRnNone (mkVarUnqual (fsLit "ifThenElse"))
-                 ; return (Just ite) } }
+  = do { mb_info <- getRebindableSyntaxInfo
+       ; rebindable_on <- xoptM LangExt.RebindableSyntax
+       ; case mb_info of
+           RebindableOff | rebindable_on
+                         -> do { ite <- lookupOccRnNone (mkVarUnqual (fsLit "ifThenElse"))
+                               ; return (Just ite) }
+                         | otherwise
+                         -> return Nothing
+           _ -> Just . fst <$> lookupSyntaxName (rdrNameOcc $ mkVarUnqual (fsLit "ifThenElse"))
+
+       }
+  -- = do { rebindable_on <- xoptM LangExt.RebindableSyntax
+  --      ; if not rebindable_on
+  --        then return Nothing
+  --        else do { ite <- lookupOccRnNone (mkVarUnqual (fsLit "ifThenElse"))
+  --                ; return (Just ite) } }
 
 lookupSyntaxName :: HasDebugCallStack
                  => KnownOcc      -- ^ The standard name
@@ -2459,38 +2470,38 @@ lookupSyntaxName :: HasDebugCallStack
 --
 -- - When RS is on, look up the OccName of the supplied Name; return
 --   what we find, or the supplied Name if there is nothing in scope
+-- TODO: should not rely on LanExt here, only rely on getRebindableSyntaxInfo
 lookupSyntaxName std_occ
   = do { mb_info <- getRebindableSyntaxInfo
+       ; rebindable_on <- xoptM LangExt.RebindableSyntax
        ; case mb_info of
-           RebindableOff ->
-             do { nm <- rnLookupKnownOccName std_occ
-                ; return (nm, emptyFNs) }
+           RebindableOff
+             | rebindable_on
+             -> do { nm <- lookupOccRnNone $ mkRdrUnqual std_occ
+                   ; traceRn "lookupSyntaxName" $ vcat [text "Local", ppr std_occ]
+                   ; return (nm, unitFN nm) }
+
+             | otherwise
+             -> do { nm <- rnLookupKnownOccName std_occ
+                   ; traceRn "lookupSyntaxName" $ vcat [text "RebindableOff", ppr std_occ]
+                   ; return (nm, emptyFNs) }
            Local ->
              do { nm <- lookupOccRnNone $ mkRdrUnqual std_occ
+                ; traceRn "lookupSyntaxName" $ vcat [text "Local", ppr std_occ]
                 ; return (nm, unitFN nm) }
-           SpliceFrom mod -> -- TODO: move GlobalRdrEnv into tcl_th_gre
-             do { let mod_nm = moduleName mod
-                      pkg_nm = (unitIdFS . moduleUnitId) mod
-                ; mod <- lookupModule mod_nm (Just pkg_nm)
-                ; hsc_env <- getTopEnv
-                ; mod_gre_eth <- liftIO $ mkTopLevEnv hsc_env mod
-                ; case mod_gre_eth of
-                    Left s ->
-                      pprPanic "lookupSyntaxName" (text "mod_gre lookup" <+> text s)
-                    Right mod_gre ->
-                      do { names <- lookupNameOccRn mod_gre (mkRdrUnqual std_occ)
-                         ; case names of
-                            [nm] ->
-                              case lookupGRE_Name mod_gre nm of
-                                Nothing -> pprPanic "lookupSyntaxName" (vcat [text "Should not happen: Not found"
-                                                                             , ppr mod_gre
-                                                                             , pprGlobalRdrEnv False mod_gre])
-                                Just grelt -> return (gre_name grelt, unitFN $ gre_name grelt)
-                            _ -> pprPanic "lookupSyntaxName" (vcat [ text "multiple or no names in"
-                                                                     <+> ppr mod <+> text "scope"
-                                                                   , ppr names ])
-
-                         }
+           SpliceFrom (mod, gre) ->
+             do { names <- lookupNameOccRn gre (mkRdrUnqual std_occ)
+                ; case names of
+                    [nm] ->
+                      case lookupGRE_Name gre nm of
+                        Nothing -> pprPanic "lookupSyntaxName" (vcat [text "Should not happen: Not found"
+                                                                     , ppr gre
+                                                                     , pprGlobalRdrEnv False gre])
+                        Just grelt -> return (gre_name grelt, unitFN $ gre_name grelt)
+                    _ ->
+                      pprPanic "lookupSyntaxName" (vcat [ text "Should not happen : multiple or no names in"
+                                                          <+> ppr mod <+> text "scope"
+                                                        , ppr names ])
 
                 }
        }

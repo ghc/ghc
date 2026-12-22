@@ -108,7 +108,7 @@ varEOcc, conEOcc, litEOcc, appEOcc, appTypeEOcc, infixAppOcc, sectionLOcc,
   unboxedSumEOcc, condEOcc, multiIfEOcc, letEOcc, caseEOcc, doEOcc, mdoEOcc,
   compEOcc, staticEOcc, unboundVarEOcc, labelEOcc, implicitParamVarEOcc,
   getFieldEOcc, projectionEOcc, typeEOcc, forallEOcc, forallVisEOcc,
-  constrainedEOcc, resynbindEOcc :: KnownOcc
+  constrainedEOcc :: KnownOcc
 varEOcc              = mkVarOcc "varE"
 conEOcc              = mkVarOcc "conE"
 litEOcc              = mkVarOcc "litE"
@@ -152,7 +152,12 @@ typeEOcc             = mkVarOcc "typeE"
 forallEOcc           = mkVarOcc "forallE"
 forallVisEOcc        = mkVarOcc "forallVisE"
 constrainedEOcc      = mkVarOcc "constrainedE"
+-- Rebindable Syntax
+
+resynbindEOcc, mkModuleEOcc :: KnownOcc
 resynbindEOcc        = mkVarOcc "reSynBindsE"
+mkModuleEOcc         = mkVarOcc "mkModuleE"
+
 
 -- type FieldExp = ...
 fieldExpOcc :: KnownOcc
@@ -468,7 +473,3 @@ noNamespaceSpecifierDataConName,
 noNamespaceSpecifierDataConName   = mkDataOcc "NoNamespaceSpecifier"
 typeNamespaceSpecifierDataConName = mkDataOcc "TypeNamespaceSpecifier"
 dataNamespaceSpecifierDataConName = mkDataOcc "DataNamespaceSpecifier"
-
--- data Module
-moduleDataConName :: KnownOcc
-moduleDataConName = mkDataOcc "Module"

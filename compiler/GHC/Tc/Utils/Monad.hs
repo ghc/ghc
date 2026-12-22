@@ -130,7 +130,7 @@ module GHC.Tc.Utils.Monad(
   keepAlive, getThLevel, getCurrentAndBindLevel, setThLevel,
   addModFinalizersWithLclEnv,
   getRebindableSyntaxInfo,
-  setRebindableSyntaxInfo,
+  setRebindableSyntaxInfo, setRebindableSyntaxInfoLocal, setRebindableSyntaxOff,
 
   -- * Safe Haskell context
   recordUnsafeInfer, finalSafeMode, fixSafeInstances,
@@ -263,6 +263,10 @@ import Control.Monad.Catch ( bracket_, finally, onException, mask, mask_, MonadC
 import Data.Foldable (traverse_)
 import Data.IORef
 import qualified Data.Map as Map
+
+-- imports for splice expansion
+import {-# SOURCE #-} GHC (lookupModule)
+import {-# SOURCE #-} GHC.Runtime.Eval (mkTopLevEnv)
 
 {-
 ************************************************************************
@@ -2510,7 +2514,22 @@ addModFinalizersWithLclEnv mod_finalizers
          (lcl_env, mod_finalizers) : fins
 
 setRebindableSyntaxInfo :: Module -> TcM a -> TcM a
-setRebindableSyntaxInfo mod = updLclEnv (setLclEnvRebindable mod)
+setRebindableSyntaxInfo mod thing_inside
+  = do { let mod_nm = moduleName mod
+             pkg_nm = (unitIdFS . moduleUnitId) mod
+       ; mod <- lookupModule mod_nm Nothing -- (Just pkg_nm)
+                -- TODO: Why does Just pkg_nm fail while Nothing succeeds when compiling T27156?
+       ; traceRn "setRebindableSyntaxInfo" $ vcat [ppr pkg_nm, ppr mod_nm]
+       ; hsc_env <- getTopEnv
+       ; mod_gre_eth <- liftIO $ mkTopLevEnv hsc_env mod
+       ; case mod_gre_eth of
+           Left s ->
+             pprPanic "setRebindableSyntaxInfo" $ vcat [ text "Should not happen : cannot load GRE"
+                                                       , ppr pkg_nm
+                                                       , ppr mod_nm
+                                                       , text s ]
+           Right mod_gre -> updLclEnv (setLclEnvRebindable mod mod_gre) thing_inside
+       }
 
 setRebindableSyntaxInfoLocal :: TcM a -> TcM a
 setRebindableSyntaxInfoLocal = updLclEnv setLclEnvRebindableLocal

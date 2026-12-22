@@ -438,8 +438,9 @@ forallVisE tvars body = ForallVisE <$> sequenceA tvars <*> body
 constrainedE :: Quote m => [m Exp] -> m Exp -> m Exp
 constrainedE ctx body = ConstrainedE <$> sequenceA ctx <*> body
 
-reSynBindsE :: Quote m => Module -> m Exp -> m Exp
-reSynBindsE m e = ReSynBindsE m <$> e
+reSynBindsE :: Quote m => String -> String -> m Exp -> m Exp
+reSynBindsE pn mn e = ReSynBindsE (Module (PkgName pn) (ModName mn)) <$> e
+
 -------------------------------------------------------------------------------
 -- *   Dec
 

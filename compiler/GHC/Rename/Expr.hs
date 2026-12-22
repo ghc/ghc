@@ -603,9 +603,10 @@ rnExpr (HsFunArr _ mult arg res)
     oneType = noLocA $ HsVar noExtField $ noLocA $ noUserRdr oneDataConName
 
 rnExpr (XExpr (ReSynBindsPs u mn e))
-  =  do { traceRn "XExpr ReSynBinds" (text "module:" <+> ppr u <+> ppr mn)
+  | let mod = mkModule u (hsModuleName mn)
+  = setRebindableSyntaxInfo mod $
+     do { traceRn "XExpr ReSynBindsRn" (text "module:" <+> ppr u <+> ppr mn)
         ; (e', fvs) <- rnExpr e
-        ; let mod = mkModule u (hsModuleName mn)
         ; return (XExpr (ReSynBindsRn mod e'), fvs)
         }
 
