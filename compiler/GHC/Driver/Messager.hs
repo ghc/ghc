@@ -52,6 +52,7 @@ oneShotMsg = noopMsg { messageStart = Just messageStart }
 
 batchMsg :: Messager
 batchMsg = noopMsg { messageStart = Just $ batchMsgWith (\_ _ _ _ -> empty) }
+
 batchMultiMsg :: Messager
 batchMultiMsg = noopMsg { messageStart = Just $ batchMsgWith (\_ _ _ node -> brackets (ppr (mgNodeUnitId node))) }
 
