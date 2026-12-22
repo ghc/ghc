@@ -32,7 +32,13 @@ static StgInt *signal_handlers = NULL; /* Dynamically grown array of
                                           signal handlers */
 static StgInt nHandlers = 0;           /* Size of handlers array */
 
+/* The userSignals set is used to keep track of the signals we have
+ * installed handlers for, so we can reset them on shutdown. We use
+ * userSignals_max to help us iterate over the userSignals set.
+ */
 static sigset_t userSignals;
+static int      userSignals_max;
+
 static sigset_t savedSignals;
 
 #if defined(THREADED_RTS)
@@ -47,13 +53,17 @@ void
 initUserSignals(void)
 {
     sigemptyset(&userSignals);
+    userSignals_max = 0;
 #if defined(THREADED_RTS)
     initMutex(&sig_mutex);
 #endif
 }
 
+static void resetUserSignalHandlers(void);
+
 void finiUserSignals(void)
 {
+    resetUserSignalHandlers();
     if (signal_handlers != NULL) {
         stgFree(signal_handlers);
         signal_handlers = NULL;
@@ -251,6 +261,7 @@ installSignalHandler(int sig, int spi, sigset_t *mask, bool nocldstop,
     case STG_SIG_RST:
     case STG_SIG_HAN:
         sigaddset(&userSignals, sig);
+        userSignals_max = stg_max(userSignals_max, sig);
         break;
 
     default:
@@ -260,6 +271,40 @@ installSignalHandler(int sig, int spi, sigset_t *mask, bool nocldstop,
 
     RELEASE_LOCK(&sig_mutex);
     return previous_spi;
+}
+
+/* -----------------------------------------------------------------------------
+ * Reset all previously installed Haskell signal handlers
+ * -------------------------------------------------------------------------- */
+
+static void resetUserSignalHandlers(void)
+{
+    ACQUIRE_LOCK(&sig_mutex);
+
+    struct sigaction action;
+
+    action.sa_handler = SIG_DFL;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = 0;
+
+    /* There is apparently no portable way to iterate over all signals
+     * in a sigset_t. So we rely on userSignals_max being set above
+     * whenever a signal is successfully installed. This gives us an
+     * upper bound, and we use sigismember for precision.
+     */
+    for (int sig = 1; sig < userSignals_max+1; sig++) {
+        if (sigismember(&userSignals, sig)) {
+            sigaction(sig, &action, NULL);
+        }
+    }
+    /* Technically, this doesn't restore the signals state to that prior to
+     * starting the RTS (e.g. if the RTS is hosted within another program).
+     * It simply restores all installed handlers to their default action.
+     * To fully restore the state we would need to stash it somewhere, and
+     * then restore it here.
+     */
+
+    RELEASE_LOCK(&sig_mutex);
 }
 
 /* -----------------------------------------------------------------------------

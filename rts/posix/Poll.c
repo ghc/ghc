@@ -171,6 +171,7 @@ void freeCapabilityIOManagerPoll(CapIOManager *iomgr)
 {
 #if defined(RTS_USER_SIGNALS)
     if (iomgr->cap->no == 0) {
+        /* Reset signals before freeing things used by signal_handler */
         finiUserSignals();
     }
 #endif
