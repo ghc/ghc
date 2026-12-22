@@ -110,7 +110,7 @@ runPhase (T_HsPp pipe_env hsc_env origin_path inp_path) = do
   out_path <- phaseOutputFilenameNew (Hsc HsSrcFile) pipe_env hsc_env Nothing
   runHsPpPhase hsc_env origin_path inp_path out_path
 runPhase (T_HscRecomp pipe_env hsc_env fp hsc_src) = do
-  runHscPhase pipe_env hsc_env fp hsc_src
+  runHscRecompPhase pipe_env hsc_env fp hsc_src
 runPhase (T_Hsc hsc_env mod_sum) = runHscTcPhase hsc_env mod_sum
 runPhase (T_HscPostTc hsc_env ms fer m mfi) =
   runHscPostTcPhase hsc_env ms fer m mfi
@@ -644,12 +644,12 @@ runCppPhase hsc_env input_fn output_fn = do
   return output_fn
 
 
-runHscPhase :: PipeEnv
+runHscRecompPhase :: PipeEnv
   -> HscEnv
   -> FilePath
   -> HscSource
   -> IO (HscEnv, ModSummary, HscRecompStatus)
-runHscPhase pipe_env hsc_env0 input_fn src_flavour = do
+runHscRecompPhase pipe_env hsc_env0 input_fn src_flavour = do
   let dflags0 = hsc_dflags hsc_env0
       PipeEnv{ src_basename=basename,
                src_suffix=suff } = pipe_env
@@ -663,7 +663,7 @@ runHscPhase pipe_env hsc_env0 input_fn src_flavour = do
       dflags = dflags0 { includePaths = new_includes }
       hsc_env1 = hscSetFlags dflags hsc_env0
 
-  -- Initialise plugins as the flags passed into runHscPhase might have local plugins just
+  -- Initialise plugins as the flags passed into runHscRecompPhase might have local plugins just
   -- specific to this module.
   hsc_env <- initializePlugins hsc_env1
 
