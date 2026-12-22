@@ -329,7 +329,7 @@ buildUnit session cid insts lunit = do
         mod_graph <- hsunitModuleGraph False (unLoc lunit)
 
         msg <- mkBackpackMsg <$> getBkpLevel
-        ok <- load' noIfaceCache LoadAllTargets mkUnknownDiagnostic (Just msg) mod_graph
+        ok <- load' noIfaceCache LoadAllTargets mkUnknownDiagnostic msg mod_graph
         when (failed ok) (liftIO $ exitWith (ExitFailure 1))
 
         let hi_dir = expectJust $ hiDir dflags
@@ -423,7 +423,7 @@ compileExe lunit = do
     withBkpExeSession deps_w_rns $ do
         mod_graph <- hsunitModuleGraph True (unLoc lunit)
         msg <- mkBackpackMsg <$> getBkpLevel
-        ok <- load' noIfaceCache LoadAllTargets mkUnknownDiagnostic (Just msg) mod_graph
+        ok <- load' noIfaceCache LoadAllTargets mkUnknownDiagnostic msg mod_graph
         when (failed ok) (liftIO $ exitWith (ExitFailure 1))
 
 -- | Adds an in-memory database for the given 'UnitInfo'.

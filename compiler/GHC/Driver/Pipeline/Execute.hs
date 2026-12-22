@@ -722,7 +722,7 @@ runHscPhase pipe_env hsc_env0 input_fn src_flavour = do
 
   -- run the compiler!
   let msg :: Messager
-      msg = noopMsg { messageStart = \hsc_env _ what _ -> oneShotMsg (hsc_logger hsc_env) what}
+      msg = noopMsg { messageStart = Just $ \hsc_env _ what _ -> oneShotMsg (hsc_logger hsc_env) what}
 
   -- A lazy module graph thunk, don't force it unless you need it!
   mg <- downsweepThunk hsc_env mod_summary
@@ -743,7 +743,7 @@ runHscPhase pipe_env hsc_env0 input_fn src_flavour = do
 
   status <- hscRecompStatus hsc_env' mod_summary
                         Nothing emptyHomeModInfoLinkable
-  reportHscRecompStatus (Just msg) hsc_env' mod_summary (1, 1) status
+  reportHscRecompStatus msg hsc_env' mod_summary (1, 1) status
 
   return (hsc_env', mod_summary, status)
 

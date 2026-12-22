@@ -1,5 +1,6 @@
 module GHC.Driver.Messager
   ( Messager(..)
+  , reportMessagerDone
   , noopMsg
   , oneShotMsg
   , batchMsg
@@ -23,20 +24,23 @@ import GHC.Unit.Module.ModIface (ModIface)
 
 data Messager =
   Messager
-  { messageStart :: StartMessage (IO ())
-  , messageDone :: DoneMessage (IO ())
+  { messageStart :: !(Maybe (StartMessage (IO ())))
+  , messageDone :: !(Maybe (DoneMessage (IO ())))
   }
 
 type StartMessage a = HscEnv -> (Int,Int) -> RecompileRequired -> ModuleGraphNode -> a
 type DoneMessage a = HscEnv -> (Int,Int) -> ModuleGraphNode -> Maybe ModIface -> a
 
+reportMessagerDone :: Monad m => Messager -> (Int, Int) -> ModuleGraphNode -> m a -> m a
+reportMessagerDone mHscMessager progress node k =
+  k
 
 --------------------------------------------------------------
 -- Progress displayers.
 --------------------------------------------------------------
 
 noopMsg :: Messager
-noopMsg = Messager (\_ _ _ _ -> pure ()) (\_ _ _ _ -> pure ())
+noopMsg = Messager Nothing Nothing
 
 oneShotMsg :: Logger -> RecompileRequired -> IO ()
 oneShotMsg logger recomp =
@@ -45,9 +49,9 @@ oneShotMsg logger recomp =
         NeedsRecompile _ -> return ()
 
 batchMsg :: Messager
-batchMsg = noopMsg { messageStart = batchMsgWith (\_ _ _ _ -> empty) }
+batchMsg = noopMsg { messageStart = Just $ batchMsgWith (\_ _ _ _ -> empty) }
 batchMultiMsg :: Messager
-batchMultiMsg = noopMsg { messageStart = batchMsgWith (\_ _ _ node -> brackets (ppr (mgNodeUnitId node))) }
+batchMultiMsg = noopMsg { messageStart = Just $ batchMsgWith (\_ _ _ node -> brackets (ppr (mgNodeUnitId node))) }
 
 batchMsgWith :: StartMessage SDoc -> StartMessage (IO ())
 batchMsgWith extra hsc_env_start mod_index recomp node =
@@ -98,7 +102,7 @@ backpackProgressMsg level logger msg =
 -- a carbon copy of 'batchMsg' but calling 'backpackProgressMsg', which
 -- handles indentation.
 mkBackpackMsg :: Int -> Messager
-mkBackpackMsg level = noopMsg {messageStart = mkBackpackMsg' level}
+mkBackpackMsg level = noopMsg {messageStart = Just $ mkBackpackMsg' level}
 
 mkBackpackMsg' :: Int -> StartMessage (IO ())
 mkBackpackMsg' level = \hsc_env mod_index recomp node ->

@@ -131,6 +131,8 @@ import Data.List.NonEmpty (NonEmpty(..))
 import GHC.Utils.Fingerprint ( getFileHash )
 import GHC.ByteCode.Serialize ( fingerprintBytecodeLibInputs, readBytecodeLibInputsHash )
 import GHC.Tc.Utils.Monad (shutdownTcMPluginsIO, FrontendResult (..), tcg_plugins)
+import GHC.Unit.Module.Graph
+import GHC.Driver.Messager (noopMsg, reportMessagerDone)
 
 
 -- Simpler type synonym for actions in the pipeline monad
@@ -221,9 +223,9 @@ compileOne :: HscEnv
            -> HomeModLinkable  -- ^ old linkable, if we have one
            -> IO HomeModInfo   -- ^ the complete HomeModInfo, if successful
 
-compileOne = compileOne' (Just batchMsg)
+compileOne = compileOne' batchMsg
 
-compileOne' :: Maybe Messager
+compileOne' :: Messager
             -> HscEnv
             -> ModSummary      -- ^ summary for module being compiled
             -> Int             -- ^ module N ...
@@ -232,7 +234,7 @@ compileOne' :: Maybe Messager
             -> HomeModLinkable
             -> IO HomeModInfo   -- ^ the complete HomeModInfo, if successful
 
-compileOne' mHscMessage
+compileOne' hscMessage
             hsc_env0 summary mod_index nmods mb_old_iface mb_old_linkable
  = do
 
@@ -250,13 +252,14 @@ compileOne' mHscMessage
    let pipe_env = mkPipeEnv NoStop input_fn Nothing pipelineOutput
    status <- hscRecompStatus plugin_hsc_env upd_summary
                 mb_old_iface mb_old_linkable
-   reportHscRecompStatus mHscMessage plugin_hsc_env upd_summary (mod_index, nmods) status
-   let pipeline = hscPipeline pipe_env (setDumpPrefix pipe_env plugin_hsc_env, upd_summary, status)
-   (iface, linkable) <- runPipeline (hsc_hooks plugin_hsc_env) pipeline
-   -- See Note [ModDetails and --make mode]
-   details <- initModDetails plugin_hsc_env iface
-   linkable' <- initWholeCoreBindings plugin_hsc_env iface details linkable
-   return $! HomeModInfo iface details linkable'
+   reportHscRecompStatus hscMessage plugin_hsc_env upd_summary (mod_index, nmods) status
+   reportMessagerDone hscMessage (mod_index, nmods) (ModuleNode [] (ModuleNodeCompile upd_summary)) $ do
+    let pipeline = hscPipeline pipe_env (setDumpPrefix pipe_env plugin_hsc_env, upd_summary, status)
+    (iface, linkable) <- runPipeline (hsc_hooks plugin_hsc_env) pipeline
+    -- See Note [ModDetails and --make mode]
+    details <- initModDetails plugin_hsc_env iface
+    linkable' <- initWholeCoreBindings plugin_hsc_env iface details linkable
+    return $! HomeModInfo iface details linkable'
 
  where lcl_dflags  = ms_hspp_opts summary
        location    = ms_location summary
@@ -877,7 +880,9 @@ fullPipeline pipe_env hsc_env pp_fn src_flavour = do
   let hsc_env' = hscSetFlags dflags hsc_env
   (hsc_env_with_plugins, mod_sum, hsc_recomp_status)
     <- use (T_HscRecomp pipe_env hsc_env' input_fn src_flavour)
-  hscPipeline pipe_env (hsc_env_with_plugins, mod_sum, hsc_recomp_status)
+  -- TODO: not nothing
+  reportMessagerDone noopMsg (1, 1) (ModuleNode [] (ModuleNodeCompile mod_sum)) $
+    hscPipeline pipe_env (hsc_env_with_plugins, mod_sum, hsc_recomp_status)
 
 -- | Everything after preprocess
 hscPipeline :: P m => PipeEnv -> (HscEnv, ModSummary, HscRecompStatus) -> m (ModIface, RecompLinkables)

@@ -436,7 +436,7 @@ loadWithCache :: GhcMonad m => Maybe ModIfaceCache -- ^ Instructions about how t
 loadWithCache cache diag_wrapper how_much = do
     msg <- mkBatchMsg <$> getSession
     (errs, mod_graph) <- depanalE [] False                        -- #17459
-    success <- load' cache how_much diag_wrapper (Just msg) mod_graph
+    success <- load' cache how_much diag_wrapper msg mod_graph
     hsc_env <- getSession
     let sec = initSourceErrorContext (hsc_dflags hsc_env)
     if isEmptyMessages errs
@@ -624,10 +624,10 @@ load'
   => Maybe ModIfaceCache
   -> LoadHowMuch
   -> (GhcMessage -> AnyGhcDiagnostic)
-  -> Maybe Messager
+  -> Messager
   -> ModuleGraph
   -> m SuccessFlag
-load' mhmi_cache how_much diag_wrapper mHscMessage mod_graph0 = do
+load' mhmi_cache how_much diag_wrapper hscMessage mod_graph0 = do
     -- In normal usage plugins are initialised already by ghc/Main.hs this is protective
     -- for any client who might interact with GHC via load'.
     -- See Note [Timing of plugin initialization]
@@ -727,7 +727,7 @@ load' mhmi_cache how_much diag_wrapper mHscMessage mod_graph0 = do
 
     (upsweep_ok, new_deps) <- withDeferredDiagnostics $ do
       hsc_env <- getSession
-      liftIO $ upsweep hsc_env mhmi_cache diag_wrapper mHscMessage (toCache pruned_cache) build_plan
+      liftIO $ upsweep hsc_env mhmi_cache diag_wrapper hscMessage (toCache pruned_cache) build_plan
 
     -- At this point, all the HPT variables will be populated, but we don't want
     -- to leak the contents of a failed session.
@@ -1207,13 +1207,13 @@ upsweep
     :: HscEnv -- ^ The base HscEnv, which is augmented for each module
     -> Maybe ModIfaceCache -- ^ A cache to incrementally write final interface files to
     -> (GhcMessage -> AnyGhcDiagnostic)
-    -> Maybe Messager
+    -> Messager
     -> M.Map ModNodeKeyWithUid HomeModInfo
     -> [BuildPlan]
     -> IO (SuccessFlag, [HomeModInfo])
-upsweep hsc_env hmi_cache diag_wrapper mHscMessage old_hpt build_plan = do
+upsweep hsc_env hmi_cache diag_wrapper hscMessage old_hpt build_plan = do
     (cycle, pipelines, collect_result) <- interpretBuildPlan (hsc_HUG hsc_env) hmi_cache old_hpt build_plan
-    runPipelines hsc_env diag_wrapper mHscMessage pipelines
+    runPipelines hsc_env diag_wrapper hscMessage pipelines
     res <- collect_result
     let sec = initSourceErrorContext (hsc_dflags hsc_env)
 
@@ -1232,7 +1232,7 @@ toCache :: [HomeModInfo] -> M.Map (ModNodeKeyWithUid) HomeModInfo
 toCache hmis = M.fromList ([(miKey $ hm_iface hmi, hmi) | hmi <- hmis])
 
 upsweep_inst :: HscEnv
-             -> Maybe Messager
+             -> Messager
              -> Int  -- index of module
              -> Int  -- total number of modules
              -> UnitId
@@ -1240,22 +1240,22 @@ upsweep_inst :: HscEnv
              -> IO ()
 upsweep_inst hsc_env mHscMessage mod_index nmods uid iuid = do
         case mHscMessage of
-            Just (Messager {messageStart = hscMessage}) -> hscMessage hsc_env (mod_index, nmods) (NeedsRecompile MustCompile) (InstantiationNode uid iuid)
-            Nothing -> return ()
+            Messager {messageStart = Just hscMessage} -> hscMessage hsc_env (mod_index, nmods) (NeedsRecompile MustCompile) (InstantiationNode uid iuid)
+            _ -> return ()
         runHsc hsc_env $ ioMsgMaybe $ hoistTcRnMessage $ tcRnCheckUnit hsc_env $ VirtUnit iuid
         pure ()
 
 -- | Compile a single module.  Always produce a Linkable for it if
 -- successful.  If no compilation happened, return the old Linkable.
 upsweep_mod :: HscEnv
-            -> Maybe Messager
+            -> Messager
             -> Maybe HomeModInfo
             -> ModSummary
             -> Int  -- index of module
             -> Int  -- total number of modules
             -> IO HomeModInfo
-upsweep_mod hsc_env mHscMessage old_hmi summary mod_index nmods =  do
-  compileOne' mHscMessage hsc_env summary
+upsweep_mod hsc_env hscMessage old_hmi summary mod_index nmods =  do
+  compileOne' hscMessage hsc_env summary
               mod_index nmods (hm_iface <$> old_hmi) (maybe emptyHomeModInfoLinkable hm_linkable old_hmi)
 
 
@@ -1623,7 +1623,7 @@ executeCompileNode k n !old_hmi hug mrehydrate_mods mni = do
     executeCompileNodeFixed :: HscEnv -> MakeEnv -> ModNodeKeyWithUid -> ModLocation -> IO (Maybe HomeModInfo)
     executeCompileNodeFixed hsc_env MakeEnv{me_diag_wrapper, me_messager} mod loc =
       wrapAction me_diag_wrapper hsc_env $ do
-        forM_ me_messager $ \(Messager {messageStart = hscMessage}) -> hscMessage hsc_env (k, n) UpToDate (ModuleNode [] (ModuleNodeFixed mod loc))
+        forM_ (messageStart me_messager) $ \hscMessage -> hscMessage hsc_env (k, n) UpToDate (ModuleNode [] (ModuleNodeFixed mod loc))
         read_result <- readIface (hsc_hooks hsc_env) (hsc_logger hsc_env) (hsc_dflags hsc_env) (hsc_NC hsc_env) (mnkToModule mod) (ml_hi_file loc)
         let sec = initSourceErrorContext (hsc_dflags hsc_env)
         case read_result of
@@ -1875,8 +1875,8 @@ executeLinkNode hug kn uid deps = do
   withCurrentUnit uid $ do
     MakeEnv{..} <- ask
     let dflags = hsc_dflags me_hsc_env
-        msg' = (\(Messager {messageStart = messageStart}) recomp -> messageStart me_hsc_env kn recomp (LinkNode deps uid))
-            <$> me_messager
+        msg' = (\messageStart recomp -> messageStart me_hsc_env kn recomp (LinkNode deps uid))
+            <$> messageStart me_messager
 
     linkresult <-
       lift $ MaybeT $ do

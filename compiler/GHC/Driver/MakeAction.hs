@@ -56,7 +56,7 @@ data MakeEnv =
   MakeEnv
     { me_hsc_env      :: !HscEnv
       -- ^ the basic 'HscEnv', which will be augmented for each module
-    , me_messager     :: !(Maybe Messager)
+    , me_messager     :: !Messager
     , me_diag_wrapper :: GhcMessage -> AnyGhcDiagnostic
     }
 
@@ -123,10 +123,10 @@ allSucceeded = fmap and . traverse (\ (Some cell) -> isJust <$> awaitResultCell 
 -- Asynchronous exceptions abort the build and are rethrown.
 runPipelines
   :: HscEnv
-  -> (GhcMessage -> AnyGhcDiagnostic) -> Maybe Messager
+  -> (GhcMessage -> AnyGhcDiagnostic) -> Messager
   -> [MakeAction] -- ^ The build plan for all the module nodes
   -> IO ()
-runPipelines hsc_env diag_wrapper mHscMessager all_pipelines = do
+runPipelines hsc_env diag_wrapper hscMessager all_pipelines = do
   liftIO $ label_self "main --make thread"
   pool <- hscWorkerPool "make_worker" hsc_env
   runCoordinatingWorkers @MakeAction pool
@@ -136,7 +136,7 @@ runPipelines hsc_env diag_wrapper mHscMessager all_pipelines = do
             lcl_env =
               MakeEnv
                 { me_hsc_env      = lcl_hsc_env
-                , me_messager     = mHscMessager
+                , me_messager     = hscMessager
                 , me_diag_wrapper = diag_wrapper
                 }
         -- The dependencies have settled (that was the readiness condition).

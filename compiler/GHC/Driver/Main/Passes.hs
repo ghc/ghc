@@ -661,7 +661,7 @@ hscRecompStatus
                    return $ HscRecompNeeded (Just $ mi_iface_hash $ checked_iface) reason
 
 reportHscRecompStatus
-  :: Maybe Messager
+  :: Messager
   -> HscEnv
   -> ModSummary
   -> (Int,Int)
@@ -669,8 +669,8 @@ reportHscRecompStatus
   -> IO ()
 reportHscRecompStatus mHscMessager hsc_env mod_summary mod_index hscRecompStatus =
   case mHscMessager of
-    Just (Messager {messageStart = hscMessage}) -> hscMessage hsc_env mod_index what (ModuleNode [] (ModuleNodeCompile mod_summary))
-    Nothing -> pure ()
+    (Messager {messageStart = Just hscMessage}) -> hscMessage hsc_env mod_index what (ModuleNode [] (ModuleNodeCompile mod_summary))
+    _ -> pure ()
     where
       what = case hscRecompStatus of
         HscRecompNeeded _ reason -> NeedsRecompile reason
