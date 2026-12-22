@@ -20,6 +20,10 @@
 void initUserSignals(void);
 
 /* Finalise the user signal handling state.
+ *
+ * This must be called before freeing resources used by any installed
+ * signal handler. It guarantees that subsequently signal handlers
+ * installed via installSignalHandler will not run.
  */
 void finiUserSignals(void);
 
