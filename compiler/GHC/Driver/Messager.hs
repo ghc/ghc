@@ -42,11 +42,13 @@ reportMessagerDone mHscMessager progress node k =
 noopMsg :: Messager
 noopMsg = Messager Nothing Nothing
 
-oneShotMsg :: Logger -> RecompileRequired -> IO ()
-oneShotMsg logger recomp =
-    case recomp of
-        UpToDate -> compilationProgressMsg logger $ text "compilation IS NOT required"
-        NeedsRecompile _ -> return ()
+oneShotMsg :: Messager
+oneShotMsg = noopMsg { messageStart = Just messageStart }
+  where
+    messageStart hsc_env _ recomp _ =
+      case recomp of
+          UpToDate -> compilationProgressMsg (hsc_logger hsc_env) $ text "compilation IS NOT required"
+          NeedsRecompile _ -> return ()
 
 batchMsg :: Messager
 batchMsg = noopMsg { messageStart = Just $ batchMsgWith (\_ _ _ _ -> empty) }
