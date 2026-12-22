@@ -253,7 +253,7 @@ compileOne' hscMessage
    status <- hscRecompStatus plugin_hsc_env upd_summary
                 mb_old_iface mb_old_linkable
    reportHscRecompStatus hscMessage plugin_hsc_env upd_summary (mod_index, nmods) status
-   reportMessagerDone hscMessage (mod_index, nmods) (ModuleNode [] (ModuleNodeCompile upd_summary)) $ do
+   reportMessagerDone hscMessage plugin_hsc_env (mod_index, nmods) (ModuleNode [] (ModuleNodeCompile upd_summary)) hm_iface $ do
     let pipeline = hscPipeline pipe_env (setDumpPrefix pipe_env plugin_hsc_env, upd_summary, status)
     (iface, linkable) <- runPipeline (hsc_hooks plugin_hsc_env) pipeline
     -- See Note [ModDetails and --make mode]
@@ -881,7 +881,7 @@ fullPipeline pipe_env hsc_env pp_fn src_flavour = do
   (hsc_env_with_plugins, mod_sum, hsc_recomp_status)
     <- use (T_HscRecomp pipe_env hsc_env' input_fn src_flavour)
   -- TODO: not nothing
-  reportMessagerDone noopMsg (1, 1) (ModuleNode [] (ModuleNodeCompile mod_sum)) $
+  reportMessagerDone noopMsg hsc_env_with_plugins (1, 1) (ModuleNode [] (ModuleNodeCompile mod_sum)) fst $
     hscPipeline pipe_env (hsc_env_with_plugins, mod_sum, hsc_recomp_status)
 
 -- | Everything after preprocess

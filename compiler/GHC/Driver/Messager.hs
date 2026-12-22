@@ -21,6 +21,9 @@ import GHC.Utils.Error
 import GHC.Unit.State
 import GHC.Driver.DynFlags (verbosity)
 import GHC.Unit.Module.ModIface (ModIface)
+import Control.Monad.IO.Class (MonadIO, liftIO)
+import System.Mem (getAllocationCounter)
+import Data.Time (getCurrentTime)
 
 data Messager =
   Messager
@@ -29,11 +32,18 @@ data Messager =
   }
 
 type StartMessage a = HscEnv -> (Int,Int) -> RecompileRequired -> ModuleGraphNode -> a
-type DoneMessage a = HscEnv -> (Int,Int) -> ModuleGraphNode -> Maybe ModIface -> a
+type DoneMessage a = HscEnv -> (Int,Int) -> ModuleGraphNode -> ModIface -> a
 
-reportMessagerDone :: Monad m => Messager -> (Int, Int) -> ModuleGraphNode -> m a -> m a
-reportMessagerDone mHscMessager progress node k =
-  k
+reportMessagerDone :: (MonadIO m, Monad m) => Messager -> HscEnv -> (Int, Int) -> ModuleGraphNode -> (a -> ModIface) -> m a -> m a
+reportMessagerDone (Messager {messageDone = Just messageDone}) hsc_env progress node getIface k = do
+  alloc0 <- liftIO getAllocationCounter
+  -- TODO: elapsed
+  start <- liftIO getCurrentTime
+  r <- k
+  end <- liftIO getCurrentTime
+  alloc1 <- liftIO getAllocationCounter
+  liftIO $ messageDone hsc_env progress node (getIface r)
+  pure r
 
 --------------------------------------------------------------
 -- Progress displayers.
