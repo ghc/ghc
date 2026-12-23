@@ -285,13 +285,10 @@ test('T6006', [ omit_ways(prof_ways + ghci_ways),
                  # needs it.
                compile_and_run, ['T6006_c.c -no-hs-main'])
 
-# MALLOC_PERTURB_ fills freed memory, so a use of it after hs_exit fails.
 test('UserSignalAfterExit',
      [when(opsys('mingw32'), skip), when(arch('wasm32'), skip), js_skip,
       req_c, all_available_io_managers,
-      exit_code(138), # SIGUSR1 on Linux
-      omit_ways(prof_ways + ghci_ways),
-      cmd_prefix('MALLOC_PERTURB_=165')],
+      omit_ways(prof_ways + ghci_ways)],
      compile_and_run, ['UserSignalAfterExit_c.c -no-hs-main'])
 
 # A custom eventlog writer runs code late in hs_exit, after freeScheduler.

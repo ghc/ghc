@@ -4,18 +4,16 @@
 
 extern void installHandlerForSigUSR1(void);
 
-/* hs_exit does not remove the handler that installHandler installed. So a
- * signal that arrives after hs_exit runs the low-level handler of the RTS,
- * which must not use the memory that hs_exit freed.
+/* hs_exit resets the handler that installHandler installed, so that the
+ * low-level handler of the RTS cannot run after hs_exit.
  */
 int main(int argc, char *argv[])
 {
     hs_init_with_rtsopts(&argc, &argv);
     installHandlerForSigUSR1();
     hs_exit();
-    for (int i = 0; i < 3; i++) {
-        raise(SIGUSR1);
-    }
-    printf("survived\n");
+    struct sigaction sa;
+    sigaction(SIGUSR1, NULL, &sa);
+    printf("%s\n", sa.sa_handler == SIG_DFL ? "reset" : "not reset");
     return 0;
 }
