@@ -68,7 +68,7 @@ time. The function getNextIdleGcDelayTime() returns this time, accounting for
 the interIdleGCWait.
 
 Then if that timeout is reached the I/O manager calls notifyIdleGcIdle(),
-which schedules an idle GC (by seting the recent activity state). The I/O
+which schedules an idle GC (by moving to the pending state). The I/O
 manager must then behave as if it had been interrupted (as happens with the
 threaded idle GC design).
 
@@ -173,13 +173,11 @@ opportunity. We know there are no runnable threads on the capability,
 so there *might* be a deadlock, and when there's nothing else to do is
 also a good moment to do a more expensive GC.
 
-The idle GC is controlled by the RecentActivity status, which
-progresses through 4 stages: yes, maybe_no, inactive, done_gc. We only
-invoke a deadlock-detecting major GC in the inactive state. We get into
-the inactive state when:
+The idle GC is controlled by the state machine described in
+Note [Design of idle GC tracking]. We only invoke a deadlock-detecting
+major GC in the pending state. We get into the pending state when:
  * the timer tick goes off
- * we were already in the maybe_no state (which itself requires no
-   activity on any capability for a whole timer tick)
+ * all capabilities have been idle for at least the idle GC delay
  * idle GC is enabled
  * it's been long enough since the most recent idle GC.
 This timer tick also wakes up the I/O manager to ensue we get back to
@@ -228,9 +226,9 @@ GC in general is disabled (e.g. via -I0). This fits into the existing design
 because it can behave just as if there had been an idle GC timeout.
 
 One subulty with idle GC being disabled is that we progress through different
-states: from ACTIVITY_MAYBE_NO we procede to ACTIVITY_PAUSED instead of
-ACTIVITY_INACTIVE. Then if notifyIdleGcDeadlock is called in this state we move
-to ACTIVITY_INACTIVE which schedules the GC. See test T26408e and T26408f.
+states: from the active state we proceed to the paused state instead of the
+pending state. Then if notifyIdleGcDeadlock is called in this state we move
+to the pending state which schedules the GC. See test T26408e and T26408f.
 
 There is another very subtle case to note: we can have situations where there's
 no deadlock detected but yet there are no runnable threads, no timers and no
@@ -256,11 +254,15 @@ the situation where there is no deadlock. See test T26408c.
    capabilities. The timer thread is running.
  * Pending: all capabilities have been idle for long enough that idle GC should
    be performed and has not yet completed. The timer thread is paused.
+ * Paused: all capabilities have been idle for long enough, but idle GC is
+   disabled. The timer thread is paused.
  * Done: an idle GC has completed and all capabilities remain idle. The timer
    thread is paused.
 
- When idle GC is disabled, only the Active and Done states are used, and the
- only responsibility is to pause/unpause the timer thread.
+ When idle GC is disabled, the timer tick uses only the Active and Paused
+ states, and its only responsibility is to pause/unpause the timer thread.
+ But the I/O manager can still move to the Pending state, see
+ Note [Deadlock detection without idle GC].
 
  We use a few shared state variables:
  * shared_idlegc_state: an enum indicating the current state machine state;
@@ -289,7 +291,7 @@ the situation where there is no deadlock. See test T26408c.
  * The ticker thread increments the shared_current_tick every tick.
    See handleIdleGcTick().
  * Whenever the scheduler on a capability has a thread to run it resets the
-   cap->idle_since_tick to 0. See notifyIdleGcCapabilityIsActive().
+   cap->idle_since_tick to CAP_NOT_IDLE. See notifyIdleGcCapabilityIsActive().
  * Whenever the scheduler on a capability is about to go idle, it sets the
    cap->idle_since_tick to the shared_current_tick.
    See notifyIdleGcCapabilityIsIdle().
@@ -305,12 +307,19 @@ the situation where there is no deadlock. See test T26408c.
    idlegc_delay_ticks, and the time since the last idle GC is at least
    inter_idlegc_delay_ticks. If so, we transition to the pending state. We also
    wake up at least one capability, to run the scheduler, using wakeUpRts().
+   If idle GC is disabled, we transition to the paused state instead. In both
+   cases we pause the timer thread.
 
  In the pending state:
    In the scheduler on some capability, before blocking, initiates an idle GC.
-   Upon completion, transition to the done state. Pause the timer thread.
+   Upon completion, transition to the done state.
    Alternatively, if a thread becomes runnable then transition back to the
    active state.
+
+ In the paused state:
+   Idle GC is disabled. The timer thread is paused. If any capability wakes up
+   and runs a Haskell thread then transition to the active state and unpause
+   the timer.
 
  In the done state:
    An idle GC has completed. The timer thread is paused. If any capability
@@ -321,21 +330,15 @@ the situation where there is no deadlock. See test T26408c.
  In the non-threaded RTS
  -----------------------
 
- In the non-threaded RTS, when the scheduler has no threads to run and so is
- about to wait (for I/O, timeouts, signals etc) we calculate a maximum time
- that it should wait (based on the idleGCDelayTime). Afterwards if it did wait
- the maximum wait time then we set state to signal that idle GC is pending.
- After the scheduler completes an idle GC the pending state it reset and the
- timer tick is paused.
+ With a timer tick, the design is the same as in the threaded RTS. The
+ capability goes idle just before the scheduler waits in
+ awaitCompletedTimeoutsOrIO(), and wakeUpRts() interrupts that wait.
 
- The progression goes through the following state changes:
+ In addition, the I/O manager moves to the pending state when it is about to
+ wait with no I/O and no timers, unless it is in the done state.
+ See Note [Deadlock detection without idle GC].
 
- 1. While active, the scheduler finds it has no threads to run.
-    It waits for events,
-
- In particular, the design
- for the threaded RTS makes use of the timer tick, while the non-threaded
- design is driven by scheduler activity and timeouts.
+ Without a timer tick, see Note [Idle GC without preemption].
 
 The following RTS flags affect the behaviour. See Note [GC During Idle Time].
  - `-I<n>` as RtsFlags.GcFlags.idleGCDelayTime
@@ -349,6 +352,7 @@ The following RTS flags affect the behaviour. See Note [GC During Idle Time].
 typedef int32_t TickCount;
 #define CAP_NOT_IDLE (-1)
 
+#if defined(THREADED_IDLEGC)
 /* Constant initialised at startup to RtsFlags.GcFlags.idleGCDelayTime viewed
  * as a number of ticks.
  */
@@ -358,6 +362,11 @@ static TickCount idlegc_delay_ticks;
  * as a number of ticks.
  */
 static TickCount inter_idlegc_delay_ticks;
+#else
+/* The Time that the last idle GC completed. See getNextIdleGcDelayTime().
+ */
+static Time last_idle_gc_time = 0;
+#endif
 
 /* Shared variable to count the number of timer ticks that have occurred since
  * the start of the process. This gets used as a very coarse timestamp, and as
@@ -381,6 +390,7 @@ static Time shared_ticker_paused_time = 0;
 enum IdleGCState {
   IDLEGC_STATE_ACTIVE,
   IDLEGC_STATE_PENDING,
+  IDLEGC_STATE_PAUSED,
   IDLEGC_STATE_DONE
 };
 
@@ -401,6 +411,7 @@ static void unpauseTimerUnlessProfiling(void);
 
 void initIdleGc(void)
 {
+#if defined(THREADED_IDLEGC)
     if (RtsFlags.GcFlags.doIdleGC) {
         /* Use division rounding up (a+b-1)/b, to avoid getting 0 ticks, as this
          * would give unexpected results.
@@ -432,6 +443,7 @@ void initIdleGc(void)
                RELAXED_LOAD_ALWAYS(&shared_current_tick),
                idlegc_delay_ticks, inter_idlegc_delay_ticks,
                RtsFlags.MiscFlags.tickInterval / 1000);
+#endif
 }
 
 bool isIdleGcPending(void)
@@ -487,16 +499,25 @@ void notifyIdleGcCapabilityIsIdle(Capability *cap)
                              current_tick, cap->no);
 }
 
-/* Called by the scheduler when a major GC was forced. This happens after an
- * idle GC, but can also be forced by application code, and during shutdown.
+/* Called by the scheduler after a major GC with deadlock detection. This
+ * happens for an idle GC, but the program can also ask for one, with
+ * performDeadlockDetection.
  *
- * If we had requested an idle GC and we've now completed a forced major GC
- * then we can assume we're now really idle and
+ * If we had requested an idle GC then we can assume we're now really idle and
+ * move to the done state. Otherwise we keep the state: in the done state
+ * notifyIdleGcDeadlock would not schedule a GC for a later system deadlock.
  */
 void notifyIdleGcCompleted(void)
 {
+    if (RELAXED_LOAD_ALWAYS(&shared_idlegc_state) != IDLEGC_STATE_PENDING) {
+        return;
+    }
+
     TickCount current_tick = RELAXED_LOAD_ALWAYS(&shared_current_tick);
     RELAXED_STORE_ALWAYS(&shared_last_idlegc_tick, current_tick);
+#if !defined(THREADED_IDLEGC)
+    last_idle_gc_time = getProcessElapsedTime();
+#endif
 
     debugTrace(DEBUG_idlegc, "Idle GC (tick %d): completed GC",
                              current_tick);
@@ -564,36 +585,45 @@ void handleIdleGcTick(void)
                              current_tick, idlegc_delay_ticks);
 
     /* Note that because pauseTimer is async, it is possible that we get extra
-     * ticks, and thus can get to this point even once we are in the pending or
-     * done states. Though actually the actions below are idempotent, it is a
-     * simpler design to avoid relying on this and to test for being in a
-     * non-active state. Testing for this is reliable because we set
-     * shared_idlegc_state to non-active states only in this thread.
+     * ticks, and thus can get to this point even once we are in the pending,
+     * paused or done states. Though actually the actions below are idempotent,
+     * it is a simpler design to avoid relying on this and to test for being in
+     * a non-active state.
+     *
+     * In the non-threaded RTS, notifyIdleGcDeadlock can also move out of the
+     * active state. If it does so between our test and our store below, we
+     * overwrite its state. This costs at most one extra GC with deadlock
+     * detection.
      */
     if (RELAXED_LOAD_ALWAYS(&shared_idlegc_state) != IDLEGC_STATE_ACTIVE) {
         return;
     }
 
-    /* Transition to pending or done, depending on whether we're doing idle GC.
-     * If we are doing idle GC, wake up at least one capability to return to
+    /* Transition to pending or paused, depending on whether we're doing idle
+     * GC. If we are doing idle GC, wake up at least one capability to return to
      * the scheduler to initiate the idle GC.
      */
     if (RtsFlags.GcFlags.doIdleGC) {
         debugTrace(DEBUG_idlegc, "Idle GC (tick %d): transition to PENDING",
                    RELAXED_LOAD_ALWAYS(&shared_current_tick));
         RELAXED_STORE_ALWAYS(&shared_idlegc_state, IDLEGC_STATE_PENDING);
-#if defined(THREADED_RTS)
-        wakeUpRts();
-#endif
     } else {
-        debugTrace(DEBUG_idlegc, "Idle GC (tick %d): transition to DONE",
+        debugTrace(DEBUG_idlegc, "Idle GC (tick %d): transition to PAUSED",
                    RELAXED_LOAD_ALWAYS(&shared_current_tick));
-        RELAXED_STORE_ALWAYS(&shared_idlegc_state, IDLEGC_STATE_DONE);
+        RELAXED_STORE_ALWAYS(&shared_idlegc_state, IDLEGC_STATE_PAUSED);
     }
 
-    /* Transitioning out of the active state so pause the timer. */
+    /* Transitioning out of the active state so pause the timer. We pause it
+     * before wakeUpRts(), so that the capability we wake cannot run a thread
+     * and unpause the timer before we pause it.
+     */
     pauseTimerUnlessProfiling();
+
+    if (RtsFlags.GcFlags.doIdleGC) {
+        wakeUpRts();
+    }
 }
+#endif // defined(THREADED_IDLEGC)
 
 /* Pause the timer thread (see #1623, #5991, #9105) but only if we're not
  * profiling (e.g. passed -h or -p RTS flags). If we are profiling we need
@@ -607,7 +637,7 @@ static void pauseTimerUnlessProfiling(void)
     {
         debugTrace(DEBUG_idlegc, "Idle GC (tick %d): pausing the ticker",
                                  RELAXED_LOAD_ALWAYS(&shared_current_tick));
-        stopTimer();
+        pauseTimer();
 
         /* Save the time at which we pause, so we can account for ticks missed
          * while the ticker was paused.
@@ -619,6 +649,9 @@ static void pauseTimerUnlessProfiling(void)
 
 static void unpauseTimerUnlessProfiling(void)
 {
+    /* There is no timer tick to unpause or count, e.g. with +RTS -V0. */
+    if (RtsFlags.MiscFlags.tickInterval == 0) return;
+
 #if defined(PROFILING)
     if (!(RtsFlags.ProfFlags.doHeapProfile || RtsFlags.CcFlags.doCostCentres))
 #endif
@@ -634,7 +667,7 @@ static void unpauseTimerUnlessProfiling(void)
                                + paused_ticks;
         RELAXED_STORE_ALWAYS(&shared_current_tick, current_tick);
 
-        startTimer();
+        unpauseTimer();
 
         debugTrace(DEBUG_idlegc, "Idle GC (tick %d): unpausing the ticker "
                                  "after %d ticks paused",
@@ -642,13 +675,13 @@ static void unpauseTimerUnlessProfiling(void)
     }
 }
 
-#else // !defined(THREADED_IDLEGC)
-
-static Time last_idle_gc_time = 0;
+#if !defined(THREADED_IDLEGC)
 
 Time getNextIdleGcDelayTime(void)
 {
-    if (getRecentActivity() == ACTIVITY_DONE_GC) return -1; // indefinite
+    if (RELAXED_LOAD_ALWAYS(&shared_idlegc_state) == IDLEGC_STATE_DONE) {
+        return -1; // indefinite
+    }
 
     Time now   = getProcessElapsedTime();
     Time delay =
@@ -662,12 +695,13 @@ Time getNextIdleGcDelayTime(void)
 
 void notifyIdleGcIdle(void)
 {
-    if (RtsFlags.GcFlags.doIdleGC && getRecentActivity() < ACTIVITY_INACTIVE) {
-        setRecentActivity(ACTIVITY_INACTIVE);
+    if (RtsFlags.GcFlags.doIdleGC &&
+        RELAXED_LOAD_ALWAYS(&shared_idlegc_state) == IDLEGC_STATE_ACTIVE) {
+        RELAXED_STORE_ALWAYS(&shared_idlegc_state, IDLEGC_STATE_PENDING);
     }
 }
 
-#endif // defined(THREADED_IDLEGC)
+#endif // !defined(THREADED_IDLEGC)
 
 /* If the I/O manager can see that there is very likely a deadlock (no I/O and
  * no timers) then it lets us know. If we have not already done an idle GC then
@@ -680,18 +714,29 @@ bool notifyIdleGcDeadlock(void)
     /* We do this even if RtsFlags.GcFlags.doIdleGC is turned off.
      *
      * But if we've already done a GC and didn't detect anything,
-     * i.e. ACTIVITY_DONE_GC, then continue and block. This will
+     * i.e. IDLEGC_STATE_DONE, then continue and block. This will
      * wait for signals that could unwedge things.
      *
      * Caution: if we get this wrong we can loop doing deadlock detecting GCs
      * that find nothing! See test T26408c that checks we get this right.
      */
-    if (getRecentActivity() < ACTIVITY_DONE_GC) {
-        setRecentActivity(ACTIVITY_INACTIVE);
-        /* Instruct to interrupt, return to scheduler and do idle GC. */
-        return true;
-    } else {
+    enum IdleGCState state = RELAXED_LOAD_ALWAYS(&shared_idlegc_state);
+    if (state == IDLEGC_STATE_DONE) {
         /* Instruct not to interrupt, to continue and block on signals. */
         return false;
     }
+
+    debugTrace(DEBUG_idlegc, "Idle GC (tick %d): probable deadlock, "
+                             "transition to PENDING",
+                             RELAXED_LOAD_ALWAYS(&shared_current_tick));
+    RELAXED_STORE_ALWAYS(&shared_idlegc_state, IDLEGC_STATE_PENDING);
+
+    /* The timer is paused in all states other than active. */
+    if (state == IDLEGC_STATE_ACTIVE) {
+        pauseTimerUnlessProfiling();
+    }
+
+    /* Instruct to interrupt, return to scheduler and do idle GC. */
+    return true;
 }
+

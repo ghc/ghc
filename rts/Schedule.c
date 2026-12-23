@@ -324,6 +324,7 @@ schedule (Capability *initialCapability, Task *task)
      * Importantly, we only block /after/ checking for deadlocks. See #26408.
      */
     if (emptyRunQueue(cap)) {
+        notifyIdleGcCapabilityIsIdle(cap);
         awaitCompletedTimeoutsOrIO(cap->iomgr);
         cap_just_awoke = true;
         if (emptyRunQueue(cap)) continue; // look for work again
@@ -883,9 +884,8 @@ scheduleDetectDeadlock (Capability **pcap, Task *task)
                       false /* Whether it is an overflow GC */,
                       true  /* deadlock detection */,
                       false /* nonconcurrent */);
-        /* When force_major == true, then when scheduleDoGC completes, it calls
-         * notifyIdleGcDone which set recent activity to ACTIVITY_DONE_GC and
-         * pauses the timer.
+        /* When deadlock_detect == true, then when scheduleDoGC completes, it
+         * calls notifyIdleGcCompleted which moves to the done state.
          */
     }
 }
