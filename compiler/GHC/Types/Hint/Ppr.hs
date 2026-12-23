@@ -339,8 +339,8 @@ instance Outputable GhcHint where
     SuggestUpgradeForSemaphoreVersionMismatch target required
       -> case target of
            UpgradeCabalInstall ->
-                 text "The cabal-install jobserver uses an older semaphore protocol."
-              $$ (text "Upgrade cabal-install to a version that supports semaphore protocol v"
+                 text "The tool supplying the jobserver (for example, cabal-install) uses an older semaphore protocol."
+              $$ (text "Upgrade that tool to a version that supports semaphore protocol v"
                   <> int required <> text " to resolve this.")
            UpgradeJobserver ->
                  text "The jobserver uses an older semaphore protocol."
