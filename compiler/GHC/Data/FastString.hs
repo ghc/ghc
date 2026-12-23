@@ -212,8 +212,7 @@ of this string which is used by the compiler internally.
 data FastString = FastString {
       uniq    :: {-# UNPACK #-} !Int, -- unique id
       n_chars :: {-# UNPACK #-} !Int, -- number of chars
-      fs_sbs  :: {-# UNPACK #-} !ShortByteString,
-      fs_zenc :: FastZString
+      fs_sbs  :: {-# UNPACK #-} !ShortByteString
       -- ^ Lazily computed Z-encoding of this string. See Note [Z-Encoding] in
       -- GHC.Utils.Encoding.
       --
@@ -487,10 +486,10 @@ internSB sbs = do
       -- only run partially and putMVar is not called after takeMVar.
       noDuplicate
       n <- get_uid
-      new_fs <- mkNewFastStringShortByteString sbs n n_zencs
+      new_fs <- mkNewFastStringShortByteString sbs n
       withMVar lock $ \_ -> insert new_fs
   where
-    !(FastStringTable uid n_zencs segments#) = stringTable
+    !(FastStringTable uid _n_zencs segments#) = stringTable
     get_uid = atomicFetchAddFastMut uid 1
 
     !(I# hash#) = hashStr sbs
@@ -572,17 +571,15 @@ mkFastStringByteList str = mkFastStringShortByteString (SBS.pack str)
 
 -- | Creates a (lazy) Z-encoded 'FastString' from a 'ShortByteString' and
 -- account the number of forced z-strings into the passed 'FastMutInt'.
-mkZFastString :: FastMutInt -> ShortByteString -> FastZString
-mkZFastString n_zencs sbs = unsafePerformIO $ do
-  _ <- atomicFetchAddFastMut n_zencs 1
+mkZFastString :: ShortByteString -> FastZString
+mkZFastString sbs = unsafePerformIO $ do
   return $ mkFastZStringString (zEncodeString (utf8DecodeShortByteString sbs))
 
 mkNewFastStringShortByteString :: ShortByteString -> Int
-                               -> FastMutInt -> IO FastString
-mkNewFastStringShortByteString sbs uid n_zencs = do
-  let zstr = mkZFastString n_zencs sbs
-      chars = utf8CountCharsShortByteString sbs
-  return (FastString uid chars sbs zstr)
+                               -> IO FastString
+mkNewFastStringShortByteString sbs uid = do
+  let chars = utf8CountCharsShortByteString sbs
+  return (FastString uid chars sbs)
 
 hashStr  :: ShortByteString -> Int
  -- produce a hash value between 0 & m (inclusive)
@@ -623,7 +620,7 @@ unpackFS fs = utf8DecodeShortByteString $ fs_sbs fs
 -- memoized.
 --
 zEncodeFS :: FastString -> FastZString
-zEncodeFS fs = fs_zenc fs
+zEncodeFS fs = mkZFastString $ fs_sbs fs
 
 -- Sometimes an `appendFS` operand is temporarily constructed, and we
 -- should avoid retaining the unused `FastString` operand in the
