@@ -48,7 +48,6 @@ strLiteralWithUnique u = mkStrLitTy . fakeFastString u
 fakeFastString :: Int -> String -> FastString
 fakeFastString u s = FastString
   { uniq = u
-  , n_chars = length s
   , fs_sbs = SBS.pack (map (fromIntegral . ord) s)
   , fs_zenc = error "unused"
   }
