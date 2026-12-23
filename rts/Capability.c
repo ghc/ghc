@@ -260,6 +260,7 @@ initCapability (Capability *cap, uint32_t i)
     cap->in_haskell        = false;
     cap->idle              = 0;
     cap->disabled          = false;
+    notifyIdleGcCapabilityIsIdle(cap);
 
     cap->run_queue_hd      = END_TSO_QUEUE;
     cap->run_queue_tl      = END_TSO_QUEUE;
