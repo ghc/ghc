@@ -212,3 +212,8 @@ test('hSetEchoSigmask',
      [unless(opsys('linux'), skip), only_ways(['threaded1']),
       extra_run_opts('+RTS -C0 -RTS')],
      compile_and_run, [''])
+
+# The testsuite has no terminal, so use a pseudo terminal.
+test('hSetEchoPty',
+     [when(opsys('mingw32'), skip), when(arch('wasm32'), skip), js_skip],
+     compile_and_run, [''])
