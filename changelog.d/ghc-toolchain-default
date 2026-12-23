@@ -1,0 +1,11 @@
+section: packaging
+synopsis: Use ``ghc-toolchain`` toolchain configurations by default
+description:
+  The in-tree and distributed ./configure script will now prefer the
+  toolchain-configuration ``.target`` files produced by ``ghc-toolchain``.
+
+  The ``.target`` configured by the toolchain-configuration-logic-in-configure
+  can still be used by configuring with ``--disable-ghc-toolchain``, but it
+  will be removed in the near future.
+issues: #27582
+mrs: !17245
