@@ -294,6 +294,13 @@ test('UserSignalAfterExit',
       cmd_prefix('MALLOC_PERTURB_=165')],
      compile_and_run, ['UserSignalAfterExit_c.c -no-hs-main'])
 
+# A custom eventlog writer runs code late in hs_exit, after freeScheduler.
+test('UserSignalDuringExit',
+     [when(opsys('mingw32'), skip), when(arch('wasm32'), skip), js_skip,
+      req_c, all_available_io_managers,
+      omit_ways(prof_ways + ghci_ways)],
+     compile_and_run, ['UserSignalDuringExit_c.c -no-hs-main'])
+
 test('T7037', req_c, makefile_test, ['T7037'])
 
 test('T7087', exit_code(1), compile_and_run, [''])
