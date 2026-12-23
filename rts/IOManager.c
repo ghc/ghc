@@ -660,10 +660,6 @@ stopIOManager(void)
 void
 exitIOManager(bool wait_threads)
 {
-#if defined(RTS_USER_SIGNALS) && !defined(mingw32_HOST_OS)
-    finiUserSignals();
-#endif
-
     switch (iomgr_type) {
 #if defined(IOMGR_ENABLED_MIO_WIN32)
         case IO_MANAGER_MIO_WIN32:

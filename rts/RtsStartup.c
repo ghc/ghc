@@ -61,6 +61,7 @@
 #include <windows.h>
 #else
 #include "posix/TTY.h"
+#include "posix/UserSignals.h"
 #endif
 
 #if defined(HAVE_UNISTD_H)
@@ -621,6 +622,10 @@ hs_exit_(bool wait_foreign)
 #if defined(RTS_USER_SIGNALS)
     // uninstall signal handlers
     resetDefaultHandlers();
+#if !defined(mingw32_HOST_OS)
+    // before freeScheduler frees what the low-level handlers use
+    finiUserSignals();
+#endif
 #endif
 
     /* stop timing the shutdown, we're about to print stats */
