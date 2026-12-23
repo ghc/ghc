@@ -145,6 +145,11 @@ run m = case m of
     freeRes (RemoteRemotePtr rptr) = free $ fromRemotePtr rptr
     freeRes (RemoteFFI p) = freeForeignCallInfo (fromRemotePtr p)
     freeRes (RemoteLibrarySearchPath p) = void $ removeLibrarySearchPath $ fromRemotePtr p
+    freeRes (RemoteThread rtid) = do
+      tid <- localRef rtid
+      -- might block if tid's thread is unresponsive.
+      _ <- forkIO $ killThread tid
+      freeRemoteRef rtid
 
 unexpectedMessage :: Message a -> b
 unexpectedMessage m = error ("GHCi.Run.Run: unexpected message: " ++ show m)

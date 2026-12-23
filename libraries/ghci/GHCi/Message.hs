@@ -292,6 +292,7 @@ data RemoteResource
   | RemoteRemotePtr !(RemotePtr ())        -- ^ 'MallocData', 'MallocStrings'
   | RemoteFFI       !(RemotePtr C_ffi_cif) -- ^ 'PrepFFI'
   | RemoteLibrarySearchPath !(RemotePtr ())
+  | RemoteThread !(RemoteRef ThreadId)
   deriving Show
 
 data CustomMessageMethods
@@ -319,8 +320,8 @@ resultRemoteResources msg res = case msg of
   GetClosure{}              -> map RemoteHValueRef $ toList res
   AddLibrarySearchPath{}    -> [RemoteLibrarySearchPath res]
   WaitThreadResult{}        -> map RemoteHValueRef $ evalStatus id res
-  EvalStmt{}                -> [RemoteHValueRef $ castRemoteRef res]
-  Seq{}                     -> [RemoteHValueRef $ castRemoteRef res]
+  EvalStmt{}                -> [RemoteThread res]
+  Seq{}                     -> [RemoteThread res]
 
   (CustomMessage _ _ CustomMessageMethods{..})
                             -> customResultRemoteResources res
@@ -657,6 +658,7 @@ instance Binary RemoteResource where
       1 -> RemoteRemotePtr <$> get
       2 -> RemoteFFI <$> get
       3 -> RemoteLibrarySearchPath <$> get
+      4 -> RemoteThread <$> get
       _ -> error "Unknown RemoteResource code"
 
   put r = do
@@ -665,6 +667,7 @@ instance Binary RemoteResource where
       RemoteRemotePtr a -> putWord8 1 >> put a
       RemoteFFI a       -> putWord8 2 >> put a
       RemoteLibrarySearchPath a -> putWord8 3 >> put a
+      RemoteThread a -> putWord8 4 >> put a
 
 data Msg = forall a . (Binary a, Show a) => Msg (Message a)
 
