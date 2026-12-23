@@ -312,7 +312,9 @@ tcSetAttr fd fun =
      -- We temporarily manipulte the OS thread's signal mask below using
      -- c_sigprocmask. The signal mask is of course thread local state,
      -- so this must be done within a single OS thread.
-     runInBoundThread $
+     -- In the non-threaded RTS, which has no bound threads,
+     -- runInBoundThread fails.
+     (if hostIsThreaded then runInBoundThread else id) $
 
      allocaBytes sizeof_termios  $ \p_tios -> do
         throwErrnoIfMinus1Retry_ "tcSetAttr"
