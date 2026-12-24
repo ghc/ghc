@@ -1,0 +1,11 @@
+section: compiler
+synopsis: Fix a ``coercionKind`` panic when importing code that uses
+  ``ConsSymbol``, ``CharToNat`` or ``AppendSymbol``.
+issues: #28044
+mrs: !17253
+description: {
+  Some built-in type family rules shared a name, so GHC could read the wrong
+  rule back from an interface file. This affected evaluating ``ConsSymbol``, and
+  deducing ``c ~ 'a'`` from a given constraint like ``CharToNat c ~ 97``, or
+  ``s ~ "bar"`` from one like ``AppendSymbol "foo" s ~ "foobar"``.
+}

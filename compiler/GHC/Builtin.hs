@@ -48,7 +48,7 @@ import GHC.Builtin.PrimOps
 import GHC.Builtin.PrimOps.Ids
 import GHC.Builtin.WiredIn.Types
 import GHC.Builtin.WiredIn.Types.Box ( boxWiredInTyCons )
-import GHC.Builtin.WiredIn.TypeLits ( typeNatTyCons )
+import GHC.Builtin.WiredIn.TypeLits ( typeNatTyCons, typeNatCoAxiomRulesList )
 import GHC.Builtin.WiredIn.Ids ( wiredInIds, ghcPrimIds )
 import GHC.Builtin.WiredIn.Prim
 import GHC.Builtin.KnownKeys
@@ -76,6 +76,8 @@ import GHC.Utils.Constants (debugIsOn)
 import GHC.Data.List.SetOps
 import GHC.Data.FastString
 import qualified GHC.Data.List.Infinite as Inf
+
+import qualified Data.List.NonEmpty as NE
 
 
 {- *********************************************************************
@@ -623,6 +625,11 @@ wiredInNames
   | debugIsOn
   , Just badNamesDoc <- wiredInNamesOkay all_names
   = pprPanic "badAllKnownKeyNames" badNamesDoc
+  | debugIsOn  -- Check that there are no duplicate names in built-in rules
+               -- (#28044)
+  , dups@(_:_) <- findDupsEq (==) (map fst typeNatCoAxiomRulesList)
+  = pprPanic "Built-in family rules that share a name"
+      (ppr (map NE.head dups))
   | otherwise
   = all_names
   where
