@@ -9,6 +9,7 @@ module GHC.CmmToAsm.LA64.CodeGen (
 )
 
 where
+
 import GHC.Cmm
 import GHC.Cmm.BlockId
 import GHC.Cmm.CLabel
@@ -33,13 +34,13 @@ import GHC.CmmToAsm.PIC
 import GHC.CmmToAsm.LA64.Cond
 import GHC.CmmToAsm.LA64.Instr
 import GHC.CmmToAsm.LA64.Regs
+import GHC.CmmToAsm.Reg.Target (getRegisterReg)
 import GHC.CmmToAsm.Types
 import GHC.Data.FastString
 import GHC.Data.OrdList
 import GHC.Float
 import GHC.Platform
 import GHC.Platform.Reg
-import GHC.Platform.Regs
 import GHC.Prelude hiding (EQ)
 import GHC.Types.Basic
 import GHC.Types.ForeignCall
@@ -265,17 +266,6 @@ data Register
 swizzleRegisterRep :: Format -> Register -> Register
 swizzleRegisterRep format' (Fixed _ reg code) = Fixed format' reg code
 swizzleRegisterRep format' (Any _ codefn) = Any format' codefn
-
--- | Grab a `Reg` for a `CmmReg`
-getRegisterReg :: Platform -> CmmReg -> Reg
-
-getRegisterReg _ (CmmLocal (LocalReg u pk))
-  = RegVirtual $ mkVirtualReg u (cmmTypeFormat pk)
-
-getRegisterReg platform (CmmGlobal mid)
-  = case globalRegMaybe platform (globalRegUse_reg mid) of
-        Just reg -> RegReal reg
-        Nothing  -> pprPanic "getRegisterReg-memory" (ppr $ CmmGlobal mid)
 
 -- General things for putting together code sequences
 

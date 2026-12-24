@@ -1,20 +1,14 @@
-
--- | Hard wired things related to registers.
---      This is module is preventing the native code generator being able to
---      emit code for non-host architectures.
---
---      TODO: Do a better job of the overloading, and eliminate this module.
---      We'd probably do better with a Register type class, and hook this to
---      Instruction somehow.
---
---      TODO: We should also make arch specific versions of RegAlloc.Graph.TrivColorable
+-- | What the register allocators and the instruction selectors ask about
+-- a target's registers.
 module GHC.CmmToAsm.Reg.Target (
-        targetVirtualRegSqueeze,
-        targetRealRegSqueeze,
         targetClassOfRealReg,
-        targetMkVirtualReg,
-        targetRegDotColor,
+        firstFloatReg,
+        targetAllocatableRegs,
         targetClassOfReg,
+        targetFormatOfReg,
+        getLocalRegReg,
+        getRegisterReg,
+        jumpRegs,
 )
 
 where
@@ -23,119 +17,70 @@ import GHC.Prelude
 
 import GHC.Platform.Reg
 import GHC.Platform.Reg.Class
+import GHC.Platform.Reg.Class.Unified
+import GHC.Platform.Regs (freeReg, globalRegMaybe)
+import GHC.Cmm
 import GHC.CmmToAsm.Format
 
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
-import GHC.Types.Unique
 import GHC.Platform
 
 import qualified GHC.CmmToAsm.X86.Regs       as X86
-import qualified GHC.CmmToAsm.X86.RegInfo    as X86
-import qualified GHC.CmmToAsm.PPC.Regs       as PPC
-import qualified GHC.CmmToAsm.AArch64.Regs   as AArch64
-import qualified GHC.CmmToAsm.RV64.Regs   as RV64
-import qualified GHC.CmmToAsm.LA64.Regs      as LA64
-
-targetVirtualRegSqueeze :: Platform -> RegClass -> VirtualReg -> Int
-targetVirtualRegSqueeze platform
-    = case platformArch platform of
-      ArchX86       -> X86.virtualRegSqueeze
-      ArchX86_64    -> X86.virtualRegSqueeze
-      ArchPPC       -> PPC.virtualRegSqueeze
-      ArchS390X     -> panic "targetVirtualRegSqueeze ArchS390X"
-      ArchPPC_64 _  -> PPC.virtualRegSqueeze
-      ArchARM _ _ _ -> panic "targetVirtualRegSqueeze ArchARM"
-      ArchAArch64   -> AArch64.virtualRegSqueeze
-      ArchAlpha     -> panic "targetVirtualRegSqueeze ArchAlpha"
-      ArchMipseb    -> panic "targetVirtualRegSqueeze ArchMipseb"
-      ArchMipsel    -> panic "targetVirtualRegSqueeze ArchMipsel"
-      ArchRISCV64   -> RV64.virtualRegSqueeze
-      ArchLoongArch64 -> LA64.virtualRegSqueeze
-      ArchJavaScript-> panic "targetVirtualRegSqueeze ArchJavaScript"
-      ArchWasm32    -> panic "targetVirtualRegSqueeze ArchWasm32"
-      ArchUnknown   -> panic "targetVirtualRegSqueeze ArchUnknown"
-
-
-targetRealRegSqueeze :: Platform -> RegClass -> RealReg -> Int
-targetRealRegSqueeze platform
-    = case platformArch platform of
-      ArchX86       -> X86.realRegSqueeze
-      ArchX86_64    -> X86.realRegSqueeze
-      ArchPPC       -> PPC.realRegSqueeze
-      ArchS390X     -> panic "targetRealRegSqueeze ArchS390X"
-      ArchPPC_64 _  -> PPC.realRegSqueeze
-      ArchARM _ _ _ -> panic "targetRealRegSqueeze ArchARM"
-      ArchAArch64   -> AArch64.realRegSqueeze
-      ArchAlpha     -> panic "targetRealRegSqueeze ArchAlpha"
-      ArchMipseb    -> panic "targetRealRegSqueeze ArchMipseb"
-      ArchMipsel    -> panic "targetRealRegSqueeze ArchMipsel"
-      ArchRISCV64   -> RV64.realRegSqueeze
-      ArchLoongArch64 -> LA64.realRegSqueeze
-      ArchJavaScript-> panic "targetRealRegSqueeze ArchJavaScript"
-      ArchWasm32    -> panic "targetRealRegSqueeze ArchWasm32"
-      ArchUnknown   -> panic "targetRealRegSqueeze ArchUnknown"
 
 targetClassOfRealReg :: Platform -> RealReg -> RegClass
-targetClassOfRealReg platform
-    = case platformArch platform of
-      ArchX86       -> X86.classOfRealReg platform
-      ArchX86_64    -> X86.classOfRealReg platform
-      ArchPPC       -> PPC.classOfRealReg
-      ArchS390X     -> panic "targetClassOfRealReg ArchS390X"
-      ArchPPC_64 _  -> PPC.classOfRealReg
-      ArchARM _ _ _ -> panic "targetClassOfRealReg ArchARM"
-      ArchAArch64   -> AArch64.classOfRealReg
-      ArchAlpha     -> panic "targetClassOfRealReg ArchAlpha"
-      ArchMipseb    -> panic "targetClassOfRealReg ArchMipseb"
-      ArchMipsel    -> panic "targetClassOfRealReg ArchMipsel"
-      ArchRISCV64   -> RV64.classOfRealReg
-      ArchLoongArch64 -> LA64.classOfRealReg
-      ArchJavaScript-> panic "targetClassOfRealReg ArchJavaScript"
-      ArchWasm32    -> panic "targetClassOfRealReg ArchWasm32"
-      ArchUnknown   -> panic "targetClassOfRealReg ArchUnknown"
+targetClassOfRealReg platform = targetClassOfReg platform . RegReal
 
-targetMkVirtualReg :: Platform -> Unique -> Format -> VirtualReg
-targetMkVirtualReg platform
+-- | The number of a target's first floating-point register, after the integer
+-- ones on every target.
+firstFloatReg :: Platform -> RegNo
+firstFloatReg platform
     = case platformArch platform of
-      ArchX86       -> X86.mkVirtualReg
-      ArchX86_64    -> X86.mkVirtualReg
-      ArchPPC       -> PPC.mkVirtualReg
-      ArchS390X     -> panic "targetMkVirtualReg ArchS390X"
-      ArchPPC_64 _  -> PPC.mkVirtualReg
-      ArchARM _ _ _ -> panic "targetMkVirtualReg ArchARM"
-      ArchAArch64   -> AArch64.mkVirtualReg
-      ArchAlpha     -> panic "targetMkVirtualReg ArchAlpha"
-      ArchMipseb    -> panic "targetMkVirtualReg ArchMipseb"
-      ArchMipsel    -> panic "targetMkVirtualReg ArchMipsel"
-      ArchRISCV64   -> RV64.mkVirtualReg
-      ArchLoongArch64 -> LA64.mkVirtualReg
-      ArchJavaScript-> panic "targetMkVirtualReg ArchJavaScript"
-      ArchWasm32    -> panic "targetMkVirtualReg ArchWasm32"
-      ArchUnknown   -> panic "targetMkVirtualReg ArchUnknown"
+      ArchX86       -> X86.firstxmm
+      ArchX86_64    -> X86.firstxmm
+      _             -> 32
 
-targetRegDotColor :: Platform -> RealReg -> SDoc
-targetRegDotColor platform
-    = case platformArch platform of
-      ArchX86       -> X86.regDotColor platform
-      ArchX86_64    -> X86.regDotColor platform
-      ArchPPC       -> PPC.regDotColor
-      ArchS390X     -> panic "targetRegDotColor ArchS390X"
-      ArchPPC_64 _  -> PPC.regDotColor
-      ArchARM _ _ _ -> panic "targetRegDotColor ArchARM"
-      ArchAArch64   -> AArch64.regDotColor
-      ArchAlpha     -> panic "targetRegDotColor ArchAlpha"
-      ArchMipseb    -> panic "targetRegDotColor ArchMipseb"
-      ArchMipsel    -> panic "targetRegDotColor ArchMipsel"
-      ArchRISCV64   -> RV64.regDotColor
-      ArchLoongArch64 -> LA64.regDotColor
-      ArchJavaScript-> panic "targetRegDotColor ArchJavaScript"
-      ArchWasm32    -> panic "targetRegDotColor ArchWasm32"
-      ArchUnknown   -> panic "targetRegDotColor ArchUnknown"
-
+-- | The registers that the allocators may give to virtual ones: the target's
+-- without those that have a fixed use.
+targetAllocatableRegs :: Platform -> [RealReg]
+targetAllocatableRegs platform
+    = map RealRegSingle $ filter (freeReg platform) $
+      case platformArch platform of
+      ArchX86       -> X86.allMachRegNos platform
+      ArchX86_64    -> X86.allMachRegNos platform
+      _             -> [0 .. 63]
 
 targetClassOfReg :: Platform -> Reg -> RegClass
 targetClassOfReg platform reg
- = case reg of
-   RegVirtual vr -> classOfVirtualReg (platformArch platform) vr
-   RegReal rr -> targetClassOfRealReg platform rr
+  | isFloatReg (firstFloatReg platform) reg = RcFloatOrVector
+  | otherwise                               = RcInteger
+
+-- | A word or a double, by the class of the register.
+--      SIMD NCG TODO: the format is used for register spilling/unspilling.
+--      This simple logic is OK for a target whose NCG does not currently
+--      support SIMD registers.
+targetFormatOfReg :: Platform -> Reg -> Format
+targetFormatOfReg platform reg
+ = case targetClassOfReg platform reg of
+   RcInteger       -> intFormat (wordWidth platform)
+   RcFloatOrVector -> FF64
+
+getLocalRegReg :: LocalReg -> Reg
+getLocalRegReg (LocalReg u ty) = RegVirtual $ mkVirtualReg u (cmmTypeFormat ty)
+
+-- | The register that a Cmm register is in.
+getRegisterReg :: Platform -> CmmReg -> Reg
+getRegisterReg _ (CmmLocal local) = getLocalRegReg local
+getRegisterReg platform (CmmGlobal use@(GlobalRegUse global ty))
+  = assert (formatInBytes (cmmTypeFormat ty) >= 4) $
+    case globalRegMaybe platform global of
+      Just reg -> RegReal reg
+      -- fixStgRegisters leaves none of the globals that are kept in memory
+      Nothing  -> pprPanic "getRegisterReg-memory" (ppr use)
+
+-- | The registers that a jump passes to its target.
+jumpRegs :: Platform -> [GlobalRegUse] -> [RegWithFormat]
+jumpRegs platform uses
+  = [ RegWithFormat (RegReal reg) (cmmTypeFormat ty)
+    | GlobalRegUse global ty <- uses
+    , Just reg <- [globalRegMaybe platform global] ]

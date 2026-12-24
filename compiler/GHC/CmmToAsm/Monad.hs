@@ -48,7 +48,6 @@ import GHC.Prelude
 import GHC.Platform
 import GHC.Platform.Reg
 import GHC.CmmToAsm.Format
-import GHC.CmmToAsm.Reg.Target
 import GHC.CmmToAsm.Config
 import GHC.CmmToAsm.Types
 
@@ -275,6 +274,7 @@ addImmediateSuccessorNat block succ = do
    weights <- getCfgWeights
    updateCfgNat (addImmediateSuccessor weights block succ)
 
+
 getBlockIdNat :: NatM BlockId
 getBlockIdNat
  = mkBlockId <$> getUniqueNat
@@ -287,8 +287,7 @@ getNewLabelNat
 getNewRegNat :: Format -> NatM Reg
 getNewRegNat rep
  = do u <- getUniqueNat
-      platform <- getPlatform
-      return (RegVirtual $ targetMkVirtualReg platform u rep)
+      return (RegVirtual $ mkVirtualReg u rep)
 
 
 -- | Two 32-bit regs used as a single virtual 64-bit register
@@ -306,13 +305,8 @@ data RegCode64 code = RegCode64
 -- | Return a virtual 64-bit register
 getNewReg64 :: NatM Reg64
 getNewReg64 = do
-  let rep = II32
-  u <- getUniqueNat
-  platform <- getPlatform
-  let vLo = targetMkVirtualReg platform u rep
-  let lo  = RegVirtual $ targetMkVirtualReg platform u rep
-  let hi  = RegVirtual $ getHiVirtualRegFromLo vLo
-  return $ Reg64 hi lo
+  lo <- getNewRegNat II32
+  return $ Reg64 (getHiVRegFromLo lo) lo
 
 -- | Convert a 64-bit LocalReg into two virtual 32-bit regs.
 --

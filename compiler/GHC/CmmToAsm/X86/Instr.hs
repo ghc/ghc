@@ -1149,7 +1149,7 @@ movInstr config fmt =
       = \ op1 op2 ->
           if | OpReg r1 <- op1
              , OpReg r2 <- op2
-             , targetClassOfReg plat r1 /= targetClassOfReg plat r2
+             , isFloatReg firstxmm r1 /= isFloatReg firstxmm r2
              -> assertPpr False
                   ( vcat [ text "movInstr: move between incompatible registers"
                          , text "fmt:" <+> ppr fmt
@@ -1161,7 +1161,6 @@ movInstr config fmt =
       | otherwise
       = f
 
-    plat    = ncgPlatform config
     feats   = ncgX86Features config
     avx     = x86AvxEnabled feats
     avx2    = x86Avx2Enabled feats

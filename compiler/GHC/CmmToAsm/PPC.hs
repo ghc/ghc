@@ -11,12 +11,12 @@ import GHC.Prelude
 import GHC.CmmToAsm.Instr
 import GHC.CmmToAsm.Monad
 import GHC.CmmToAsm.Config
+import GHC.CmmToAsm.Reg.Target (targetAllocatableRegs)
 import GHC.CmmToAsm.Types
 
 import qualified GHC.CmmToAsm.PPC.Instr   as PPC
 import qualified GHC.CmmToAsm.PPC.Ppr     as PPC
 import qualified GHC.CmmToAsm.PPC.CodeGen as PPC
-import qualified GHC.CmmToAsm.PPC.Regs    as PPC
 import qualified GHC.CmmToAsm.PPC.RegInfo as PPC
 
 ncgPPC :: NCGConfig -> NcgImpl RawCmmStatics PPC.Instr PPC.JumpDest
@@ -31,7 +31,7 @@ ncgPPC config = NcgImpl
    , pprNatCmmDeclH            = PPC.pprNatCmmDecl config
    , pprNatCmmDeclS            = PPC.pprNatCmmDecl config
    , maxSpillSlots             = PPC.maxSpillSlots config
-   , allocatableRegs           = PPC.allocatableRegs platform
+   , allocatableRegs           = targetAllocatableRegs platform
    , ncgAllocMoreStack         = PPC.allocMoreStack platform
    , ncgMakeFarBranches        = PPC.makeFarBranches
    , extractUnwindPoints       = const []

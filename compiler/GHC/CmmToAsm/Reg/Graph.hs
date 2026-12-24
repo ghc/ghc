@@ -15,7 +15,6 @@ import GHC.CmmToAsm.Reg.Graph.SpillCost
 import GHC.CmmToAsm.Reg.Graph.Stats
 import GHC.CmmToAsm.Reg.Graph.TrivColorable
 import GHC.CmmToAsm.Instr
-import GHC.CmmToAsm.Reg.Target
 import GHC.CmmToAsm.Config
 import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Types
@@ -63,8 +62,6 @@ regAlloc config regsFree slotsFree slotsCount code cfg
  = do
         let platform = ncgPlatform config
             triv = trivColorable platform
-                        (targetVirtualRegSqueeze platform)
-                        (targetRealRegSqueeze platform)
 
         (code_final, debug_codeGraphs, slotsCount', _)
                 <- regAlloc_spin config 0
@@ -421,12 +418,7 @@ patchRegsFromGraph platform graph code
                         (  text "There is no node in the graph for register "
                                 <> ppr reg
                         $$ pprLiveCmmDecl platform code
-                        $$ Color.dotGraph
-                                (\_ -> text "white")
-                                (trivColorable platform
-                                        (targetVirtualRegSqueeze platform)
-                                        (targetRealRegSqueeze platform))
-                                graph)
+                        $$ Color.dotGraph (trivColorable platform) graph)
 
 
 -----

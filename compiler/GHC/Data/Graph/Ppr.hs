@@ -60,29 +60,25 @@ dumpNode node
 dotGraph
         :: ( Uniquable k
            , Outputable k, Outputable cls, Outputable color)
-        => (color -> SDoc)  -- ^ What graphviz color to use for each node color
-                            --  It's usually safe to return X11 style colors here,
-                            --  ie "red", "green" etc or a hex triplet #aaff55 etc
-        -> Triv k cls color
+        => Triv k cls color
         -> Graph k cls color -> SDoc
 
-dotGraph colorMap triv graph
+dotGraph triv graph
  = let  nodes   = nonDetEltsUFM $ graphMap graph
                   -- See Note [Unique Determinism and code generation]
    in   vcat
                 (  [ text "graph G {" ]
-                ++ map (dotNode colorMap triv) nodes
+                ++ map (dotNode triv) nodes
                 ++ (catMaybes $ snd $ mapAccumL dotNodeEdges emptyUniqSet nodes)
                 ++ [ text "}"
                    , space ])
 
 
 dotNode :: ( Outputable k, Outputable cls, Outputable color)
-        => (color -> SDoc)
-        -> Triv k cls color
+        => Triv k cls color
         -> Node k cls color -> SDoc
 
-dotNode colorMap triv node
+dotNode triv node
  = let  name    = ppr $ nodeId node
         cls     = ppr $ nodeClass node
 
@@ -117,12 +113,7 @@ dotNode colorMap triv node
                 <> expref
                 <> color
 
-        pcolorC = case nodeColor node of
-                        Nothing -> text "style=filled fillcolor=white"
-                        Just c  -> text "style=filled fillcolor=" <> doubleQuotes (colorMap c)
-
-
-        pout    = text "node [label=" <> doubleQuotes label <> space <> pcolorC <> text "]"
+        pout    = text "node [label=" <> doubleQuotes label <> text "]"
                 <> space <> doubleQuotes name
                 <> text ";"
 

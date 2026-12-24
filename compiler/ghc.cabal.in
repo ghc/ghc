@@ -335,7 +335,6 @@ Library
         GHC.CmmToAsm.X86.Cond
         GHC.CmmToAsm.X86.Instr
         GHC.CmmToAsm.X86.Ppr
-        GHC.CmmToAsm.X86.RegInfo
         GHC.CmmToAsm.X86.Regs
         GHC.CmmToC
         GHC.CmmToLlvm

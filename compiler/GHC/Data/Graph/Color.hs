@@ -108,7 +108,7 @@ colorGraph iterative spinCount colors triv spill graph0
                         $$ text "ksNoTriv  = " <> ppr ksNoTriv
                         $$ text "colors    = " <> ppr colors
                         $$ empty
-                        $$ dotGraph (\_ -> text "white") triv graph_triv)
+                        $$ dotGraph triv graph_triv)
 
          else   ( graph_prob
                 , mkUniqSet ksNoColor   -- the nodes that didn't color (spills)

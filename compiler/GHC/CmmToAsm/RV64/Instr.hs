@@ -13,6 +13,7 @@ import GHC.Cmm.Dataflow.Label
 import GHC.CmmToAsm.Config
 import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Instr (RegUsage (..), mkRegUsage)
+import GHC.CmmToAsm.Reg.Target (targetFormatOfReg)
 import GHC.CmmToAsm.RV64.Cond
 import GHC.CmmToAsm.RV64.Regs
 import GHC.CmmToAsm.Types
@@ -20,7 +21,6 @@ import GHC.CmmToAsm.Utils
 import GHC.Data.FastString (LexicalFastString)
 import GHC.Platform
 import GHC.Platform.Reg
-import GHC.Platform.Reg.Class.Separate
 import GHC.Prelude
 import GHC.Stack
 import GHC.Types.Unique.DSM
@@ -109,18 +109,7 @@ regUsageOfInstr platform instr = case instr of
     usage :: ([Reg], [Reg]) -> RegUsage
     usage = mkRegUsage platform mkFmt
 
-      -- SIMD NCG TODO: the format here is used for register spilling/unspilling.
-      -- As the RISCV64 NCG does not currently support SIMD registers,
-      -- this simple logic is OK.
-    mkFmt r = RegWithFormat r fmt
-      where
-        fmt = case cls of
-                RcInteger -> II64
-                RcFloat   -> FF64
-                RcVector  -> sorry "The RISCV64 NCG does not (yet) support vectors; please use -fllvm."
-        cls = case r of
-                RegVirtual vr -> classOfVirtualReg (platformArch platform) vr
-                RegReal rr -> classOfRealReg rr
+    mkFmt r = RegWithFormat r (targetFormatOfReg platform r)
 
     regAddr :: AddrMode -> [Reg]
     regAddr (AddrRegImm r1 _imm) = [r1]
@@ -292,7 +281,7 @@ mkSpillInstr ::
   -- | spill slot to use
   Int ->
   [Instr]
-mkSpillInstr _config (RegWithFormat reg _fmt) delta slot =
+mkSpillInstr config (RegWithFormat reg _fmt) delta slot =
   case off - delta of
     imm | fitsIn12bitImm imm -> [mkStrSpImm imm]
     imm ->
@@ -301,9 +290,7 @@ mkSpillInstr _config (RegWithFormat reg _fmt) delta slot =
         mkStrTmp
       ]
   where
-    fmt = case reg of
-      RegReal (RealRegSingle n) | n < d0RegNo -> II64
-      _ -> FF64
+    fmt = targetFormatOfReg (ncgPlatform config) reg
     mkStrSpImm imm =
       ANN (text "Spill@" <> int (off - delta))
         $ STR fmt (OpReg W64 reg) (OpAddr (AddrRegImm spMachReg (ImmInt imm)))
@@ -329,7 +316,7 @@ mkLoadInstr ::
   -- | spill slot to use
   Int ->
   [Instr]
-mkLoadInstr _config (RegWithFormat reg _fmt) delta slot =
+mkLoadInstr config (RegWithFormat reg _fmt) delta slot =
   case off - delta of
     imm | fitsIn12bitImm imm -> [mkLdrSpImm imm]
     imm ->
@@ -338,9 +325,7 @@ mkLoadInstr _config (RegWithFormat reg _fmt) delta slot =
         mkLdrTmp
       ]
   where
-    fmt = case reg of
-      RegReal (RealRegSingle n) | n < d0RegNo -> II64
-      _ -> FF64
+    fmt = targetFormatOfReg (ncgPlatform config) reg
     mkLdrSpImm imm =
       ANN (text "Reload@" <> int (off - delta))
         $ LDR fmt (OpReg W64 reg) (OpAddr (AddrRegImm spMachReg (ImmInt imm)))
@@ -392,7 +377,8 @@ mkRegRegMoveInstr src dst = ANN desc instr
 -- conversion. This case is filtered out.
 takeRegRegMoveInstr :: Instr -> Maybe (Reg, Reg)
 takeRegRegMoveInstr (MOV (OpReg width dst) (OpReg width' src))
-  | width == width' && (isFloatReg dst == isFloatReg src) = pure (src, dst)
+  | width == width'
+  , isFloatReg d0RegNo dst == isFloatReg d0RegNo src = pure (src, dst)
 takeRegRegMoveInstr _ = Nothing
 
 -- | Make an unconditional jump instruction.
@@ -856,10 +842,5 @@ isIntOp :: Operand -> Bool
 isIntOp = not . isFloatOp
 
 isFloatOp :: Operand -> Bool
-isFloatOp (OpReg _ reg) | isFloatReg reg = True
+isFloatOp (OpReg _ reg) | isFloatReg d0RegNo reg = True
 isFloatOp _ = False
-
-isFloatReg :: Reg -> Bool
-isFloatReg (RegReal (RealRegSingle i)) | i > 31 = True
-isFloatReg (RegVirtual (VirtualRegD _)) = True
-isFloatReg _ = False

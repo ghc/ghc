@@ -19,7 +19,6 @@ import GHC.CmmToAsm.Reg.Liveness
 import GHC.CmmToAsm.Reg.Graph.Spill
 import GHC.CmmToAsm.Reg.Graph.SpillCost
 import GHC.CmmToAsm.Reg.Graph.TrivColorable
-import GHC.CmmToAsm.Reg.Target
 import GHC.CmmToAsm.Instr
 import GHC.CmmToAsm.Types
 
@@ -122,12 +121,7 @@ instance (OutputableP Platform statics, OutputableP Platform instr)
         $$ pdoc (raPlatform s) (raLiveCmm s)
         $$ text ""
         $$ text "#  Initial register conflict graph."
-        $$ Color.dotGraph
-                (targetRegDotColor (raPlatform s))
-                (trivColorable (raPlatform s)
-                        (targetVirtualRegSqueeze (raPlatform s))
-                        (targetRealRegSqueeze (raPlatform s)))
-                (raGraph s)
+        $$ Color.dotGraph (trivColorable (raPlatform s)) (raGraph s)
 
 
  ppr (s@RegAllocStatsSpill{}) =
@@ -159,12 +153,7 @@ instance (OutputableP Platform statics, OutputableP Platform instr)
         $$ text ""
 
         $$ text "#  Register conflict graph (colored)."
-        $$ Color.dotGraph
-                (targetRegDotColor (raPlatform s))
-                (trivColorable (raPlatform s)
-                        (targetVirtualRegSqueeze (raPlatform s))
-                        (targetRealRegSqueeze (raPlatform s)))
-                (raGraphColored s)
+        $$ Color.dotGraph (trivColorable (raPlatform s)) (raGraphColored s)
         $$ text ""
 
         $$ (if (not $ isNullUFM $ raCoalesced s)

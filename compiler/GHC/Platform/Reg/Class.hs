@@ -21,8 +21,6 @@ instance Uniquable RegClass where
   getUnique ( RegClass i ) = mkRegClassUnique i
 
 -- | This instance is just used for the graph colouring register allocator.
--- Prefer using either 'GHC.Platform.Reg.Class.Separate.pprRegClass'
--- or 'GHC.Platform.Reg.Class.Unified.pprRegClass', which is more informative.
 instance Outputable RegClass where
   ppr (RegClass i) = ppr i
 

@@ -252,12 +252,7 @@ finishNativeGen logger config modLoc bufh ngs
           putDumpFileMaybe logger
                   Opt_D_dump_asm_conflicts "Register conflict graph"
                   FormatText
-                  $ Color.dotGraph
-                          (targetRegDotColor platform)
-                          (Color.trivColorable platform
-                                  (targetVirtualRegSqueeze platform)
-                                  (targetRealRegSqueeze platform))
-                  $ graphGlobal
+                  $ Color.dotGraph (Color.trivColorable platform) graphGlobal
 
 
         -- dump global NCG stats for linear allocator
@@ -495,7 +490,7 @@ cmmNativeGen logger ncgImpl us fileIds dbgMap cmm count
                 -- the regs usable for allocation
                 let alloc_regs :: UniqFM RegClass (UniqSet RealReg)
                         = foldr (\r -> plusUFM_C unionUniqSets
-                                        $ unitUFM (targetClassOfRealReg platform r) (unitUniqSet r))
+                                        $ unitUFM (targetClassOfReg platform (RegReal r)) (unitUniqSet r))
                                 emptyUFM
                         $ allocatableRegs ncgImpl
 

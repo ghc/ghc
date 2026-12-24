@@ -23,6 +23,7 @@ module GHC.CmmToAsm.Format (
     vecFormat,
     isVecFormat,
     cmmTypeFormat,
+    mkVirtualReg,
     formatToWidth,
     scalarWidth,
     formatInBytes,
@@ -41,8 +42,8 @@ where
 import GHC.Prelude
 
 import GHC.Cmm
-import GHC.Platform.Reg ( Reg(..), RealReg, VirtualReg )
-import GHC.Types.Unique ( Uniquable(..) )
+import GHC.Platform.Reg ( Reg(..), RealReg, VirtualReg, Reg, VirtualReg(..) )
+import GHC.Types.Unique ( Unique, Uniquable(..) )
 import GHC.Types.Unique.Set
 import GHC.Utils.Outputable
 import GHC.Utils.Panic
@@ -221,6 +222,16 @@ cmmTypeFormat ty
         | isFloatType ty        = floatFormat (typeWidth ty)
         | isVecType ty          = vecFormat ty
         | otherwise             = intFormat (typeWidth ty)
+
+
+-- | A virtual register for values of a format.
+mkVirtualReg :: Unique -> Format -> VirtualReg
+mkVirtualReg u format = case format of
+  IntegerFormat -> VirtualRegI u
+  FF32          -> VirtualRegD u  -- in the same registers as FF64
+  FF64          -> VirtualRegD u
+  -- SIMD NCG TODO: add support for 256 and 512-wide vectors.
+  VecFormat{}   -> VirtualRegV128 u
 
 
 -- | Get the Width of a Format.

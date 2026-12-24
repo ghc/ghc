@@ -1,9 +1,6 @@
 
 
 module GHC.CmmToAsm.X86.Regs (
-        -- squeese functions for the graph allocator
-        virtualRegSqueeze,
-        realRegSqueeze,
 
         -- immediates
         Imm(..),
@@ -16,12 +13,10 @@ module GHC.CmmToAsm.X86.Regs (
 
         -- registers
         spRel,
-        argRegs,
         allArgRegs,
         allIntArgRegs,
         callClobberedRegs,
         allMachRegNos,
-        classOfRealReg,
 
         -- machine specific
         EABase(..), EAIndex(..), addrModeRegs,
@@ -31,11 +26,10 @@ module GHC.CmmToAsm.X86.Regs (
 
         rax, rbx, rcx, rdx, rsi, rdi, rbp, rsp,
         r8,  r9,  r10, r11, r12, r13, r14, r15,
-        lastint,
         xmm0, xmm1, xmm2, xmm3, xmm4, xmm5, xmm6, xmm7,
         xmm8, xmm9, xmm10, xmm11, xmm12, xmm13, xmm14, xmm15,
         xmm,
-        firstxmm, lastxmm,
+        firstxmm,
         intregnos, xmmregnos,
 
         ripRel,
@@ -51,52 +45,12 @@ import GHC.Data.FastString
 
 import GHC.Platform.Regs
 import GHC.Platform.Reg
-import GHC.Platform.Reg.Class.Unified
 
 import GHC.Cmm
 import GHC.Cmm.CLabel           ( CLabel )
 import GHC.Utils.Panic
 import GHC.Platform
 import GHC.Types.Literal.Floating
-
--- | regSqueeze_class reg
---      Calculate the maximum number of register colors that could be
---      denied to a node of this class due to having this reg
---      as a neighbour.
---
-{-# INLINE virtualRegSqueeze #-}
-virtualRegSqueeze :: RegClass -> VirtualReg -> Int
-
-virtualRegSqueeze cls vr
- = case cls of
-        RcInteger
-         -> case vr of
-                VirtualRegI{}           -> 1
-                VirtualRegHi{}          -> 1
-                _other                  -> 0
-
-        RcFloatOrVector
-         -> case vr of
-                VirtualRegD{}           -> 1
-                VirtualRegV128{}        -> 1
-                _other                  -> 0
-
-
-{-# INLINE realRegSqueeze #-}
-realRegSqueeze :: RegClass -> RealReg -> Int
-realRegSqueeze cls rr
- = case cls of
-        RcInteger
-         -> case rr of
-                RealRegSingle regNo
-                        | regNo < firstxmm -> 1
-                        | otherwise     -> 0
-
-        RcFloatOrVector
-         -> case rr of
-                RealRegSingle regNo
-                        | regNo >= firstxmm  -> 1
-                        | otherwise     -> 0
 
 -- -----------------------------------------------------------------------------
 -- Immediates
@@ -199,33 +153,12 @@ xmmregnos :: PlatformWordSize -> [RegNo]
 xmmregnos wordSize = [firstxmm .. lastxmm wordSize]
 
 floatregnos :: Platform -> [RegNo]
-floatregnos platform = xmmregnos (platformWordSize platform)
-
--- argRegs is the set of regs which are read for an n-argument call to C.
--- For archs which pass all args on the stack (x86), is empty.
--- Sparc passes up to the first 6 args in regs.
-argRegs :: RegNo -> [Reg]
-argRegs _       = panic "MachRegs.argRegs(x86): should not be used!"
+floatregnos platform = [firstxmm .. lastxmm (platformWordSize platform)]
 
 -- | The complete set of machine registers.
 allMachRegNos :: Platform -> [RegNo]
-allMachRegNos platform = intregnos (platformWordSize platform) ++ floatregnos platform
-
--- | Take the class of a register.
-{-# INLINE classOfRealReg #-}
-classOfRealReg :: Platform -> RealReg -> RegClass
--- On x86, we might want to have an 8-bit RegClass, which would
--- contain just regs 1-4 (the others don't have 8-bit versions).
--- However, we can get away without this at the moment because the
--- only allocatable integer regs are also 8-bit compatible (1, 3, 4).
-classOfRealReg platform reg
-    = case reg of
-        RealRegSingle i
-            | i <= lastint wordSize -> RcInteger
-            | i <= lastxmm wordSize -> RcFloatOrVector
-            | otherwise             -> panic "X86.Reg.classOfRealReg registerSingle too high"
-  where
-    wordSize = platformWordSize platform
+allMachRegNos platform
+  = [0 .. lastint (platformWordSize platform)] ++ floatregnos platform
 
 -- machine specific ------------------------------------------------------------
 
@@ -375,8 +308,6 @@ allFPArgRegs platform
  | platformOS platform == OSMinGW32
     = panic "X86.Regs.allFPArgRegs: not defined for this platform"
  | otherwise = map regSingle [firstxmm .. firstxmm + 7 ]
-
---
 
 -- allocatableRegs is allMachRegNos with the fixed-use regs removed.
 -- i.e., these are the regs for which we are prepared to allow the

@@ -8,8 +8,8 @@ import GHC.Prelude
 
 import GHC.Platform.Reg.Class
 import qualified GHC.Platform.Reg.Class.Unified   as Unified
-import qualified GHC.Platform.Reg.Class.Separate  as Separate
 import GHC.Platform.Reg
+import GHC.CmmToAsm.Reg.Target (targetClassOfReg)
 
 import GHC.Data.Graph.Base
 
@@ -24,8 +24,7 @@ import GHC.Utils.Panic
 --      This gets hammered by scanGraph during register allocation,
 --      so needs to be fairly efficient.
 --
---      NOTE:   This only works for architectures with just RcInteger and RcFloatOrVector
---              (which are disjoint) ie. x86, x86_64 and ppc
+--      NOTE:   This only works where the register classes are disjoint.
 --
 --      The number of allocatable regs is hard coded in here so we can do
 --              a fast comparison in trivColorable.
@@ -37,33 +36,26 @@ import GHC.Utils.Panic
 --      If the graph doesn't color then the allocator will panic, but it won't
 --              generate bad object code or anything nasty like that.
 --
---      There is an allocatableRegsInClass :: RegClass -> Int, but doing
---      the unboxing is too slow for us here.
---      TODO: Is that still true? Could we use allocatableRegsInClass
---      without losing performance now?
---
 --      Look at rts/include/stg/MachRegs.h to get the numbers.
 --
 
 
 -- Disjoint registers ----------------------------------------------------------
 --
---      The definition has been unfolded into individual cases for speed.
---      Each architecture has a different register setup, so we use a
---      different regSqueeze function for each.
+--      Adds to count the registers of a class, up to maxCount.
 --
 accSqueeze
         :: Int
         -> Int
-        -> (reg -> Int)
+        -> (reg -> Bool)
         -> UniqSet reg
         -> Int
 
-accSqueeze count maxCount squeeze us = acc count (nonDetEltsUniqSet us)
+accSqueeze count maxCount ofClass us = acc count (nonDetEltsUniqSet us)
   -- See Note [Unique Determinism and code generation]
   where acc count [] = count
         acc count _ | count >= maxCount = count
-        acc count (r:rs) = acc (count + squeeze r) rs
+        acc count (r:rs) = acc (if ofClass r then count + 1 else count) rs
 
 {- Note [accSqueeze]
 ~~~~~~~~~~~~~~~~~~~~
@@ -99,13 +91,12 @@ the most efficient variant tried. Benchmark compiling 10-times SHA1.hs follows.
 
 trivColorable
         :: Platform
-        -> (RegClass -> VirtualReg -> Int)
-        -> (RegClass -> RealReg    -> Int)
         -> Triv VirtualReg RegClass RealReg
-trivColorable platform virtualRegSqueeze realRegSqueeze rc conflicts exclusions =
-  let allocatableRegsThisClass = allocatableRegs (platformArch platform) rc
-      count2 = accSqueeze 0       allocatableRegsThisClass (virtualRegSqueeze rc) conflicts
-      count3 = accSqueeze count2  allocatableRegsThisClass (realRegSqueeze    rc) exclusions
+trivColorable platform rc conflicts exclusions =
+  let arch = platformArch platform
+      allocatableRegsThisClass = allocatableRegs arch rc
+      count2 = accSqueeze 0       allocatableRegsThisClass ((rc ==) . classOfVirtualReg (platformArch platform)) conflicts
+      count3 = accSqueeze count2  allocatableRegsThisClass ((rc ==) . targetClassOfReg platform . RegReal) exclusions
   in count3 < allocatableRegsThisClass
 
 allocatableRegs :: Arch -> RegClass -> Int
@@ -145,88 +136,11 @@ allocatableRegs arch rc =
     ArchS390X     -> panic "trivColorable ArchS390X"
     ArchRISCV64   -> case rc of
       -- TODO for Sven Tennie
-      Separate.RcInteger -> 14
-      Separate.RcFloat   -> 20
-      Separate.RcVector  -> 20
+      Unified.RcInteger       -> 14
+      Unified.RcFloatOrVector -> 20
     ArchLoongArch64   -> case rc of
-      Separate.RcInteger -> 16
-      Separate.RcFloat   -> 24
-      Separate.RcVector  -> 24
+      Unified.RcInteger       -> 16
+      Unified.RcFloatOrVector -> 24
     ArchJavaScript-> panic "trivColorable ArchJavaScript"
     ArchWasm32    -> panic "trivColorable ArchWasm32"
     ArchUnknown   -> panic "trivColorable ArchUnknown"
-
-
--- Specification Code ----------------------------------------------------------
---
---      The trivColorable function for each particular architecture should
---      implement the following function, but faster.
---
-
-{-
-trivColorable :: RegClass -> UniqSet Reg -> UniqSet Reg -> Bool
-trivColorable classN conflicts exclusions
- = let
-
-        acc :: Reg -> (Int, Int) -> (Int, Int)
-        acc r (cd, cf)
-         = case regClass r of
-                RcInteger       -> (cd+1, cf)
-                RcFloatOrVector -> (cd,   cf+1)
-                _               -> panic "Regs.trivColorable: reg class not handled"
-
-        tmp                     = nonDetFoldUFM acc (0, 0) conflicts
-        (countInt,  countFloat) = nonDetFoldUFM acc tmp    exclusions
-
-        squeese         = worst countInt   classN RcInteger
-                        + worst countFloat classN RcFloatOrVector
-
-   in   squeese < allocatableRegsInClass classN
-
--- | Worst case displacement
---      node N of classN has n neighbors of class C.
---
---      We currently only have RcInteger and RcFloatOrVector, which don't conflict at all.
---      This is a bit boring compared to what's in RegArchX86.
---
-worst :: Int -> RegClass -> RegClass -> Int
-worst n classN classC
- = case classN of
-        RcInteger
-         -> case classC of
-                RcInteger       -> min n (allocatableRegsInClass RcInteger)
-                RcFloatOrVector -> 0
-
-        RcFloatOrVector
-         -> case classC of
-                RcFloatOrVector -> min n (allocatableRegsInClass RcFloatOrVector)
-                RcInteger       -> 0
-
--- allocatableRegs is allMachRegNos with the fixed-use regs removed.
--- i.e., these are the regs for which we are prepared to allow the
--- register allocator to attempt to map VRegs to.
-allocatableRegs :: [RegNo]
-allocatableRegs
-   = let isFree i = freeReg i
-     in  filter isFree allMachRegNos
-
-
--- | The number of regs in each class.
---      We go via top level CAFs to ensure that we're not recomputing
---      the length of these lists each time the fn is called.
-allocatableRegsInClass :: RegClass -> Int
-allocatableRegsInClass cls
- = case cls of
-        RcInteger       -> allocatableRegsInteger
-        RcFloatOrVector -> allocatableRegsDouble
-
-allocatableRegsInteger :: Int
-allocatableRegsInteger
-        = length $ filter (\r -> regClass r == RcInteger)
-                 $ map RealReg allocatableRegs
-
-allocatableRegsDouble :: Int
-allocatableRegsDouble
-        = length $ filter (\r -> regClass r == RcFloatOrVector)
-                 $ map RealReg allocatableRegs
--}

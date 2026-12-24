@@ -10,7 +10,7 @@ import GHC.CmmToAsm.RV64.CodeGen qualified as RV64
 import GHC.CmmToAsm.RV64.Instr qualified as RV64
 import GHC.CmmToAsm.RV64.Ppr qualified as RV64
 import GHC.CmmToAsm.RV64.RegInfo qualified as RV64
-import GHC.CmmToAsm.RV64.Regs qualified as RV64
+import GHC.CmmToAsm.Reg.Target (targetAllocatableRegs)
 import GHC.CmmToAsm.Types
 import GHC.Prelude
 import GHC.Utils.Outputable (ftext)
@@ -28,7 +28,7 @@ ncgRV64 config =
       pprNatCmmDeclS = RV64.pprNatCmmDecl config,
       pprNatCmmDeclH = RV64.pprNatCmmDecl config,
       maxSpillSlots = RV64.maxSpillSlots config,
-      allocatableRegs = RV64.allocatableRegs platform,
+      allocatableRegs = targetAllocatableRegs platform,
       ncgAllocMoreStack = RV64.allocMoreStack platform,
       ncgMakeFarBranches = RV64.makeFarBranches,
       extractUnwindPoints = const [],

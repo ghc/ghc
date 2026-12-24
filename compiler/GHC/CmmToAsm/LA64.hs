@@ -8,6 +8,7 @@ import GHC.Prelude
 import GHC.CmmToAsm.Config
 import GHC.CmmToAsm.Instr
 import GHC.CmmToAsm.Monad
+import GHC.CmmToAsm.Reg.Target (targetAllocatableRegs)
 import GHC.CmmToAsm.Types
 import GHC.Utils.Outputable (ftext)
 
@@ -15,7 +16,6 @@ import qualified GHC.CmmToAsm.LA64.CodeGen  as LA64
 import qualified GHC.CmmToAsm.LA64.Instr    as LA64
 import qualified GHC.CmmToAsm.LA64.Ppr      as LA64
 import qualified GHC.CmmToAsm.LA64.RegInfo  as LA64
-import qualified GHC.CmmToAsm.LA64.Regs     as LA64
 
 ncgLA64 :: NCGConfig -> NcgImpl RawCmmStatics LA64.Instr LA64.JumpDest
 ncgLA64 config =
@@ -30,7 +30,7 @@ ncgLA64 config =
       pprNatCmmDeclS            = LA64.pprNatCmmDecl config,
       pprNatCmmDeclH            = LA64.pprNatCmmDecl config,
       maxSpillSlots             = LA64.maxSpillSlots config,
-      allocatableRegs           = LA64.allocatableRegs platform,
+      allocatableRegs           = targetAllocatableRegs platform,
       ncgAllocMoreStack         = LA64.allocMoreStack platform,
       ncgMakeFarBranches        = LA64.makeFarBranches,
       extractUnwindPoints       = const [],

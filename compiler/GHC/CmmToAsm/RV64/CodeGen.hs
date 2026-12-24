@@ -34,13 +34,13 @@ import GHC.CmmToAsm.PIC
 import GHC.CmmToAsm.RV64.Cond
 import GHC.CmmToAsm.RV64.Instr
 import GHC.CmmToAsm.RV64.Regs
+import GHC.CmmToAsm.Reg.Target (getRegisterReg)
 import GHC.CmmToAsm.Types
 import GHC.Data.FastString
 import GHC.Data.OrdList
 import GHC.Float
 import GHC.Platform
 import GHC.Platform.Reg
-import GHC.Platform.Regs
 import GHC.Prelude hiding (EQ)
 import GHC.Types.Basic
 import GHC.Types.ForeignCall
@@ -341,19 +341,6 @@ data Register
 swizzleRegisterRep :: Format -> Register -> Register
 swizzleRegisterRep format' (Fixed _format reg code) = Fixed format' reg code
 swizzleRegisterRep format' (Any _format codefn) = Any format' codefn
-
--- | Grab a `Reg` for a `CmmReg`
---
--- `LocalReg`s are assigned virtual registers (`RegVirtual`), `GlobalReg`s are
--- assigned real registers (`RegReal`). It is an error if a `GlobalReg` is not a
--- STG register.
-getRegisterReg :: Platform -> CmmReg -> Reg
-getRegisterReg _ (CmmLocal (LocalReg u pk)) =
-  RegVirtual $ mkVirtualReg u (cmmTypeFormat pk)
-getRegisterReg platform (CmmGlobal mid) =
-  case globalRegMaybe platform (globalRegUse_reg mid) of
-    Just reg -> RegReal reg
-    Nothing -> pprPanic "getRegisterReg-memory" (ppr $ CmmGlobal mid)
 
 -- -----------------------------------------------------------------------------
 -- General things for putting together code sequences

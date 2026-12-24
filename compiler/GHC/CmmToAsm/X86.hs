@@ -12,13 +12,13 @@ import GHC.Prelude
 import GHC.CmmToAsm.Instr
 import GHC.CmmToAsm.Monad
 import GHC.CmmToAsm.Config
+import GHC.CmmToAsm.Reg.Target (targetAllocatableRegs)
 import GHC.CmmToAsm.Types
 import GHC.Types.Basic (Alignment)
 
 import qualified GHC.CmmToAsm.X86.Instr   as X86
 import qualified GHC.CmmToAsm.X86.Ppr     as X86
 import qualified GHC.CmmToAsm.X86.CodeGen as X86
-import qualified GHC.CmmToAsm.X86.Regs    as X86
 
 ncgX86 :: NCGConfig -> NcgImpl (Alignment, RawCmmStatics) X86.Instr X86.JumpDest
 ncgX86 = ncgX86_64
@@ -36,7 +36,7 @@ ncgX86_64 config = NcgImpl
    , pprNatCmmDeclS            = X86.pprNatCmmDecl config
    , pprNatCmmDeclH            = X86.pprNatCmmDecl config
    , maxSpillSlots             = X86.maxSpillSlots config
-   , allocatableRegs           = X86.allocatableRegs platform
+   , allocatableRegs           = targetAllocatableRegs platform
    , ncgAllocMoreStack         = X86.allocMoreStack platform
    , ncgMakeFarBranches        = \_p _i bs -> pure bs
    , extractUnwindPoints       = X86.extractUnwindPoints

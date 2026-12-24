@@ -14,7 +14,6 @@ import GHC.Prelude hiding (EQ)
 
 import Data.Word
 
-import GHC.Platform.Regs
 import GHC.CmmToAsm.AArch64.Instr
 import GHC.CmmToAsm.AArch64.Regs
 import GHC.CmmToAsm.AArch64.Cond
@@ -28,8 +27,8 @@ import GHC.CmmToAsm.Monad
    )
 -- import GHC.CmmToAsm.Instr
 import GHC.CmmToAsm.JumpTable
--- import GHC.CmmToAsm.Instr
 import GHC.CmmToAsm.PIC
+import GHC.CmmToAsm.Reg.Target (getRegisterReg)
 import GHC.CmmToAsm.Format
 import GHC.CmmToAsm.Config
 import GHC.CmmToAsm.Types
@@ -299,22 +298,6 @@ data Register
         -- local variable.
         | Any   Format (Reg -> InstrBlock)
         -- ^ A destination the caller decides, prevents redundant moves
-
--- | Grab the Reg for a CmmReg
-getRegisterReg :: Platform -> CmmReg -> Reg
-
-getRegisterReg _ (CmmLocal (LocalReg u pk))
-  = RegVirtual $ mkVirtualReg u (cmmTypeFormat pk)
-
-getRegisterReg platform (CmmGlobal reg@(GlobalRegUse mid ty))
-  = assert (formatInBytes (cmmTypeFormat ty) >= 4) $
-    case globalRegMaybe platform mid of
-        Just reg -> RegReal reg
-        Nothing  -> pprPanic "getRegisterReg-memory" (ppr $ CmmGlobal reg)
-        -- By this stage, the only MagicIds remaining should be the
-        -- ones which map to a real machine register on this
-        -- platform.  Hence if it's not mapped to a registers something
-        -- went wrong earlier in the pipeline.
 
 -- -----------------------------------------------------------------------------
 -- General things for putting together code sequences

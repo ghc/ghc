@@ -10,13 +10,13 @@ import GHC.Prelude
 import GHC.CmmToAsm.Instr
 import GHC.CmmToAsm.Monad
 import GHC.CmmToAsm.Config
+import GHC.CmmToAsm.Reg.Target (targetAllocatableRegs)
 import GHC.CmmToAsm.Types
 import GHC.Utils.Outputable (ftext)
 
 import qualified GHC.CmmToAsm.AArch64.Instr   as AArch64
 import qualified GHC.CmmToAsm.AArch64.Ppr     as AArch64
 import qualified GHC.CmmToAsm.AArch64.CodeGen as AArch64
-import qualified GHC.CmmToAsm.AArch64.Regs    as AArch64
 import qualified GHC.CmmToAsm.AArch64.RegInfo as AArch64
 
 ncgAArch64 :: NCGConfig -> NcgImpl RawCmmStatics AArch64.Instr AArch64.JumpDest
@@ -32,7 +32,7 @@ ncgAArch64 config
        ,pprNatCmmDeclS            = AArch64.pprNatCmmDecl config
        ,pprNatCmmDeclH            = AArch64.pprNatCmmDecl config
        ,maxSpillSlots             = AArch64.maxSpillSlots config
-       ,allocatableRegs           = AArch64.allocatableRegs platform
+       ,allocatableRegs           = targetAllocatableRegs platform
        ,ncgAllocMoreStack         = AArch64.allocMoreStack platform
        ,ncgMakeFarBranches        = AArch64.makeFarBranches
        ,extractUnwindPoints       = const []

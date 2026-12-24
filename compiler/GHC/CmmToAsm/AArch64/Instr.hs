@@ -119,7 +119,7 @@ regUsageOfInstr platform instr = case instr of
   J_TBL _ _ t              -> usage ([(t, W64)], [])
   B t                      -> usage (regTarget t, [])
   BCOND _ t                -> usage (regTarget t, [])
-  BL t ps                  -> usage (regTarget t ++ map withMaxWidth ps, map withMaxWidth callerSavedRegisters)
+  BL t ps                  -> usage (regTarget t ++ map whole ps, map whole callerSavedRegisters)
 
   -- 5. Atomic Instructions ----------------------------------------------------
   -- 6. Conditional Instructions -----------------------------------------------
@@ -184,14 +184,7 @@ regUsageOfInstr platform instr = case instr of
                             then VecFormat 2 FmtDouble
                             else FF64
 
-        withMaxWidth r@(RegVirtual v) = (r, w)
-          where w = case v of
-                      VirtualRegV128 {} -> W128
-                      _ -> W64
-        withMaxWidth r@(RegReal rr) = (r, w)
-          where w = case classOfRealReg rr of
-                      RcInteger -> W64
-                      RcFloatOrVector -> W128
+        whole r = (r, W128)
 
         regAddr :: AddrMode -> [(Reg, Width)]
         regAddr (AddrRegReg r1 r2) = [(r1, W64), (r2, W64)]
@@ -570,13 +563,7 @@ mkRegRegMoveInstr fmt src dst
 -- (classes) must be the same (no conversion involved.)
 takeRegRegMoveInstr :: Instr -> Maybe (Reg,Reg)
 takeRegRegMoveInstr (MOV (OpReg _fmt dst) (OpReg _fmt' src))
-  | classOfReg dst == classOfReg src = pure (src, dst)
-  where
-    classOfReg :: Reg -> RegClass
-    classOfReg reg
-      = case reg of
-        RegVirtual vr -> classOfVirtualReg ArchAArch64 vr
-        RegReal rr -> classOfRealReg rr
+  | isFloatReg 32 dst == isFloatReg 32 src = pure (src, dst)
 takeRegRegMoveInstr _ = Nothing
 
 -- | Make an unconditional jump instruction.

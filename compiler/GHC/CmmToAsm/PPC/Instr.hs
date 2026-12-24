@@ -381,19 +381,12 @@ regUsageOfInstr platform instr
     _                       -> noUsage
   where
     usage = mkRegUsage platform mkFmt
-      -- SIMD NCG TODO: the format here is used for register spilling/unspilling.
-      -- As the PowerPC NCG does not currently support SIMD registers,
-      -- this simple logic is OK.
-    mkFmt r = RegWithFormat r fmt
-      where fmt = case targetClassOfReg platform r of
-                    RcInteger -> archWordFormat (target32Bit platform)
-                    RcFloatOrVector -> FF64
+    mkFmt r = RegWithFormat r (targetFormatOfReg platform r)
     regAddr (AddrRegReg r1 r2) = [r1, r2]
     regAddr (AddrRegImm r1 _)  = [r1]
 
     regRI (RIReg r) = [r]
     regRI  _        = []
-
 
 -- | Apply a given mapping to all the register references in this
 -- instruction.

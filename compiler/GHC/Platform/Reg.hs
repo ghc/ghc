@@ -16,14 +16,13 @@ module GHC.Platform.Reg (
         VirtualReg(..),
         renameVirtualReg,
         classOfVirtualReg,
+        isFloatReg,
         getHiVirtualRegFromLo,
         getHiVRegFromLo,
 
         RealReg(..),
-        regNosOfRealReg,
-        realRegsAlias,
+        realRegsAlias
 
-        liftPatchFnToRegReg
 )
 
 where
@@ -40,6 +39,7 @@ import qualified GHC.Platform.Reg.Class.Unified   as Unified
 import qualified GHC.Platform.Reg.Class.Separate  as Separate
 import qualified GHC.Platform.Reg.Class.NoVectors as NoVectors
 import GHC.Platform.ArchOS
+import GHC.Platform.Reg.Class.Unified
 
 -- | An identifier for a primitive real machine register.
 type RegNo
@@ -123,6 +123,13 @@ classOfVirtualReg arch vr
   where
     regArch = registerArch arch
 
+-- | Whether a register is one for floating-point numbers and vectors,
+-- on a target whose real ones start at the given number.
+isFloatReg :: RegNo -> Reg -> Bool
+isFloatReg first reg = case reg of
+  RegReal (RealRegSingle n) -> n >= first
+  RegVirtual vr             -> classOfVirtualReg ArchX86_64 vr == RcFloatOrVector
+
 -- Determine the upper-half vreg for a 64-bit quantity on a 32-bit platform
 -- when supplied with the vreg for the lower-half of the quantity.
 -- (NB. Not reversible).
@@ -158,11 +165,6 @@ instance Outputable RealReg where
         ppr reg
          = case reg of
                 RealRegSingle i         -> text "%r"  <> int i
-
-regNosOfRealReg :: RealReg -> [RegNo]
-regNosOfRealReg rr
- = case rr of
-        RealRegSingle r1        -> [r1]
 
 
 realRegsAlias :: RealReg -> RealReg -> Bool
@@ -230,13 +232,3 @@ takeVirtualReg reg
  = case reg of
         RegReal _       -> Nothing
         RegVirtual vr   -> Just vr
-
-
--- | The patch function supplied by the allocator maps VirtualReg to RealReg
---      regs, but sometimes we want to apply it to plain old Reg.
---
-liftPatchFnToRegReg  :: (VirtualReg -> RealReg) -> (Reg -> Reg)
-liftPatchFnToRegReg patchF reg
- = case reg of
-        RegVirtual vr   -> RegReal (patchF vr)
-        RegReal _       -> reg
