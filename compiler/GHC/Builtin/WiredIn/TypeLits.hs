@@ -4,7 +4,7 @@ module GHC.Builtin.WiredIn.TypeLits
   ( tryInteractInertFam, tryInteractTopFam, tryMatchFam
 
   , typeNatTyCons
-  , typeNatCoAxiomRules
+  , typeNatCoAxiomRules, typeNatCoAxiomRulesList
   , BuiltinClosedTyFam(..)
 
     -- If you define a new built-in type family, make sure to export its TyCon
@@ -392,13 +392,16 @@ typeNatTyCons =
 -- The list of built-in type family axioms that GHC uses.
 -- If you define new axioms, make sure to include them in this list.
 -- See Note [Adding built-in type families]
-typeNatCoAxiomRules :: UniqFM FastString CoAxiomRule
-typeNatCoAxiomRules
-  = listToUFM $
-    [ pr | tc <- typeNatTyCons
+typeNatCoAxiomRulesList :: [(FastString, CoAxiomRule)]
+typeNatCoAxiomRulesList
+  = [ pr | tc <- typeNatTyCons
          , Just ops <- [builtInClosedTyFamTyCon_maybe tc]
          , pr <- [ (bifinj_name bif, bifinj_axr bif) | bif <- bctfInteract ops ]
               ++ [ (bifrw_name bif,  bifrw_axr bif)  | bif <- bctfMatchFam ops ] ]
+
+-- | Used to find a built-in family rule by name, when reading an interface file
+typeNatCoAxiomRules :: UniqFM FastString CoAxiomRule
+typeNatCoAxiomRules = listToUFM typeNatCoAxiomRulesList
 
 -------------------------------------------------------------------------------
 --                   Addition (+)
@@ -774,7 +777,7 @@ axAppendInjectivity
         ; return (Pair b (mkStrLitTyS (drop (length as) rs))) }
 
    , -- (AppendSymbol f "bar" ~ "foobar") => (f ~ "foo")
-     mkTopBinFamDeduction "AppendSymbolT3" tc $ \ a b r ->
+     mkTopBinFamDeduction "AppendSymbolT4" tc $ \ a b r ->
      do { bs <- isStrLitTyS b; rs <- isStrLitTyS r; guard (bs `isSuffixOf` rs)
         ; return (Pair a (mkStrLitTyS (take (length rs - length bs) rs))) }
 
@@ -858,7 +861,7 @@ computeUncons str
 
 axUnconsRewrites :: [BuiltInFamRewrite]
 axUnconsRewrites
-  = [ mkUnaryConstFoldAxiom tc "ConsSymbolDef" isStrLitTy $    -- 'a' : "bc" --> "abc"
+  = [ mkUnaryConstFoldAxiom tc "UnconsSymbolDef" isStrLitTy $  -- "abc" --> Just '('a', "bc")
       \x -> Just $ computeUncons x ]
   where
     tc = typeUnconsSymbolTyCon
@@ -945,7 +948,7 @@ axNatToCharRewrites
 axNatToCharInjectivity :: [BuiltInFamInjectivity]
 axNatToCharInjectivity
   = [ -- (NatToChar n ~ 'z') => (n ~ 122)
-      mkTopUnaryFamDeduction "CharToNatT1" typeNatToCharTyCon $ \n r ->
+      mkTopUnaryFamDeduction "NatToCharT1" typeNatToCharTyCon $ \n r ->
       do { c <- isCharLitTy r; return (Pair n (mkNumLitTy (charToInteger c))) } ]
 
 
