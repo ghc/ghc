@@ -46,6 +46,7 @@ test('print037', when(llvm_build(),
                       fragile_for(16205, ['ghci-ext']))
                , ghci_script
                , ['print037.script'])
+test('print038', normal, ghci_script, ['print038.script'])
 
 test('break001', extra_files(['../Test2.hs']), ghci_script, ['break001.script'])
 test('break002', extra_files(['../Test2.hs']), ghci_script, ['break002.script'])

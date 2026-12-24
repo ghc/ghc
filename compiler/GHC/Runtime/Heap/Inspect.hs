@@ -955,10 +955,8 @@ extractSubTerms recurse ptr_args data_args tys = do
                      , Array Int ByteOff -> Int -> TcM Term
                      ))
     collectReps n ty
-      | Just (tc, elem_tys) <- tcSplitTyConApp_maybe ty
-      , isUnboxedTupleTyCon tc
-      -- See Note [Unboxed tuple RuntimeRep vars] in GHC.Core.TyCon
-      = let (n', sub) = mapAccumL collectReps n (dropRuntimeRepArgs elem_tys)
+      | Just elem_tys <- unboxedTupleComponents_maybe ty
+      = let (n', sub) = mapAccumL collectReps n elem_tys
             (reps, mk_terms) = unzip sub
         in (n', (concat reps,
                    \idx ptr_words -> unboxedTupleTerm ty <$>
@@ -1135,8 +1133,7 @@ findPtrTys :: Int  -- Current pointer index
            -> Type -- Type
            -> TR (Int, [(Int, Type)])
 findPtrTys i ty
-  | Just (tc, elem_tys) <- tcSplitTyConApp_maybe ty
-  , isUnboxedTupleTyCon tc
+  | Just elem_tys <- unboxedTupleComponents_maybe ty
   = findPtrTyss i elem_tys
 
   | otherwise
@@ -1157,6 +1154,17 @@ findPtrTyss i tys = foldM step (i, []) tys
   where step (i, discovered) elem_ty = do
           (i, extras) <- findPtrTys i elem_ty
           return (i, discovered ++ extras)
+
+-- | The component types of an unboxed tuple type
+-- (without its 'RuntimeRep' arguments).
+unboxedTupleComponents_maybe :: Type -> Maybe [Type]
+unboxedTupleComponents_maybe ty
+  | Just (tc, args) <- tcSplitTyConApp_maybe ty
+  , isUnboxedTupleTyCon tc
+  -- See Note [Unboxed tuple RuntimeRep vars] in GHC.Core.TyCon
+  = Just (dropRuntimeRepArgs args)
+  | otherwise
+  = Nothing
 
 
 -- Compute the difference between a base type and the type found by RTTI

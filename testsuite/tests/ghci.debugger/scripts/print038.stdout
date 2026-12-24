@@ -1,0 +1,6 @@
+()
+Breakpoint 0 activated at print038.hs:10:7-19
+Stopped in Print038.f, print038.hs:10:7-19
+_result :: Bool = _
+x :: T Char = MkT ((#,#) True 'c')
+x :: T Char

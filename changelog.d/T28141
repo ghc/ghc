@@ -1,0 +1,6 @@
+section: ghci
+issues: #28141
+mrs: !17251
+synopsis:
+  Fix a panic in the GHCi debugger when inspecting a value whose data
+  constructor has an unboxed tuple field.

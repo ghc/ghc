@@ -1,0 +1,7 @@
+-- RTTI type reconstruction through unboxed tuple fields
+:l print038.hs
+t `seq` ()
+:break f
+f t
+:t x
+:q
