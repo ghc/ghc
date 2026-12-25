@@ -1572,9 +1572,11 @@ def _result_directory(opts: TestOptions) -> str:
 # -----------------------------------------------------------------------------
 # Actually doing tests
 
-parallelTests = []
-aloneTests = []
-allTestNames = set([])  # type: Set[TestName]
+QueuedTest = Callable[[Optional[asyncio.Semaphore]], Awaitable[None]]
+
+parallelTests: List[QueuedTest] = []
+aloneTests: List[QueuedTest] = []
+allTestNames: Set[TestName] = set([])
 
 async def runTest(sem, opts, name: TestName, func, args):
     if sem is None:
@@ -2584,7 +2586,7 @@ async def simple_run(name: TestName, way: WayName, prog: str, extra_run_opts: st
 
     # figure out what to use for stdin
     if opts.stdin:
-        stdin_arg = in_testdir(opts.stdin) # type: Optional[Path]
+        stdin_arg: Optional[Path] = in_testdir(opts.stdin)
     elif in_testdir(name, 'stdin').exists():
         stdin_arg = in_testdir(name, 'stdin')
     else:
@@ -2592,7 +2594,7 @@ async def simple_run(name: TestName, way: WayName, prog: str, extra_run_opts: st
 
     stdout_arg = in_testdir(name, 'run.stdout')
     if opts.combined_output:
-        stderr_arg = subprocess.STDOUT # type: Union[int, Path]
+        stderr_arg: Union[int, Path] = subprocess.STDOUT
     else:
         stderr_arg = in_testdir(name, 'run.stderr')
 
@@ -2606,7 +2608,7 @@ async def simple_run(name: TestName, way: WayName, prog: str, extra_run_opts: st
     #   assume we are running a ghc compiled program. Collect stats.
     # isStatsTest and way == 'ghci':
     #   assume we are running a program via ghci. Collect stats
-    stats_file = None # type: Optional[str]
+    stats_file: Optional[str] = None
     if isStatsTest() and (not isCompilerStatsTest() or way == 'ghci' or way == 'ghci-opt'):
         stats_file = statsFile(False, name)
         stats_args = ' +RTS -V0 -t' + stats_file + ' --machine-readable -RTS'
@@ -3780,7 +3782,7 @@ def find_expected_file(name: TestName, suff: str, way: WayName) -> Path:
 if config.msys:
     import stat
     def cleanup() -> None:
-        testdir = getTestOpts().testdir_raw # type: Optional[Path]
+        testdir: Optional[Path] = getTestOpts().testdir_raw
         if testdir is None:
             return
         max_attempts = 5
@@ -4000,7 +4002,7 @@ OutputGroup = Tuple[TestResult, Optional[str], List[WayName]]
 # Manager.
 def groupTestOutput(testInfos: List[TestResult]) -> List[OutputGroup]:
     # Relies on dicts preserving insertion order.
-    groups = {} # type: Dict[Tuple, OutputGroup]
+    groups: Dict[Tuple, OutputGroup] = {}
     for result in sorted_results(testInfos):
         diff = strip_diff_header(result.diff)
         key = (result.testname, result.directory, result.io_manager,

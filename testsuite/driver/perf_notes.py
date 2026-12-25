@@ -30,7 +30,7 @@ from my_typing import *
 
 # Check if "git rev-parse" can be run successfully.
 # True implies the current directory is a git repo.
-_inside_git_repo_cache = None # type: Optional[bool]
+_inside_git_repo_cache: Optional[bool] = None
 def inside_git_repo() -> bool:
     global _inside_git_repo_cache
     if _inside_git_repo_cache is None:
@@ -228,7 +228,7 @@ def commit_hash(commit: Union[GitHash, GitRef]) -> GitHash:
 #                   ...
 #               }
 #   }
-_get_allowed_perf_changes_cache = {} # type: Dict[GitHash, Dict[TestName, List[AllowedPerfChange]]]
+_get_allowed_perf_changes_cache: Dict[GitHash, Dict[TestName, List[AllowedPerfChange]]] = {}
 def get_allowed_perf_changes(commit: Union[GitRef, GitHash]=GitRef('HEAD')
                              ) -> Dict[TestName, List[AllowedPerfChange]]:
     global _get_allowed_perf_changes_cache
@@ -240,7 +240,7 @@ def get_allowed_perf_changes(commit: Union[GitRef, GitHash]=GitRef('HEAD')
 
 # Get the commit message of any commit <ref>.
 # This is cached (keyed on the full commit hash).
-_get_commit_message = {} # type: Dict[GitHash, str]
+_get_commit_message: Dict[GitHash, str] = {}
 def get_commit_message(commit: Union[GitHash, GitRef]=GitRef('HEAD')) -> str:
     global _get_commit_message
     commit = commit_hash(commit)
@@ -267,7 +267,7 @@ def parse_allowed_perf_changes(commitMsg: str
         )
 
     matches = re.findall(exp, commitMsg, re.M)
-    changes = {} # type: Dict[TestName, List[AllowedPerfChange]]
+    changes: Dict[TestName, List[AllowedPerfChange]] = {}
     for (direction, metrics_str, opts_str, tests_str) in matches:
         tests = tests_str.split()
         for test in tests:
@@ -292,7 +292,7 @@ def allow_changes_string(changes: List[Tuple[MetricChange, PerfStat]]
     changes = [change for change in changes if change[0] in [Inc, Dec]]
 
     # Map tests to a map from change direction to metrics.
-    test_to_dir_to_metrics = {} # type: Dict[TestName, Dict[MetricChange, List[MetricName]]]
+    test_to_dir_to_metrics: Dict[TestName, Dict[MetricChange, List[MetricName]]] = {}
     for (change, perf_stat) in changes:
         change_dir_to_metrics = test_to_dir_to_metrics.setdefault(perf_stat.test, { Inc: [], Dec: [] })
         change_dir_to_metrics[change].append(perf_stat.metric)
@@ -328,10 +328,10 @@ def allow_changes_string(changes: List[Tuple[MetricChange, PerfStat]]
     # Mixed group.
     if groupMix:
         # Split mixed group tests by decrease/increase, then by metric.
-        dir_to_metric_to_tests = {
+        dir_to_metric_to_tests: Dict[MetricChange, Dict[MetricName, List[TestName]]] = {
             Dec: {},
             Inc: {}
-        } # type: Dict[MetricChange, Dict[MetricName, List[TestName]]]
+        }
         for test in groupMix:
             for change_dir, metrics in test_to_dir_to_metrics[test].items():
                 for metric in metrics:
@@ -391,7 +391,7 @@ def append_perf_stat(stats: List[PerfStat],
 BaselineSearchDepth = 1000
 
 # (isCalculated, best fit ci test_env or None)
-BestFitCiTestEnv = (False, None) # type: Tuple[bool, Optional[TestEnv]]
+BestFitCiTestEnv: Tuple[bool, Optional[TestEnv]] = (False, None)
 
 # test_env string or None
 def best_fit_ci_test_env() -> Optional[TestEnv]:
@@ -402,7 +402,7 @@ def best_fit_ci_test_env() -> Optional[TestEnv]:
         arch = "x86_64" if isArch64 else "i386"
 
         if platform.startswith("linux"):
-            test_env = TestEnv(arch + "-linux-deb13")  # type: Optional[TestEnv]
+            test_env: Optional[TestEnv] = TestEnv(arch + "-linux-deb13")
         elif platform.startswith("win32"):
             # There are no windows CI test results.
             test_env = None
@@ -417,7 +417,7 @@ def best_fit_ci_test_env() -> Optional[TestEnv]:
 
     return BestFitCiTestEnv[1]
 
-_baseline_depth_commit_log = {} # type: Dict[GitHash, List[GitHash]]
+_baseline_depth_commit_log: Dict[GitHash, List[GitHash]] = {}
 
 # Get the commit hashes for the last BaselineSearchDepth commits from and
 # including the input commit. The output commits are all commit hashes.
@@ -465,7 +465,7 @@ def get_allowed_changes(baseline_ref: Optional[GitRef]) -> Dict[TestName, List[A
  if baseline_ref:
         # The last 1000 commits in reverse order (starting from HEAD).
         commit_hashes = baseline_commit_log(GitRef("HEAD"))
-        allowed_changes = defaultdict(list) # type: Dict[TestName, List[AllowedPerfChange]]
+        allowed_changes: Dict[TestName, List[AllowedPerfChange]] = defaultdict(list)
         for commit in commit_hashes:
             new_changes = get_allowed_perf_changes(commit)
             if commit == baseline_ref: return dict(allowed_changes)
@@ -538,7 +538,7 @@ def baseline_metric(commit: GitHash,
     # Test environment to use when comparing against CI namespace
     ci_test_env = best_fit_ci_test_env()
 
-    baseline = find_baseline(LocalNamespace, test_env) # type: Optional[CommitMetric]
+    baseline: Optional[CommitMetric] = find_baseline(LocalNamespace, test_env)
     if baseline is None and ci_test_env is not None:
         baseline = find_baseline(CiNamespace, ci_test_env)
 
@@ -590,7 +590,7 @@ def get_commit_metric(gitNoteRef,
     allCommitMetrics = get_perf_stats(ref, gitNoteRef)
 
     # Collect recorded values by cacheKeyB.
-    values_by_cache_key_b = {}  # type: Dict[Tuple[TestEnv, TestName, MetricName, WayName], List[float]]
+    values_by_cache_key_b: Dict[Tuple[TestEnv, TestName, MetricName, WayName], List[float]] = {}
     for perfStat in allCommitMetrics:
         currentCacheKey = (perfStat.test_env, perfStat.test, \
                             perfStat.metric, perfStat.way)
@@ -747,7 +747,7 @@ def main() -> None:
     name = re.compile('.*')
     CommitAndStat = NamedTuple('CommitAndStat',
                                [('commit', GitHash), ('stat', PerfStat)])
-    metrics = [] # type: List[CommitAndStat]
+    metrics: List[CommitAndStat] = []
     singleton_commit = len(args.commits) == 1
 
     #

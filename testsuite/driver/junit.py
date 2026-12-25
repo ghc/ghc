@@ -49,7 +49,7 @@ def junit(t: TestRun) -> ET.ElementTree:
                                   ('skipped', 'fragile failure', t.fragile_failures)]:
         for tr in group:
             testcase = add_testcase(testsuite, tr)
-            message = [] # type: List[str]
+            message: List[str] = []
             if tr.diff:
                 message += ['diff:', '==========', tr.diff]
             if tr.stdout:

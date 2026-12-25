@@ -4,7 +4,7 @@
 
 from my_typing import *
 from pathlib import Path
-from perf_notes import MetricChange, PerfStat, CommitMetric, GitRef
+from perf_notes import MetricChange, PerfStat, CommitMetric, GitRef, AllowedPerfChange
 from datetime import datetime
 
 # -----------------------------------------------------------------------------
@@ -19,20 +19,20 @@ from datetime import datetime
 # via the build system, using the '-e' option to runtests.
 
 class TestConfig:
-    def __init__(self):
+    def __init__(self) -> None:
 
         # Where the testsuite root is
         self.top = Path('.')
 
         # Directories below which to look for test description files (foo.T)
-        self.rootdirs = []
+        self.rootdirs: List[str] = []
 
         # Run these tests only (run all tests if empty)
         self.run_only_some_tests = False
-        self.only = set()
+        self.only: Set[TestName] = set()
 
         # Skip these tests
-        self.skip = set()
+        self.skip: Set[TestName] = set()
 
         # Don't fail on out-of-tolerance stat failures
         self.ignore_perf_increases = False
@@ -50,15 +50,15 @@ class TestConfig:
         self.summary_file = ''
 
         # Path to Ghostscript
-        self.gs = None # type: Optional[Path]
+        self.gs: Optional[Path] = None
 
         # Path to Linux `perf` tool
-        self.perf_path = None # type: Optional[Path]
+        self.perf_path: Optional[Path] = None
 
         # Run tests requiring Haddock
         self.haddock = False
 
-        self.is_musl = None # type: Optional[bool]
+        self.is_musl: Optional[bool] = None
 
         # Compiler has native code generator?
         self.have_ncg = False
@@ -110,30 +110,30 @@ class TestConfig:
         self.stage = 2
 
         # Flags we always give to this compiler
-        self.compiler_always_flags = []
+        self.compiler_always_flags: List[str] = []
 
         # Which ways to run tests (when compiling and running respectively)
         # Other ways are added from the command line if we have the appropriate
         # libraries.
-        self.compile_ways = [] # type: List[WayName]
-        self.run_ways     = [] # type: List[WayName]
-        self.other_ways   = [] # type: List[WayName]
+        self.compile_ways: List[WayName] = []
+        self.run_ways: List[WayName] = []
+        self.other_ways: List[WayName] = []
 
         # The ways selected via the command line.
-        self.cmdline_ways = [] # type: List[WayName]
+        self.cmdline_ways: List[WayName] = []
 
         # Lists of flags for each way
-        self.way_flags = {}  # type: Dict[WayName, List[str]]
-        self.way_rts_flags = {}  # type: Dict[WayName, List[str]]
+        self.way_flags: Dict[WayName, List[str]] = {}
+        self.way_rts_flags: Dict[WayName, List[str]] = {}
 
         # I/O managers (GHC's `--io-manager` RTS flag) supported by the threaded runtime.
-        self.io_managers_threaded = []  # type: List[str]
+        self.io_managers_threaded: List[str] = []
 
         # I/O managers (GHC's `--io-manager` RTS flag) supported by the non-threaded runtime.
-        self.io_managers_nonthreaded = []  # type: List[str]
+        self.io_managers_nonthreaded: List[str] = []
 
         # All I/O managers (GHC's `--io-manager` RTS flag)
-        self.io_managers_all = []  # type: List[str]
+        self.io_managers_all: List[str] = []
 
         # Do we have a functional LLVM toolchain?
         self.have_llvm = False
@@ -220,14 +220,14 @@ class TestConfig:
         self.threads = 1
 
         # An optional executable used to wrap target code execution
-        self.target_wrapper = None
+        self.target_wrapper: Optional[str] = None
 
         # tests which should be considered to be broken during this testsuite
         # run.
-        self.broken_tests = set() # type: Set[TestName]
+        self.broken_tests: Set[TestName] = set()
 
         # Baseline commit for performance metric comparisons.
-        self.baseline_commit = None # type: Optional[GitRef]
+        self.baseline_commit: Optional[GitRef] = None
 
         # Should we skip performance tests
         self.skip_perf_tests = False
@@ -236,7 +236,7 @@ class TestConfig:
         self.only_perf_tests = False
 
         # Allowed performance changes (see perf_notes.get_allowed_perf_changes())
-        self.allowed_perf_changes = {}
+        self.allowed_perf_changes: Dict[TestName, List[AllowedPerfChange]] = {}
 
         # The test environment.
         self.test_env = TestEnv('local')
@@ -251,24 +251,24 @@ class TestConfig:
 
         # Where to place observed output files on when unexpected output
         # is observed.
-        self.unexpected_output_dir = None # type: Optional[Path]
+        self.unexpected_output_dir: Optional[Path] = None
 
         # Should we cleanup after test runs?
         self.cleanup = True
 
         # I have no idea what this does
-        self.package_conf_cache_file = None # type: Optional[Path]
+        self.package_conf_cache_file: Optional[Path] = None
 
         # the libdir for the test compiler. Set by hadrian, see
         # Setting.Builders.RunTest
         self.libdir = ''
 
         # The extra hadrian dependencies we need for all configured tests
-        self.hadrian_deps = set() # type: Set[str]
+        self.hadrian_deps: Set[str] = set()
 
         # Are we only reporting hadrian dependencies?
         # The path specifies the file in which to write the dependencies
-        self.only_report_hadrian_deps = None # type: Optional[Path]
+        self.only_report_hadrian_deps: Optional[Path] = None
 
         # Are we using GCC to preprocess C--?
         self.cmm_cpp_is_gcc = False
@@ -332,31 +332,31 @@ PerfMetric = NamedTuple('PerfMetric',
 
 class TestRun:
    def __init__(self) -> None:
-       self.start_time = None # type: Optional[datetime]
+       self.start_time: Optional[datetime] = None
        self.total_tests = 0
        self.total_test_cases = 0
 
        self.n_tests_skipped = 0
        self.n_missing_libs = 0
 
-       self.framework_failures = [] # type: List[TestResult]
-       self.framework_warnings = [] # type: List[TestResult]
+       self.framework_failures: List[TestResult] = []
+       self.framework_warnings: List[TestResult] = []
 
-       self.expected_passes = [] # type: List[TestResult]
-       self.expected_failures = [] # type: List[TestResult]
-       self.unexpected_passes = [] # type: List[TestResult]
-       self.unexpected_failures = [] # type: List[TestResult]
-       self.unexpected_stat_failures = [] # type: List[TestResult]
+       self.expected_passes: List[TestResult] = []
+       self.expected_failures: List[TestResult] = []
+       self.unexpected_passes: List[TestResult] = []
+       self.unexpected_failures: List[TestResult] = []
+       self.unexpected_stat_failures: List[TestResult] = []
 
        # Results from tests that have been marked as fragile
-       self.fragile_passes = [] # type: List[TestResult]
-       self.fragile_failures = [] # type: List[TestResult]
+       self.fragile_passes: List[TestResult] = []
+       self.fragile_failures: List[TestResult] = []
 
        # List of all metrics measured in this test run.
        # [(change, PerfStat)] where change is one of the  MetricChange
        # constants: NewMetric, NoChange, Increase, Decrease.
        # NewMetric happens when the previous git commit has no metric recorded.
-       self.metrics = [] # type: List[PerfMetric]
+       self.metrics: List[PerfMetric] = []
 
 global t
 t = TestRun()
@@ -370,39 +370,39 @@ class TestOptions:
        self.skip = False
 
        # the test is known to be fragile in these ways
-       self.fragile_ways = [] # type: List[WayName]
+       self.fragile_ways: List[WayName] = []
 
        # skip these ways
-       self.omit_ways = [] # type: List[WayName]
+       self.omit_ways: List[WayName] = []
 
        # skip all ways except these (None == do all ways)
-       self.only_ways = None # type: Optional[List[WayName]]
+       self.only_ways: Optional[List[WayName]] = None
 
        # add these ways to the default set
-       self.extra_ways = [] # type: List[WayName]
+       self.extra_ways: List[WayName] = []
 
        # IO Managers to test (passed as the --io-manager RTS option)
        # * [None] - only default IO Manager
        # * [...] - list of io managers e.g. "mio" or "poll"
-       self.io_managers = [None] # type: List[Optional[str]]
+       self.io_managers: List[Optional[str]] = [None]
 
        # IO Manager used in the current test case. Set before each test case. None means default IO Manager
-       self.io_manager_current = None # type: Optional[str]
+       self.io_manager_current: Optional[str] = None
 
        # the result we normally expect for this test
        self.expect = 'pass'
 
        # override the expected result for certain ways
-       self.expect_fail_for = [] # type: List[WayName]
+       self.expect_fail_for: List[WayName] = []
 
        # the stdin file that this test will use (None for <name>.stdin)
-       self.srcdir = None # type: Optional[Path]
+       self.srcdir: Optional[Path] = None
 
        # the stdin file that this test will use (None for <name>.stdin)
-       self.stdin = None # type: Optional[Path]
+       self.stdin: Optional[Path] = None
 
        # Set the expected stderr/stdout. '' means infer from test name.
-       self.use_specs = {} # type: Dict[str, Path]
+       self.use_specs: Dict[str, Path] = {}
 
        # don't compare output
        self.ignore_stdout = False
@@ -422,7 +422,7 @@ class TestOptions:
        # We sometimes want to modify the compiler_always_flags, so
        # they are copied from config.compiler_always_flags when we
        # make a new instance of TestOptions.
-       self.compiler_always_flags = [] # type: List[str]
+       self.compiler_always_flags: List[str] = []
 
        # extra compiler opts for this test
        self.extra_hc_opts = ''
@@ -431,13 +431,13 @@ class TestOptions:
        self.extra_run_opts = ''
 
        # expected exit code
-       self.exit_code = 0 # type: int
+       self.exit_code: int = 0
 
        # extra files to clean afterward
-       self.clean_files = [] # type: List[str]
+       self.clean_files: List[str] = []
 
        # extra files to copy to the testdir
-       self.extra_files = [] # type: List[str]
+       self.extra_files: List[str] = []
 
        # Is the test testing performance?
        self.is_stats_test = False
@@ -486,12 +486,12 @@ class TestOptions:
        self.compile_cmd_prefix = ''
 
        # Extra output normalisation
-       self.extra_normaliser = lambda x: x # type: OutputNormalizer
+       self.extra_normaliser: OutputNormalizer = lambda x: x
 
        # Custom output checker, otherwise do a comparison with expected
        # stdout file.  Accepts two arguments: filename of actual stdout
        # output, and a normaliser function given other test options
-       self.check_stdout = None # type: Optional[Callable[[Path, OutputNormalizer], bool]]
+       self.check_stdout: Optional[Callable[[Path, OutputNormalizer], bool]] = None
 
        # Check .hp file when profiling libraries are available?
        self.check_hp = True
@@ -508,7 +508,7 @@ class TestOptions:
        # The directory the test is run.
        # Usually you should check the self.testdir property instead,
        # which crashes when this is not initialised.
-       self.testdir_raw = None # type: Optional[Path]
+       self.testdir_raw: Optional[Path] = None
 
        # Should we redirect stdout and stderr to a single file?
        self.combined_output = False
@@ -526,10 +526,10 @@ class TestOptions:
        self.copy_files = False
 
        # The extra hadrian dependencies we need for this particular test
-       self.hadrian_deps = set(["test:ghc"]) # type: Set[str]
+       self.hadrian_deps: Set[str] = set(["test:ghc"])
 
        # Record these `perf-events` counters when compiling this test, if `perf` is available
-       self.compiler_perf_counters = [] # type: List[str]
+       self.compiler_perf_counters: List[str] = []
 
    @property
    def testdir(self) -> Path:
@@ -543,5 +543,4 @@ default_testopts = TestOptions()
 
 # (bug, directory, name) of tests marked broken. Used by config.list_broken
 # feature.
-global brokens
-brokens = []  # type: List[Tuple[IssueNumber, str, str]]
+brokens: List[Tuple[IssueNumber, str, str]] = []

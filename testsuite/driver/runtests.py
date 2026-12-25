@@ -533,7 +533,7 @@ else:
         print('Performance baseline: %s\n' % config.baseline_commit)
     if any(t.metrics):
         # Group metrics by metric type
-        groups = {} # type: Dict[MetricName, List[PerfMetric]]
+        groups: Dict[MetricName, List[PerfMetric]] = {}
         for m in t.metrics:
             if m.stat.metric not in groups:
                 groups[m.stat.metric] = []
@@ -600,7 +600,7 @@ else:
     summary(t, sys.stdout, color=term_color.enable_color, junit_path=args.junit)
 
     # Write perf stats if any exist or if a metrics file is specified.
-    stats_metrics = [stat for (_, stat, __) in t.metrics] # type: List[PerfStat]
+    stats_metrics: List[PerfStat] = [stat for (_, stat, __) in t.metrics]
     if hasMetricsFile:
         print('Appending ' + str(len(stats_metrics)) + ' stats to file: ' + config.metrics_file)
         with open(config.metrics_file, 'a') as f:

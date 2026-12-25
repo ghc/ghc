@@ -54,8 +54,8 @@ class Linter(object):
     given path and calls :func:`add_warning` for any lint issues found.
     """
     def __init__(self):
-        self.warnings = [] # type: List[Warning]
-        self.path_filters = [] # type: List[Callable[[Path], bool]]
+        self.warnings: List[Warning] = []
+        self.path_filters: List[Callable[[Path], bool]] = []
 
     def add_warning(self, w: Warning):
         self.warnings.append(w)

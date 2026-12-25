@@ -118,7 +118,7 @@ def linux_platform(arch, opsys):
 
 base_url = 'https://gitlab.haskell.org/api/v4/projects/1/jobs/{job_id}/artifacts/{artifact_name}'
 
-hash_cache = {} # type: Dict[str, str]
+hash_cache: Dict[str, str] = {}
 
 # Download a URL and return its hash
 def download_and_hash(url):
