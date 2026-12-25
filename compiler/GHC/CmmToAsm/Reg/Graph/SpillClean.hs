@@ -233,13 +233,15 @@ cleanReload config blockId assoc li@LiveInstr { liveInstr = RELOAD slot (RegWith
 
         -- If the reg we're reloading already has the same value as the slot
         --      then we can erase the instruction outright.
-        | elemAssoc (SSlot slot) (SReg reg) assoc
+        | scalar
+        , elemAssoc (SSlot slot) (SReg reg) assoc
         = do    modify  $ \s -> s { sCleanedReloadsAcc = sCleanedReloadsAcc s + 1 }
                 return  (assoc, Nothing)
 
         -- If we can find another reg with the same value as this slot then
         --      do a move instead of a reload.
-        | Just reg2     <- findRegOfSlot assoc slot
+        | scalar
+        , Just reg2     <- findRegOfSlot assoc slot
         = do    modify $ \s -> s { sCleanedReloadsAcc = sCleanedReloadsAcc s + 1 }
 
                 let assoc'      = addAssoc (SReg reg) (SReg reg2)
@@ -263,6 +265,11 @@ cleanReload config blockId assoc li@LiveInstr { liveInstr = RELOAD slot (RegWith
                 accBlockReloadsSlot blockId slot
 
                 return  (assoc', Just li)
+
+        where
+                -- A reg associated with a vector's slot may hold only the lowest
+                -- lane, reloaded or moved at a scalar's format.
+                scalar = not (isVecFormat fmt)
 
 cleanReload _ _ _ _
         = panic "RegSpillClean.cleanReload: unhandled instr"

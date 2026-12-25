@@ -53,6 +53,7 @@ test('T25030', [when(arch('i386'), expect_broken_for(25498, ['optllvm']))], make
 
 test('T25658', [], compile_and_run, ['']) # #25658 is a bug with SSE2 code generation
 test('T25659', [], compile_and_run, [''])
+test('vector_reload_graph', [], compile_and_run, ['-fregs-graph'])
 
 # This test case uses SIMD instructions, even though the bug isn't in any way
 # tied to SIMD registers. It's useful to include it in this file so that
