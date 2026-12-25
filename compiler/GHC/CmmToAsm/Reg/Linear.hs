@@ -312,14 +312,15 @@ processBlock (BasicBlock id instrs)
         ctx@RA_Context { rc_info = info, rc_initFree = init_free } <- getContextR
         let -- what the first jump here recorded, and nothing where no jump here
             -- has been allocated
-            !assig = fromMaybe emptyAssignment
-                               (lookupBlockAssignment id bassig)
+            !(delta, assig) = fromMaybe (0, emptyAssignment)
+                                        (lookupBlockAssignment id bassig)
             live = mapFindWithDefault emptyUniqSet id (li_regs info)
             dests = mapFindWithDefault [] id (li_targets info)
             -- the recorded assignments of the jump targets, in the jumps' order
-            locs = mapMaybe (`lookupBlockAssignment` bassig) dests
+            locs = mapMaybe (fmap snd . (`lookupBlockAssignment` bassig)) dests
         modify $ \s -> s
-          { ra_assig    = assig
+          { ra_delta    = delta
+          , ra_assig    = assig
             -- The free registers are those that hold nothing live into the
             -- block, every real register live into it being in li_regs. Those
             -- free at the first jump here would lack a real register that only

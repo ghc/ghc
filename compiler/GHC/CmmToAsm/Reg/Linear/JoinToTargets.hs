@@ -79,7 +79,7 @@ joinToTarget dest = do
         block_assig     <- getBlockAssigR
         assig           <- getAssigR
         case lookupBlockAssignment dest block_assig of
-          Just dest_assig
+          Just (_, dest_assig)
             | dest_assig `holdsIn` assig -> return []
             | otherwise -> fixupInstrs assig dest_assig
           Nothing         -> do

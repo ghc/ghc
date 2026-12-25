@@ -121,11 +121,11 @@ modifyAssigR f = modify $ \s -> s{ra_assig = f (ra_assig s)}
 getBlockAssigR :: RegM BlockAssignment
 getBlockAssigR = state $ \s@RA_State{ra_blockassig = assig} -> (assig, s)
 
--- | Record what a block starts with: this assignment.
+-- | Record what a block starts with: this assignment and the current delta.
 recordBlockAssigR :: BlockId -> Assignment -> RegM ()
 recordBlockAssigR dest assig
-  = modify $ \s@RA_State{ra_blockassig = recorded} ->
-      s{ra_blockassig = updateBlockAssignment dest assig recorded}
+  = modify $ \s@RA_State{ra_delta = delta, ra_blockassig = recorded} ->
+      s{ra_blockassig = updateBlockAssignment dest delta assig recorded}
 
 getContextR :: RegM RA_Context
 getContextR = state $ \s@RA_State{ra_context = ctx} -> (ctx, s)

@@ -41,28 +41,30 @@ import GHC.Cmm.BlockId
 import GHC.Cmm.Dataflow.Label
 import GHC.CmmToAsm.Format
 
--- | Used to store the register assignment on entry to a basic block.
+-- | Used to store the register assignment on entry to a basic block, with the
+--      stack delta there, which can differ from 0 for a block split off in
+--      a C call's set-up.
 --      We use this to handle join points, where multiple branch instructions
 --      target a particular label. We have to insert fixup code to make
 --      the register assignments from the different sources match up.
 --
 data BlockAssignment
-        = BlockAssignment { blockMap :: !(BlockMap Assignment)
+        = BlockAssignment { blockMap :: !(BlockMap (Int, Assignment))
                           , firstUsed :: !(RegMap RealRegUsage) }
 
--- | Find the assignment for a specific BlockId.
-lookupBlockAssignment :: BlockId -> BlockAssignment -> Maybe Assignment
+-- | Find the stack delta and the assignment for a specific BlockId.
+lookupBlockAssignment :: BlockId -> BlockAssignment -> Maybe (Int, Assignment)
 lookupBlockAssignment bid ba = mapLookup bid (blockMap ba)
 
 -- | An initial empty 'BlockAssignment'
 emptyBlockAssignment :: BlockAssignment
 emptyBlockAssignment = BlockAssignment mapEmpty emptyRegMap
 
--- | Add the assignment of a specific block.
-updateBlockAssignment :: BlockId -> Assignment -> BlockAssignment
+-- | Add the stack delta and the assignment of a specific block.
+updateBlockAssignment :: BlockId -> Int -> Assignment -> BlockAssignment
                       -> BlockAssignment
-updateBlockAssignment dest assig (BlockAssignment blocks first)
-  = BlockAssignment (mapInsert dest assig blocks)
+updateBlockAssignment dest delta assig (BlockAssignment blocks first)
+  = BlockAssignment (mapInsert dest (delta, assig) blocks)
                     -- a vreg keeps the register it was first recorded in:
                     -- Note [The first jump into a block fixes its entry
                     -- assignment] in GHC.CmmToAsm.Reg.Linear.JoinToTargets
