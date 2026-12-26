@@ -321,3 +321,12 @@ test('JumpTableTailCalls', normal, compile_and_run, ['-O2'])
 test('StackLayoutSharedCall', extra_ways(['optasm']), compile_and_run,
      ['-O1'])
 
+# The stack of a recursion through an evaluation in a loop with a frame
+test('StackLayoutLoopDepth',
+     [js_skip, only_ways(['normal']), extra_run_opts('+RTS -K5m -RTS')],
+     compile_and_run, ['-O1'])
+
+# The stack of recursions behind a loop with a frame
+test('StackLayoutDepthBehind',
+     [js_skip, only_ways(['normal']), extra_run_opts('+RTS -K2m -RTS')],
+     compile_and_run, ['-O1'])

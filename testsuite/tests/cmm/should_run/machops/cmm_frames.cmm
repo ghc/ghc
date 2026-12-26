@@ -4,7 +4,8 @@
 // (GHC.Cmm.LayoutStack). No variable may be taken to be in a slot that a push
 // or a reserve has written over (procMiddle), or get one among its words
 // (allocate), also where a branch sets up the frame of a call (contInfo). And
-// no frame may be set up ahead of the stack check that makes room for it. The
+// no frame may be set up ahead of the stack check that makes room for it, so
+// that a loop gets none in hand-written Cmm (Note [Frames of loops]). The
 // result has a bit for each call in test that returns something else than it
 // should.
 

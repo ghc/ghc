@@ -16,6 +16,7 @@ import GHC.Cmm
 import GHC.Cmm.Info
 import GHC.Cmm.BlockId
 import GHC.Cmm.Config
+import GHC.Cmm.CLabel ( hasHaskellName )
 import GHC.Cmm.Utils
 import GHC.Cmm.Graph
 import GHC.Cmm.Liveness
@@ -28,6 +29,7 @@ import GHC.Cmm.Dataflow.Label
 import GHC.Data.Maybe
 import GHC.Data.Graph.Directed ( Node(..), SCC(..)
                                , stronglyConnCompFromEdgedVerticesUniq )
+import GHC.Types.Name.Set ( NameSet, elemNameSet )
 import GHC.Types.Unique.FM
 import GHC.Types.Unique.Set
   ( differenceUniqueSet
@@ -42,6 +44,7 @@ import GHC.Utils.Outputable hiding ( isEmpty )
 import GHC.Utils.Panic
 import Control.Monad.Fix
 import Data.Array as Array
+import Data.List ( partition )
 import Data.List.NonEmpty ( NonEmpty (..) )
 
 {- Note [Stack Layout]
@@ -78,7 +81,8 @@ Pass 1:
  - We traverse blocks in reverse postorder DFS; that is, we visit at
    least one predecessor of a block before the block itself.  The
    stack layout flowing from the predecessor of the block will
-   determine the stack layout on entry to the block.
+   determine the stack layout on entry to the block, together with what
+   the loop needs where the block is a loop's head: see Note [Frames of loops].
 
  - We maintain a data structure
 
@@ -245,9 +249,11 @@ instance Outputable StackMap where
      text "sm_regs = " <> pprUFM sm_regs ppr
 
 
-cmmLayoutStack :: CmmConfig -> ProcPointSet -> ByteOff -> CmmGraph
+cmmLayoutStack :: CmmConfig -> NameSet -> Bool -> ProcPointSet
+               -> ByteOff
+               -> CmmGraph
                -> UniqDSM (CmmGraph, LabelMap StackMap)
-cmmLayoutStack cfg procpoints entry_args
+cmmLayoutStack cfg recursion by_thunk procpoints entry_args
                graph@(CmmGraph { g_entry = entry })
   = do
     -- We need liveness info. Dead assignments are removed later
@@ -273,8 +279,14 @@ cmmLayoutStack cfg procpoints entry_args
         -- the blocks by label, and the cold ones
         blockmap = toBlockMap graph
         cold = unlikelyOnlyBlocks entry blockmap
+        -- a non-tail call that leads back to this procedure by known calls
+        recCall :: CmmNode O C -> Bool
+        recCall CmmCall{ cml_target = CmmLit (CmmLabel lbl), cml_cont = Just _ }
+                  = maybe False (`elemNameSet` recursion) (hasHaskellName lbl)
+        recCall _ = False
         -- the loops, a GC call's left out, looked for only where a block
         -- branches to one no later in reverse postorder
+        loops = nestOf (const True)
         nestOf ok | back_edge = loopNest [ b | b <- blocks, let l = entryLabel b
                                              , not (l `setMember` cold), ok l ]
                   | otherwise = []
@@ -284,6 +296,14 @@ cmmLayoutStack cfg procpoints entry_args
                            (successors (lastNode b))
             , setInsert l later )
           where l = entryLabel b
+        -- See Note [Frames of loops]
+        (frames, keeps)
+          | cmmFromStg cfg = loopFrames platform recCall by_thunk ahead
+                                        evaluation procpoints
+                                        liveness regTable loops
+          | otherwise      = (mapEmpty, setEmpty)
+        -- the return point of the evaluation that a block ends in
+        evaluation l = snd <$> mapLookup l diamonds
         diamonds | cmmFromStg cfg = diamondsOf procpoints blockmap blocks
                  | otherwise      = mapEmpty
         across_inner = acrossInner platform liveness conts $
@@ -298,16 +318,22 @@ cmmLayoutStack cfg procpoints entry_args
           = (two, one `differenceUniqueSet` atMiddle platform b mapEmpty)
           | otherwise = (two, emptyLRegSet)
           where (one, two) = needed l
+        ahead  = fst . needed
         needed = neededAhead platform warmCall liveness blocks
         warmCall n = case n of
           CmmCall{ cml_cont = Just k } -> not (k `setMember` cold)
           CmmForeignCall{ succ = k }   -> not (k `setMember` cold)
           _                            -> False
+        -- what a later call needs too, for the slot order of a recursive one
+        -- where the procedure loops (allocate)
+        laterOf n | notNull loops, recCall n
+                  = unionsLRegSet (map ahead (successors n))
+                  | otherwise = emptyLRegSet
 
     (final_stackmaps, _final_high_sp, new_blocks, bodies) <-
         mfix $ \ ~(rec_stackmaps, rec_high_sp, _new_blocks, _bodies) ->
-            layout cfg across_inner shared diamonds
-                   procpoints liveness entry entry_args regTable
+            layout cfg across_inner shared laterOf diamonds
+                   procpoints liveness entry entry_args regTable frames keeps
                    rec_stackmaps rec_high_sp blocks
     let -- what each body reloads itself
         slotted = mapFilter (not . isNullUFM . sm_regs) $ mapFromList
@@ -338,6 +364,7 @@ cmmLayoutStack cfg procpoints entry_args
 layout :: CmmConfig
        -> (BlockId -> Maybe LRegSet)    -- acrossInner
        -> (BlockId -> (LRegSet, LRegSet)) -- what to store before a tag test
+       -> (CmmNode O C -> LRegSet)      -- what a later call needs too
        -> LabelMap (BlockId, BlockId)   -- diamondsOf
        -> LabelSet                      -- proc points
        -> LabelMap CmmLocalLive         -- liveness
@@ -345,6 +372,10 @@ layout :: CmmConfig
        -> ByteOff                       -- stack args on entry
        -> UniqFM LocalReg LocalReg      -- the variables live on entry to
                                         -- a proc point, by unique
+       -> LabelMap (LRegSet, Maybe (ByteOff, LRegSet))
+                                        -- loop heads' variables and frames
+       -> LabelSet                      -- continuations whose frames keep
+                                        -- the stack's depth
 
        -> LabelMap StackMap             -- [final] stack maps
        -> ByteOff                       -- [final] Sp high water mark
@@ -358,8 +389,8 @@ layout :: CmmConfig
           , LabelMap SplitBody          -- [out] bodies split off continuations
           )
 
-layout cfg across_inner shared diamonds procpoints liveness
-       entry entry_args regTable final_stackmaps final_sp_high
+layout cfg across_inner shared laterOf diamonds procpoints liveness
+       entry entry_args regTable frames keeps final_stackmaps final_sp_high
        blocks
   = go blocks init_stackmap entry_args [] mapEmpty
   where
@@ -414,8 +445,8 @@ layout cfg across_inner shared diamonds procpoints liveness
        --     each of the successor blocks.  See handleLastNode for
        --     details.
        (middle1, sp_off, last1, fixup_blocks, out, new_bodies)
-           <- handleLastNode cfg procpoints liveness cont_info
-                             regTable shared across_inner
+           <- handleLastNode cfg procpoints liveness cont_info frames keeps
+                             regTable shared (laterOf last0) across_inner
                              (mapLookup entry_lbl diamonds) bodies
                              acc_stackmaps stack1 tscope last0
 
@@ -525,6 +556,114 @@ unlikelyOnlyBlocks entry blockmap
 storedReg :: CmmNode O O -> Maybe LocalReg
 storedReg (CmmStore _ (CmmReg (CmmLocal r)) _) = Just r
 storedReg _                                    = Nothing
+
+{- Note [Frames of loops]
+~~~~~~~~~~~~~~~~~~~~~~~~~
+A block takes the stack map of the first of its predecessors that layout visits,
+and every later edge into it gets a fixup making the stack look the same. For
+a loop's head that first edge is the one into the loop. So a variable in a slot
+there that the loop assigns would be stored on every turn (#27991), and a call
+that returns into the loop would push its frame on every turn and the turn's end
+pop it, storing each time what the loop never changes.
+
+So a loop's head takes from that edge only the slots of variables that no block
+of the loop assigns (but for the blocks that only unlikely branches reach, which
+count as outside: the fixup of an edge back from one stores what it assigned),
+and where a call returns into the loop, the edge sets a frame up for the whole
+loop (handleBranch): it saves all such variables live at the head, and moves Sp
+as deep as the largest frame of the loop's return points needs. What the calls
+behind the loop need of these variables has the oldest of the slots that
+the edge fills, so that the frames of those calls can be trimmed.
+The return points keep that depth, as a diamond's does (Note [Diamond frames
+keep their depth]). The variables saved are live in all of the loop, so each
+of its calls needs them in a slot. The edge into a loop in a loop saves what
+only the inner one leaves alone, in free slots of the outer frame where there
+is one.
+
+But a call of the loop can lead back to it through a thunk or an unknown
+function, and each level of that recursion then holds the frame of the call. So
+the frame is trimmed, at the price of two moves of Sp (callDepth),
+  - where Sp is more than twice as deep as this frame needs. Otherwise nested
+    lazy filters over records, with a call on a rare path that all fields
+    of a record are live across, used four times the stack.
+  - at any depth for the evaluation at the loop's head, where a thunk
+    of the CmmGroup calls the procedure. In filter that thunk is the lazy rest
+    of the result, and the evaluation is of the list that the loop consumes,
+    so that nested filters lead from one such evaluation to the next.
+    In nofib's primes, 1000 filters deep, a word more a level had nearly
+    every element cross the end of a stack chunk.
+
+Saving any variables live at the head, at any depth, would be right, since
+every later edge into it is fixed up; which loops get a frame is a matter
+of speed. It costs a loop of no turn an Sp move at its entry and one at its
+exit, and the stores. So none is set up
+  - for return points reached only through unlikely branches: the GC call
+    of a heap check returns into many a loop that makes no other call.
+  - where the loop makes a non-tail call that leads back to its procedure,
+    at once or by known calls of others of the CmmGroup: it turns about once
+    an entry (nofib's tak, a self tail call around calls of itself). But where
+    the head itself sets up a diamond's frame (Note [diamond proc point]), as
+    a loop over a list does, one before the loop costs nothing. The frame of
+    the recursive call is trimmed there, or each level of the recursion would
+    hold the loop's depth, a stack the GC then scans (containers' folds over
+    a line-shaped tree, a procedure for the node and one for its children).
+    A call of a local function that does not call back is no such call: vector's
+    nextPermutationBijective makes two in every turn of its benchmark's loop.
+  - where the head is a proc point: always so, for a loop with a return point,
+    where proc points are split.
+  - in hand-written Cmm: a stack check in the loop or behind it would read
+    as passed, the frame being set up before it, and a push or a reserve can lie
+    around the head. A procedure made from STG starts with its stack check.
+-}
+
+-- | For each loop, by its head, the variables live there that the loop assigns
+-- nowhere and, where the edge into it sets a frame up, the size of the largest
+-- frame in the loop and what the calls behind the loop need; and the return
+-- points that callDepth keeps deep. Given which calls recur, whether a thunk
+-- of the CmmGroup calls the procedure, what the calls from a block on need and,
+-- for a block that sets up a diamond's frame, the return point of its call. See
+-- Note [Frames of loops].
+loopFrames :: Platform -> (CmmNode O C -> Bool) -> Bool -> (BlockId -> LRegSet)
+           -> (BlockId -> Maybe BlockId)
+           -> ProcPointSet -> LabelMap CmmLocalLive -> UniqFM LocalReg LocalReg
+           -> [[CmmBlock]]
+           -> (LabelMap (LRegSet, Maybe (ByteOff, LRegSet)), LabelSet)
+loopFrames platform recCall by_thunk ahead evaluation procpoints liveness
+           regTable loops
+  = ( mapFromList [ (h, (kept, size)) | (h, kept, size, _) <- found ]
+    , setFromList [ k | (_, _, Just _, ks) <- found, k <- ks ] )
+  where
+    -- the evaluations at the loops' heads, where a thunk can lead back to them
+    at_heads = setFromList [ k | by_thunk, b : _ <- loops
+                               , Just k <- [evaluation (entryLabel b)] ]
+    found =
+      [ ( h
+        , kept
+        , if notNull conts && (null deeper || isJust (evaluation h))
+            then Just (largest, behind) else Nothing
+        , [ k | k <- conts, k `notElem` deeper
+              , not (k `setMember` at_heads) ] )
+      | loop <- loops
+      , h : ls <- [map entryLabel loop]
+      , not (h `setMember` procpoints)
+      , let kept   = live h `differenceUniqueSet`
+                       foldr (foldBlockNodesF defd) emptyLRegSet loop
+            conts  = filter (`setMember` procpoints) ls
+            deeper = [ k | b <- loop, let n = lastNode b, recCall n
+                         , k <- successors n ]
+            -- what the calls behind the loop need
+            behind = unionsLRegSet
+              [ ahead s | b <- loop, s <- successors (lastNode b)
+                        , not (s `setMember` inside) ]
+            inside = setFromList (h : ls) :: LabelSet
+            largest = platformWordSizeInBytes platform + foldl' max 0
+              [ sum [ localRegBytes platform r
+                    | u <- elemsLRegSet (live c)
+                    , Just r <- [lookupUFM_Directly regTable u] ]
+              | c <- conts ] ]
+    live l = liveOnEntry "loopFrames" liveness l
+    defd :: CmmNode e x -> LRegSet -> LRegSet
+    defd n s = foldLocalRegsDefd platform (flip insertLRegSet) s n
 
 -- -----------------------------------------------------------------------------
 
@@ -647,9 +786,9 @@ data SplitBody = SplitBody
 
 handleLastNode
    :: CmmConfig -> ProcPointSet -> LabelMap CmmLocalLive
-   -> LabelMap ContInfo
-   -> UniqFM LocalReg LocalReg
-   -> (BlockId -> (LRegSet, LRegSet))
+   -> LabelMap ContInfo -> LabelMap (LRegSet, Maybe (ByteOff, LRegSet))
+   -> LabelSet -> UniqFM LocalReg LocalReg
+   -> (BlockId -> (LRegSet, LRegSet)) -> LRegSet
    -> (BlockId -> Maybe LRegSet)
    -> Maybe (BlockId, BlockId)
    -> LabelMap SplitBody -> LabelMap StackMap -> StackMap -> CmmTickScope
@@ -663,8 +802,8 @@ handleLastNode
       , LabelMap SplitBody -- the body split off here, by its continuation
       )
 
-handleLastNode cfg procpoints liveness cont_info regTable shared
-               across_inner diamond bodies stackmaps
+handleLastNode cfg procpoints liveness cont_info frames keeps regTable shared
+               later across_inner diamond bodies stackmaps
                stack0@StackMap { sm_sp = sp0 } tscp last
   = case last of
       --  At each return / tail call,
@@ -704,20 +843,26 @@ handleLastNode cfg procpoints liveness cont_info regTable shared
          , mapSingleton lbl cont_stack
          , mapEmpty )
       where
-         (assignments, cont_stack) = prepareStack lbl
+         (assignments, cont_stack) = prepareStack (callDepth lbl) lbl
                                                   cml_ret_args cml_ret_off
 
-     prepareStack lbl cml_ret_args cml_ret_off
+     -- How deep the frame of a call that returns to l is, given the depth that
+     -- it needs: see Note [Frames of loops]
+     callDepth l sp | l `setMember` keeps, sp0 <= 2 * sp = max sp0 sp
+                    | otherwise                          = sp
+
+     prepareStack depth lbl cml_ret_args cml_ret_off
        | Just cont_stack <- mapLookup lbl stackmaps
              -- If we have already seen this continuation before, then
              -- we just have to make the stack look the same:
        = (fixupStack stack0 cont_stack, cont_stack)
              -- Otherwise, we have to allocate the stack frame
        | otherwise
-       = (save_assignments, new_cont_stack)
+       = ( save_assignments
+         , new_cont_stack { sm_sp = depth (sm_sp new_cont_stack) } )
        where
         (new_cont_stack, save_assignments)
-           = setupStackFrame platform lbl liveness
+           = setupStackFrame platform later lbl liveness
                              regTable cml_ret_off cml_ret_args stack0
 
 
@@ -743,7 +888,7 @@ handleLastNode cfg procpoints liveness cont_info regTable shared
 
        | Just (c, l) <- diamond
        , let !(ContInfo cont_args ret_off) = contInfo l
-             (assigs, cont_stack) = prepareStack l cont_args ret_off
+             (assigs, cont_stack) = prepareStack id l cont_args ret_off
        = do
          let -- See Note [Tagged path skips the stores]
              lazy_regs | whole = []
@@ -760,7 +905,8 @@ handleLastNode cfg procpoints liveness cont_info regTable shared
              -- See Note [Diamond frames keep their depth]
              (test_sp, call_sp)
                | whole     = (sm_sp cont_stack, sm_sp cont_stack)
-               | otherwise = (max sp0 (sm_sp cont_stack), sm_sp cont_stack)
+               | otherwise = ( max sp0 (sm_sp cont_stack)
+                             , callDepth l (sm_sp cont_stack) )
              -- the frame without them: the call's block stores them
              test_stack = cont_stack
                { sm_sp = test_sp
@@ -816,18 +962,31 @@ handleLastNode cfg procpoints liveness cont_info regTable shared
         --       on the stack.
         | l `setMember` procpoints
         = let !(ContInfo cont_args ret_off) = contInfo l
-          in uncurry fixup (setupStackFrame platform l liveness regTable
-                                            ret_off cont_args stack0)
+          in uncurry fixup (setupStackFrame platform emptyLRegSet l
+                              liveness regTable ret_off cont_args stack0)
 
-        --   (c) otherwise, the current StackMap is the StackMap for
+        --   (c) if it is a loop's head, save the loop's invariants and move
+        --       Sp to where the loop's calls need it: Note [Frames of loops].
+        | Just (saved, Just (size, behind)) <- mapLookup l frames
+        = let ret_off = sm_ret_off stack0
+              (stack2, assigs) = allocate platform behind ret_off
+                                          regTable saved stack0
+              -- with a word for the return address beyond the variables
+          in fixup stack2 { sm_sp = sp0 `max` (ret_off + size)
+                                      `max` plusW platform (sm_sp stack2) 1 }
+                   assigs
+
+        --   (d) otherwise, the current StackMap is the StackMap for
         --       the continuation.  But we must remember to remove any
         --       variables from the StackMap that are *not* live at
         --       the destination, because this StackMap might be used
-        --       by fixupStack if this is a join point.
+        --       by fixupStack if this is a join point; and where that is
+        --       a loop's head, any that the loop assigns.
         | otherwise = return (l, l, stack1, [])
         where live = mapFindWithDefault (panic "handleBranch") l liveness
-              stack1 = stack0 { sm_regs = filterUFM is_live (sm_regs stack0) }
-              is_live (r,_) = r `elemLRegSet` live
+              kept = maybe live fst (mapLookup l frames)
+              stack1 = stack0 { sm_regs = filterUFM is_kept (sm_regs stack0) }
+              is_kept (r,_) = r `elemLRegSet` kept
               fixup stack2 assigs = do
                 (tmp_lbl, block) <- makeFixupBlock cfg sp0 l stack2 tscp assigs
                 return (l, tmp_lbl, stack2, block)
@@ -885,6 +1044,7 @@ liveOnEntry site liveness l = case mapLookup l liveness of
 
 setupStackFrame
              :: Platform
+             -> LRegSet                 -- @later@: see allocate
              -> BlockId                 -- label of continuation
              -> LabelMap CmmLocalLive   -- liveness
              -> UniqFM LocalReg LocalReg -- the live variables by unique
@@ -893,7 +1053,7 @@ setupStackFrame
              -> StackMap     -- current StackMap
              -> (StackMap, [CmmNode O O])
 
-setupStackFrame platform lbl liveness regTable updfr_off ret_args
+setupStackFrame platform later lbl liveness regTable updfr_off ret_args
                 stack0
   = (cont_stack, assignments)
   where
@@ -910,7 +1070,7 @@ setupStackFrame platform lbl liveness regTable updfr_off ret_args
 
       -- everything up to updfr_off is off-limits
       -- stack1 contains updfr_off, plus everything we need to save
-      (stack1, assignments) = allocate platform updfr_off regTable
+      (stack1, assignments) = allocate platform later updfr_off regTable
                                        live stack0
 
       -- And the Sp at the continuation is:
@@ -994,21 +1154,32 @@ diamondsOf procpoints blockmap blocks
 -- | Given a set of live registers and a StackMap, save all the registers
 -- on the stack and return the new StackMap and the assignments to do
 -- the saving.
-allocate :: Platform -> ByteOff
+--
+-- Those that a later call needs in a slot too (@later@) get the oldest free
+-- slots, so that the frame of that call, once the others have died, trims from
+-- the young end rather than keeping their slots as holes, which each level
+-- of a recursion through that call holds (containers' Data.Graph.dfs on a star).
+-- @later@ is given only for the frame of a recursive non-tail call in
+-- a procedure that loops, and for the frame of a loop.
+allocate :: Platform -> LRegSet -> ByteOff
          -> UniqFM LocalReg LocalReg -> CmmLocalLive -> StackMap
          -> (StackMap, [CmmNode O O])
-allocate platform ret_off tbl live
+allocate platform later ret_off tbl live
          stackmap@StackMap{ sm_sp = sp0, sm_regs = regs0 }
  =
    -- we only have to save regs that are not already in a slot of the frame,
-   -- in the order of their uniques (elemsLRegSet):
+   -- in the order of their uniques (elemsLRegSet) but for those in later:
    -- see Note [Unique Determinism and code generation].
    -- A slot below ret_off can lie in a pushed frame: in a .cmm file a branch
    -- from outside a push can lead to the block that a call in the push's body
    -- returns to.
-   let to_save =
+   let to_save = ordered (++)
                    [ expectJust (lookupUFM_Directly tbl u)
                    | u <- elemsLRegSet live, not (u `elemUFM_Directly` regs1) ]
+       ordered join xs
+         | nullLRegSet later = xs
+         | (needed, others) <- partition (`elemLRegSet` later) xs
+         = join needed others
        regs1   = filterUFM (\(r, off) -> r `elemLRegSet` live
                                && off - localRegBytes platform r >= ret_off)
                            regs0
@@ -1069,7 +1240,7 @@ allocate platform ret_off tbl live
 
        -- push any remaining live vars on the stack
        (push_sp, push_assigs, push_regs)
-          = foldr push (n, [], []) still_to_save
+          = foldr push (n, [], []) (ordered (flip (++)) still_to_save)
           where
               push r (n, assigs, regs)
                 = (n', assig : assigs, (r,(r,n')) : regs)
@@ -1447,14 +1618,17 @@ stay as holes.
 But the call can evaluate a thunk that leads back to such a frame, and then
 each level of the recursion holds the holes (nofib's multiplier, whose gates
 evaluate their inputs in frames holding a return address and a hole). So
-the frame that the call pushes is trimmed all the same. Where proc points are
-split, and L stays in one block, it is trimmed before the test, for both paths.
+the frame that the call pushes is trimmed all the same, in a loop with a frame
+only where that takes more than half of it or a thunk is likely to lead back
+(Note [Frames of loops]). Where proc points are split, and L stays in one block,
+it is trimmed before the test, for both paths.
 
 The info table of L then describes the trimmed frame. Each call returning to
 L moves Sp up to it, and L moves Sp back down to the depth that the test left
 before going on to its body (Note [Tagged path skips the reloads]), split off
 L even where it takes no variable in a register. The tagged path, jumping to
-the body, moves Sp nowhere. This costs an evaluation that calls two instructions.
+the body, moves Sp nowhere. This costs an evaluation that calls two instructions,
+hence the rule for a loop with a frame, such as one consuming a list.
 -}
 
 -- | The variables that a call needs in a slot on some path from a block, and
@@ -1493,8 +1667,8 @@ variable that two such calls need is stored before the test, so that they share
 the store (#3294's chain of evaluations). Calls on different paths do not count
 together, and a heap check's call to the collector not at all: counted so, they
 had a fold over a map store what it stored again before the next call. A path
-round a loop does not count its calls twice either: a loop
-would store in every turn what it leaves alone, whether or
+round a loop does not count its calls twice either: a loop without a frame (Note
+[Frames of loops]) would store in every turn what it leaves alone, whether or
 not the turn calls (nofib's solid).
 
 A variable that L's block does not read, but leaves in its slot for the call

@@ -174,6 +174,8 @@ test('T27799_nopred',
 # The same for a loop of one block, without optimisation
 x86_64_grep('T27799_oneblock', r'\b(jn?e)\b', '-ddump-asm', cmm_src, way='normal')
 
+x86_64_grep('StackLayoutTagLoop',
+            r'((?:addq|subq) \$-?\d+,%rbp|leaq -?\d+\(%rbp\),%rbp)')
 test('StackLayoutTwoArrays',
      [optasm_x86_64,
       multiline_grep_errmsg(r':\n\s*ucomisd 7\(%rbx\)')],
@@ -186,8 +188,18 @@ test('StackLayoutUnwindFirst',
      [only_ways(['normal']), unless(arch('x86_64'), skip),
       multiline_grep_errmsg(r'unwind Sp = Just Sp \+ 72;(?=( *// \w+)?\n\s*\w+::P64 = P64\[Sp \+ \d+\];)')],
      compile, ['-O0 -g -ddump-cmm-sp -dsuppress-all -dsuppress-uniques'])
+# Skipped on Windows and where code is position-independent by default, a label
+# being no immediate operand there
+x86_64_grep('StackLayoutCallLoop', r'(movq \$\.L\w+_info,-\d+\(%rbp\))', '-ddump-asm',
+            when(opsys('mingw32') or opsys('darwin') or opsys('openbsd'), skip))
+x86_64_grep('T27991', r'(movq %\w+,-?\d*\(%rbp\))')
+x86_64_grep('StackLayoutInnerLoop', r'(Sp = Sp [+-] \d+)', '-ddump-cmm-sp')
 test('StackLayoutEmptyRow',
      [optasm_x86_64,
       multiline_grep_errmsg(r'P64 = (P64\[Sp \+ \d+\];)(?=(?:\n\s+\w+::\w+ = \w+\[Sp \+ \d+\];)*\n\s+goto)')],
+     compile, ['-ddump-cmm-sp'])
+test('StackLayoutLoopStore',
+     [optasm_x86_64,
+      multiline_grep_errmsg(r'I64\[Sp \+ \d+\](?= = \w+::I64;\n\s+goto)')],
      compile, ['-ddump-cmm-sp'])
 test('T27915', normal, compile, ['-O'])

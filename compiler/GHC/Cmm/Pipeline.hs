@@ -12,6 +12,7 @@ import GHC.Cmm.CLabel
 import GHC.Cmm.Config
 import GHC.Cmm.ContFlowOpt
 import GHC.Cmm.CommonBlockElim
+import GHC.Cmm.Dataflow.Block
 import GHC.Cmm.Dataflow.Label
 import GHC.Cmm.Info.Build
 import GHC.Cmm.Lint
@@ -21,6 +22,11 @@ import GHC.Cmm.Sink
 import GHC.Cmm.Switch.Implement
 import GHC.Cmm.ThreadSanitizer
 
+import GHC.Data.Graph.Directed ( Node(..), SCC(..)
+                               , stronglyConnCompFromEdgedVerticesUniq )
+
+import GHC.Runtime.Heap.Layout ( isThunkRep )
+import GHC.Types.Name.Set ( NameSet, elemNameSet, mkNameSet, unionNameSets )
 import GHC.Types.Unique.Supply
 import GHC.Types.Unique.DSM
 
@@ -53,7 +59,30 @@ cmmPipeline logger cmm_config srtInfo prog dus0 = do
   let forceRes ((info, group), us) = info `seq` us `seq` foldr seq () group
   let platform = cmmPlatform cmm_config
   withTimingSilent logger (text "Cmm pipeline") forceRes $ do
-     (dus1, prog')  <- {-# SCC "tops" #-} mapAccumLM (cpsTop logger platform cmm_config) dus0 prog
+     let -- the cycles of known calls and jumps among the group's procedures, by
+         -- name, which a call's target has whether it is an info label or
+         -- an entry label. (A slow entry, which has no info table, has the name
+         -- of its function and jumps to it: no recursion.)
+         recursions =
+           [ mkNameSet ns
+           | CyclicSCC ns <- stronglyConnCompFromEdgedVerticesUniq
+               [ DigraphNode n n
+                   [ t | b <- toBlockList g
+                       , CmmCall{ cml_target = CmmLit (CmmLabel lbl) } <-
+                           [lastNode b]
+                       , Just t <- [hasHaskellName lbl] ]
+               | CmmProc h l _ g <- prog, not (mapNull (info_tbls h))
+               , Just n <- [hasHaskellName l] ] ]
+         -- the procedures that a thunk of the group calls, by name: see Note
+         -- [Frames of loops] in GHC.Cmm.LayoutStack
+         reentered = mkNameSet
+           [ t | CmmProc h _ _ g <- prog
+               , Just info <- [mapLookup (g_entry g) (info_tbls h)]
+               , isThunkRep (cit_rep info)
+               , b <- toBlockList g
+               , CmmCall{ cml_target = CmmLit (CmmLabel lbl) } <- [lastNode b]
+               , Just t <- [hasHaskellName lbl] ]
+     (dus1, prog')  <- {-# SCC "tops" #-} mapAccumLM (cpsTop logger platform cmm_config recursions reentered) dus0 prog
      let (procs, data_) = partitionWith id prog'
      (srtInfo, dus, cmms) <- {-# SCC "doSRTs" #-} doSRTs cmm_config srtInfo dus1 procs data_
      dumpWith logger Opt_D_dump_cmm_cps "Post CPS Cmm" FormatCMM (pdoc platform cmms)
@@ -68,10 +97,12 @@ cmmPipeline logger cmm_config srtInfo prog dus0 = do
 --     [SRTs].
 --
 --   - in the case of a `CmmData`, the unmodified 'CmmDecl' and a 'CAFSet' containing
-cpsTop :: Logger -> Platform -> CmmConfig -> DUniqSupply -> CmmDecl -> IO (DUniqSupply, Either (CAFEnv, [CmmDecl]) (CAFSet, CmmDataDecl))
-cpsTop _logger platform _ dus (CmmData section statics) =
+cpsTop :: Logger -> Platform -> CmmConfig
+       -> [NameSet] -> NameSet
+       -> DUniqSupply -> CmmDecl -> IO (DUniqSupply, Either (CAFEnv, [CmmDecl]) (CAFSet, CmmDataDecl))
+cpsTop _logger platform _ _ _ dus (CmmData section statics) =
   return (dus, Right (cafAnalData platform statics, CmmData section statics))
-cpsTop logger platform cfg dus proc =
+cpsTop logger platform cfg recursions reentered dus proc =
     do
       ----------- Control-flow optimisations ----------------------------------
 
@@ -130,10 +161,15 @@ cpsTop logger platform cfg dus proc =
               return (call_pps, dus)
 
       ----------- Layout the stack and manifest Sp ----------------------------
+      let recursion = unionNameSets
+            [ ns | Just n <- [hasHaskellName l]
+                 , ns <- recursions, n `elemNameSet` ns ]
+          by_thunk = any (`elemNameSet` reentered) (hasHaskellName l)
       ((g, stackmaps), dus) <- pure $
          {-# SCC "layoutStack" #-}
          if do_layout
-            then runUniqueDSM dus $ cmmLayoutStack cfg proc_points entry_off g
+            then runUniqueDSM dus $
+                   cmmLayoutStack cfg recursion by_thunk proc_points entry_off g
             else ((g, mapEmpty), dus)
       dump Opt_D_dump_cmm_sp "Layout Stack" l g
 
