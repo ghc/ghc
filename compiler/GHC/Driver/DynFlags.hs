@@ -1293,7 +1293,6 @@ optLevelFlags -- see Note [Documenting optimisation flags]
     , ([1,2],   Opt_FullLaziness)
     , ([1,2],   Opt_IgnoreAsserts)
     , ([1,2],   Opt_Loopification)
-    , ([1,2],   Opt_CfgBlocklayout)      -- Experimental
     , ([1,2],   Opt_AsmCopySmallBlocks)
 
     , ([1,2],   Opt_Specialise)

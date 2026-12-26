@@ -2570,7 +2570,8 @@ fFlagsDeps = [
   flagSpec "liberate-case"                    Opt_LiberateCase,
   flagHiddenSpec "llvm-fill-undef-with-garbage" Opt_LlvmFillUndefWithGarbage,
   flagSpec "loopification"                    Opt_Loopification,
-  flagSpec "block-layout-cfg"                 Opt_CfgBlocklayout,
+  depFlagSpec "block-layout-cfg"              Opt_CfgBlocklayout
+      "it has no effect any more",
   depFlagSpec "block-layout-weightless"       Opt_WeightlessBlocklayout
       "it has no effect",
   flagSpec "omit-interface-pragmas"           Opt_OmitInterfacePragmas,

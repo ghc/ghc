@@ -694,7 +694,7 @@ data GeneralFlag
    | Opt_DmdTxDictSel              -- ^ deprecated, no effect and behaviour is now default.
                                    -- Allowed switching of a special demand transformer for dictionary selectors
    | Opt_Loopification             -- See Note [Self-recursive tail calls]
-   | Opt_CfgBlocklayout            -- ^ Allow the copies of Opt_AsmCopySmallBlocks.
+   | Opt_CfgBlocklayout            -- ^ Deprecated, has no effect.
    | Opt_WeightlessBlocklayout     -- ^ Deprecated, has no effect.
    | Opt_CprAnal
    | Opt_WorkerWrapper
@@ -968,7 +968,6 @@ optimisationFlags = EnumSet.fromList
    , Opt_FunToThunk
    , Opt_DmdTxDictSel
    , Opt_Loopification
-   , Opt_CfgBlocklayout
    , Opt_CprAnal
    , Opt_WorkerWrapper
    , Opt_WorkerWrapperUnlift
