@@ -174,9 +174,20 @@ test('T27799_nopred',
 # The same for a loop of one block, without optimisation
 x86_64_grep('T27799_oneblock', r'\b(jn?e)\b', '-ddump-asm', cmm_src, way='normal')
 
+test('StackLayoutTwoArrays',
+     [optasm_x86_64,
+      multiline_grep_errmsg(r':\n\s*ucomisd 7\(%rbx\)')],
+     compile, ['-ddump-asm'])
+# The one store of a variable that a call needs after a tag test, whichever way
+# the test goes
+x86_64_grep('StackLayoutStoreOnce', r'(I64\[Sp [+-] \d+\]) = \w+::I64', '-ddump-cmm-sp')
 # A compiler built with assertions ends the lines of the dump with comments
 test('StackLayoutUnwindFirst',
      [only_ways(['normal']), unless(arch('x86_64'), skip),
       multiline_grep_errmsg(r'unwind Sp = Just Sp \+ 72;(?=( *// \w+)?\n\s*\w+::P64 = P64\[Sp \+ \d+\];)')],
      compile, ['-O0 -g -ddump-cmm-sp -dsuppress-all -dsuppress-uniques'])
+test('StackLayoutEmptyRow',
+     [optasm_x86_64,
+      multiline_grep_errmsg(r'P64 = (P64\[Sp \+ \d+\];)(?=(?:\n\s+\w+::\w+ = \w+\[Sp \+ \d+\];)*\n\s+goto)')],
+     compile, ['-ddump-cmm-sp'])
 test('T27915', normal, compile, ['-O'])

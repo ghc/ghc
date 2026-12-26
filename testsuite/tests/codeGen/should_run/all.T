@@ -316,3 +316,8 @@ test('StackLayoutSlowCall', normal, compile_and_run,
 
 test('JumpTableTailCalls', normal, compile_and_run, ['-O2'])
 
+# The frame of a call that two branches lead to, one of them past its return
+# point, as common block elimination makes
+test('StackLayoutSharedCall', extra_ways(['optasm']), compile_and_run,
+     ['-O1'])
+

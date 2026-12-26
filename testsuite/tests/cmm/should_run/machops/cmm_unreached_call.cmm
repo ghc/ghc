@@ -1,0 +1,23 @@
+#include "Cmm.h"
+
+// The second call is never reached, so its return point gets no SRT, though it
+// goes on to the same block as the first one's, in the same frame: a table that
+// refers to it does not link.
+
+uc_call (W_ x)
+{
+    call uc_next(x);
+    if (0) { call uc_next(x); }
+    return (x);
+}
+
+uc_next (W_ x)
+{
+    return (x + 1);
+}
+
+test (bits64 buffer)
+{
+    (W_ r) = call uc_call(1);
+    return (r);
+}

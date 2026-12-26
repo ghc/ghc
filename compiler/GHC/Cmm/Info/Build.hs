@@ -597,8 +597,21 @@ cafAnal
   -> CmmGraph
   -> CAFEnv
 cafAnal platform contLbls topLbl cmmGraph =
-  analyzeCmmBwd cafLattice
-    (cafTransfers platform contLbls (g_entry cmmGraph) topLbl) cmmGraph mapEmpty
+    analyzeCmmBwd cafLattice
+      (cafTransfers platform contLbls covers (g_entry cmmGraph) topLbl)
+      cmmGraph mapEmpty
+  where
+    -- The blocks that a continuation goes on to at once, referring to no CAF
+    -- itself, as the body that stack layout split off it: each with such
+    -- a continuation (contLbls has the entry too, whose table is not by its
+    -- label). Stack layout leaves no block that is not reached: such
+    -- a continuation would have no SRT.
+    covers = mapFromList
+      [ (s, l)
+      | l <- setElems (setDelete (g_entry cmmGraph) contLbls)
+      , Just (BlockCC _ middle (CmmBranch s)) <- [mapLookup l blocks]
+      , Set.null (foldNodesBwdOO (cafsInNode platform) middle Set.empty) ]
+    blocks = toBlockMap cmmGraph
 
 
 cafLattice :: DataflowLattice CAFSet
@@ -609,14 +622,15 @@ cafLattice = DataflowLattice Set.empty add
         in changedIf (Set.size new' > Set.size old) new'
 
 
-cafTransfers :: Platform -> LabelSet -> Label -> CLabel -> TransferFun CAFSet
-cafTransfers platform contLbls entry topLbl
+cafTransfers :: Platform -> LabelSet -> LabelMap Label -> Label -> CLabel
+             -> TransferFun CAFSet
+cafTransfers platform contLbls covers entry topLbl
   block@(BlockCC eNode middle xNode) fBase =
     let joined :: CAFSet
-        joined = cafsInNode xNode $! live'
+        joined = cafsInNode platform xNode $! live'
 
         result :: CAFSet
-        !result = foldNodesBwdOO cafsInNode middle joined
+        !result = foldNodesBwdOO (cafsInNode platform) middle joined
 
         facts :: [Set CAFfyLabel]
         facts = mapMaybe successorFact (successors xNode)
@@ -633,24 +647,14 @@ cafTransfers platform contLbls entry topLbl
           -- SRT for the continuation's info table
           | s `setMember` contLbls
           = Just (Set.singleton (mkCAFfyLabel platform (infoTblLbl s)))
+          -- A block that a continuation goes on to at once: the continuation's
+          -- SRT is this block's. So in a chain of evaluations, each of which
+          -- can be skipped, no set holds the CAFs of the rest of the chain
+          | Just c <- mapLookup s covers, c /= entryLabel block
+          = Just (Set.singleton (mkCAFfyLabel platform (infoTblLbl c)))
           -- Otherwise, takes the CAF references from the destination
           | otherwise
           = lookupFact s fBase
-
-        cafsInNode :: CmmNode e x -> CAFSet -> CAFSet
-        cafsInNode node set = foldExpDeep addCafExpr node set
-
-        addCafExpr :: CmmExpr -> Set CAFfyLabel -> Set CAFfyLabel
-        addCafExpr expr !set =
-          case expr of
-            CmmLit (CmmLabel c) ->
-              addCafLabel platform c set
-            CmmLit (CmmLabelOff c _) ->
-              addCafLabel platform c set
-            CmmLit (CmmLabelDiffOff c1 c2 _ _) ->
-              addCafLabel platform c1 $! addCafLabel platform c2 set
-            _ ->
-              set
     in
       srtTrace "cafTransfers" (text "block:"         <+> pdoc platform block $$
                                 text "contLbls:"     <+> ppr contLbls $$
@@ -659,6 +663,22 @@ cafTransfers platform contLbls entry topLbl
                                 text "cafs in exit:" <+> pdoc platform joined $$
                                 text "result:"       <+> pdoc platform result) $
         mapSingleton (entryLabel eNode) result
+
+-- | The set with the CAFs that a node refers to
+cafsInNode :: Platform -> CmmNode e x -> CAFSet -> CAFSet
+cafsInNode platform node set = foldExpDeep addCafExpr node set
+  where
+    addCafExpr :: CmmExpr -> Set CAFfyLabel -> Set CAFfyLabel
+    addCafExpr expr !set =
+      case expr of
+        CmmLit (CmmLabel c) ->
+          addCafLabel platform c set
+        CmmLit (CmmLabelOff c _) ->
+          addCafLabel platform c set
+        CmmLit (CmmLabelDiffOff c1 c2 _ _) ->
+          addCafLabel platform c1 $! addCafLabel platform c2 set
+        _ ->
+          set
 
 
 -- -----------------------------------------------------------------------------

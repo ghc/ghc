@@ -395,7 +395,8 @@ entryHeapCheck' is_fastf node arity args code
 -- altHeapCheck:
 -- If we have a return continuation,
 --   then if it is a canned GC pattern,
---           then we do mkJumpReturnsTo
+--           then we do mkJumpReturnsTo, or mkCallReturnsTo where the return
+--           address is not on the stack on every way there
 --           else we do a normal call to stg_gc_noregs
 --   else if it is a canned GC pattern,
 --           then generate the continuation and do mkCallReturnsTo
@@ -419,12 +420,12 @@ altOrNoEscapeHeapCheck checkYield regs code = do
         emitLabel lcont
         cannedGCReturnsTo checkYield False gc regs lret off code
 
-altHeapCheckReturnsTo :: [LocalReg] -> Label -> ByteOff -> FCode a -> FCode a
-altHeapCheckReturnsTo regs lret off code
+altHeapCheckReturnsTo :: Bool -> [LocalReg] -> Label -> ByteOff -> FCode a -> FCode a
+altHeapCheckReturnsTo on_stack regs lret off code
   = do platform <- getPlatform
        case cannedGCEntryPoint platform regs of
            Nothing -> genericGC False code
-           Just gc -> cannedGCReturnsTo False True gc regs lret off code
+           Just gc -> cannedGCReturnsTo False on_stack gc regs lret off code
 
 -- noEscapeHeapCheck is implemented identically to altHeapCheck (which
 -- is more efficient), but cannot be optimized away in the non-allocating

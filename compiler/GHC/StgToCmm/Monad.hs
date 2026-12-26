@@ -204,7 +204,9 @@ instance OutputableP Platform CgIdInfo where
 -- See Note [sharing continuations] below
 data ReturnKind
   = AssignedDirectly
-  | ReturnedTo BlockId ByteOff
+  | ReturnedTo Bool        -- the return address is on the stack on every
+                           -- way into the continuation
+               BlockId ByteOff
 
 -- Note [sharing continuations]
 -- ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -247,7 +249,9 @@ data ReturnKind
 -- We want the gc call in L4 to return to L1, and discard L6.  Note
 -- that not only can we share L1 and L6, but the assignment of the
 -- return address in L4 is unnecessary because the return address for
--- L1 is already on the stack.  We used to catch the sharing of L1 and
+-- L1 is already on the stack (but not where L1 is the continuation of an
+-- evaluation, which a tag test can jump to without the call: see
+-- emitEnter in GHC.StgToCmm.Expr).  We used to catch the sharing of L1 and
 -- L6 in the common-block-eliminator, but not the unnecessary return
 -- address assignment.
 --

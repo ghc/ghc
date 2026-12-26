@@ -196,7 +196,7 @@ fixpointRewrite
     -> LabelMap (Block node C C)
     -> FactBase f
     -> UniqDSM (LabelMap (Block node C C), FactBase f)
-fixpointRewrite dir lattice do_block entry blockmap = loop start blockmap
+fixpointRewrite dir lattice do_block entry blockmap = loop start mapEmpty
   where
     -- Sorting the blocks helps to minimize the number of times we need to
     -- process blocks. For instance, for forward analysis we want to look at
@@ -212,7 +212,7 @@ fixpointRewrite dir lattice do_block entry blockmap = loop start blockmap
 
     loop
         :: IntHeap                    -- Worklist, i.e., blocks to process
-        -> LabelMap (Block node C C)  -- Rewritten blocks.
+        -> LabelMap (Block node C C)  -- Rewritten blocks, the reached ones.
         -> FactBase f                 -- Current facts.
         -> UniqDSM (LabelMap (Block node C C), FactBase f)
     loop todo !blocks1 !fbase1
@@ -264,8 +264,8 @@ we'll propagate (x=4) to L4, and nuke the otherwise-good rewriting of L4.
   some useful debugging information.
 
 * All of this only applies for *forward* ixpoints.  For the backward
-  case we must treat every block as reachable; it might finish with a
-  'return', and therefore have no successors, for example.
+  case we treat every block that the entry reaches as reachable; it might
+  finish with a 'return', and therefore have no successors, for example.
 -}
 
 

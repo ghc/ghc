@@ -277,6 +277,9 @@ The rest of the code that depends on how often a block runs, at -O0 all of it,
 uses stand-ins. Once the estimate is computed in a Cmm pass, as Note [Static
 Branch Prediction] proposes, these could use it instead:
 
+ * GHC.Cmm.LayoutStack's unlikelyOnlyBlocks finds the blocks behind unlikely
+   branches alone.
+
  * pushedOut in GHC.CmmToAsm.Reg.Linear takes a block in a cyclic SCC to run
    more often than any outside.
 

@@ -26,16 +26,22 @@ import GHC.Cmm.Dataflow.Block
 import GHC.Cmm.Dataflow.Graph
 import GHC.Cmm.Dataflow.Label
 import GHC.Data.Maybe
+import GHC.Data.Graph.Directed ( Node(..), SCC(..)
+                               , stronglyConnCompFromEdgedVerticesUniq )
 import GHC.Types.Unique.FM
+import GHC.Types.Unique.Set
+  ( differenceUniqueSet
+  , filterUniqueSet
+  , intersectionUniqueSet
+  )
+import GHC.Cmm.LRegSet
 import GHC.Types.Unique.DSM
 import GHC.Utils.Misc
 
 import GHC.Utils.Outputable hiding ( isEmpty )
 import GHC.Utils.Panic
-import qualified Data.Set as Set
 import Control.Monad.Fix
 import Data.Array as Array
-import Data.List (nub)
 import Data.List.NonEmpty ( NonEmpty (..) )
 
 {- Note [Stack Layout]
@@ -116,7 +122,7 @@ Pass 1:
       see elimStackStores.
 
   - There is one important gotcha: sometimes we'll encounter a control
-    transfer to a block that we've already processed (a join point),
+    transfer to a block that already has a stack map (a join point),
     and in that case we might need to rearrange the stack to match
     what the block is expecting. (exactly the same as in linear-scan
     register allocation, except here we have the luxury of an infinite
@@ -139,8 +145,9 @@ Pass 2:
 - Calculate live registers, but taking into account that nothing is live at the
   entry to a proc point.
 
-- At each proc point and call continuation insert reloads of live registers from
-  the stack (they were saved by Pass 1).
+- At each proc point and call continuation, and at each body that Pass 1 split
+  off one, insert reloads of live registers from the stack (they were saved by
+  Pass 1).
 
 
 Note [Two pass approach]
@@ -245,30 +252,99 @@ cmmLayoutStack cfg procpoints entry_args
   = do
     -- We need liveness info. Dead assignments are removed later
     -- by the sinking pass.
-    let liveness = cmmLocalLiveness platform graph
+    let liveness = cmmLocalLivenessL (gen_killL platform) platform graph
         blocks   = revPostorder graph
         profile  = cmmProfile   cfg
         platform = profilePlatform profile
+        -- the variables live on entry to a proc point, by unique, for the
+        -- frames allocate sets up: each is defined in some block, none being
+        -- live on entry
+        regTable = foldl' (\m (BlockCC _ mid lst) ->
+                         foldNodesBwdOO def mid (def lst m)) emptyUFM blocks
+        def :: CmmNode e x -> UniqFM LocalReg LocalReg
+            -> UniqFM LocalReg LocalReg
+        def n m = foldLocalRegsDefd platform add m n
+        add m r | r `elemLRegSet` across = addToUFM m r r
+                | otherwise              = m
+        -- each proc point's liveness forced as the list is built, not a thunk
+        across = unionsLRegSet [ live | l <- setElems procpoints
+                                      , let !live = liveOnEntry "cmmLayoutStack"
+                                                                liveness l ]
+        -- the blocks by label, and the cold ones
+        blockmap = toBlockMap graph
+        cold = unlikelyOnlyBlocks entry blockmap
+        -- the loops, a GC call's left out, looked for only where a block
+        -- branches to one no later in reverse postorder
+        nestOf ok | back_edge = loopNest [ b | b <- blocks, let l = entryLabel b
+                                             , not (l `setMember` cold), ok l ]
+                  | otherwise = []
+        back_edge = fst (foldr edges (False, setEmpty) blocks)
+        edges b (found, later)
+          = ( found || any (\s -> not (s `setMember` later || l `setMember` cold))
+                           (successors (lastNode b))
+            , setInsert l later )
+          where l = entryLabel b
+        diamonds | cmmFromStg cfg = diamondsOf procpoints blockmap blocks
+                 | otherwise      = mapEmpty
+        across_inner = acrossInner platform liveness conts $
+                         nestOf (\l -> not (l `setMember` procpoints)
+                                         || l `setMember` conts)
+        conts = setFromList (map snd (mapElems diamonds))
+        -- what two more calls on one path from a continuation need in slots,
+        -- and what its block leaves there unread for the call that it ends in:
+        -- see Note [Tagged path skips the stores]
+        shared l
+          | Just b <- mapLookup l blockmap, warmCall (lastNode b)
+          = (two, one `differenceUniqueSet` atMiddle platform b mapEmpty)
+          | otherwise = (two, emptyLRegSet)
+          where (one, two) = needed l
+        needed = neededAhead platform warmCall liveness blocks
+        warmCall n = case n of
+          CmmCall{ cml_cont = Just k } -> not (k `setMember` cold)
+          CmmForeignCall{ succ = k }   -> not (k `setMember` cold)
+          _                            -> False
 
-    (final_stackmaps, _final_high_sp, new_blocks) <-
-          mfix $ \ ~(rec_stackmaps, rec_high_sp, _new_blocks) ->
-            layout cfg procpoints liveness entry entry_args
+    (final_stackmaps, _final_high_sp, new_blocks, bodies) <-
+        mfix $ \ ~(rec_stackmaps, rec_high_sp, _new_blocks, _bodies) ->
+            layout cfg across_inner shared diamonds
+                   procpoints liveness entry entry_args regTable
                    rec_stackmaps rec_high_sp blocks
-
-    blocks_with_reloads <-
-        insertReloadsAsNeeded cfg procpoints final_stackmaps entry new_blocks
-    new_blocks' <- mapM (lowerSafeForeignCall profile) blocks_with_reloads
-    return (ofBlockList entry new_blocks', final_stackmaps)
+    let -- what each body reloads itself
+        slotted = mapFilter (not . isNullUFM . sm_regs) $ mapFromList
+          [ (body_lbl b, sm { sm_regs = delListFromUFM (sm_regs sm)
+                                                       (body_regs b) })
+          | b <- mapElems bodies, let sm = body_map b ]
+    graph_with_reloads <-
+        insertReloadsAsNeeded cfg procpoints final_stackmaps slotted
+                              entry new_blocks
+    -- whether a block ends in a safe foreign call, Pass 2 changing no last node
+    let safe_call = any (\b -> case lastNode b of
+                                 CmmForeignCall{} -> True
+                                 _                -> False) new_blocks
+        blocks_with_reloads = toBlockList graph_with_reloads
+    new_blocks' <-
+        if safe_call
+          then mapM (lowerSafeForeignCall profile) blocks_with_reloads
+          else return blocks_with_reloads
+    let -- Pass 2's graph as it is where the lowering changes no block
+        graph | safe_call = ofBlockList entry new_blocks'
+              | otherwise = graph_with_reloads
+    return (graph, final_stackmaps)
 
 -- -----------------------------------------------------------------------------
 -- Pass 1
 -- -----------------------------------------------------------------------------
 
 layout :: CmmConfig
+       -> (BlockId -> Maybe LRegSet)    -- acrossInner
+       -> (BlockId -> (LRegSet, LRegSet)) -- what to store before a tag test
+       -> LabelMap (BlockId, BlockId)   -- diamondsOf
        -> LabelSet                      -- proc points
        -> LabelMap CmmLocalLive         -- liveness
        -> BlockId                       -- entry
        -> ByteOff                       -- stack args on entry
+       -> UniqFM LocalReg LocalReg      -- the variables live on entry to
+                                        -- a proc point, by unique
 
        -> LabelMap StackMap             -- [final] stack maps
        -> ByteOff                       -- [final] Sp high water mark
@@ -279,10 +355,13 @@ layout :: CmmConfig
           ( LabelMap StackMap           -- [out] stack maps
           , ByteOff                     -- [out] Sp high water mark
           , [CmmBlock]                  -- [out] new blocks
+          , LabelMap SplitBody          -- [out] bodies split off continuations
           )
 
-layout cfg procpoints liveness entry entry_args final_stackmaps final_sp_high blocks
-  = go blocks init_stackmap entry_args []
+layout cfg across_inner shared diamonds procpoints liveness
+       entry entry_args regTable final_stackmaps final_sp_high
+       blocks
+  = go blocks init_stackmap entry_args [] mapEmpty
   where
     (updfr, cont_info)  = collectContInfo blocks
 
@@ -297,15 +376,29 @@ layout cfg procpoints liveness entry entry_args final_stackmaps final_sp_high bl
        -> LabelMap StackMap
        -> StackLoc
        -> [CmmBlock]
-       -> UniqDSM (LabelMap StackMap, StackLoc, [CmmBlock])
-    go [] acc_stackmaps acc_hwm acc_blocks
-      = return (acc_stackmaps, acc_hwm, acc_blocks)
+       -> LabelMap SplitBody
+       -> UniqDSM ( LabelMap StackMap, StackLoc, [CmmBlock]
+                  , LabelMap SplitBody )
+    go [] acc_stackmaps acc_hwm acc_blocks bodies
+      = return (acc_stackmaps, acc_hwm, acc_blocks, bodies)
 
-    go (b0 : bs) acc_stackmaps acc_hwm acc_blocks
+    go (b0 : bs) acc_stackmaps acc_hwm acc_blocks bodies
       = do
-       let (entry0@(CmmEntry entry_lbl tscope), middle0, last0) = blockSplit b0
+       let (entry1@(CmmEntry entry_lbl tscope), middle0, last0) = blockSplit b0
 
-       let stack0@StackMap { sm_sp = sp0 }
+       -- of a continuation that a tag test jumps to, the return point,
+       -- which goes on to the body, laid out here. The body cannot assume
+       -- in their slots the variables stored in the call's block only
+           (return_point, entry0, stack0@StackMap { sm_sp = sp0 })
+             | Just (SplitBody l' sm _) <- mapLookup entry_lbl bodies
+             = ( [ blockJoin entry1
+                     (maybeAddSpAdj cfg (sm_sp stack_ret)
+                                    (sm_sp stack_ret - sm_sp sm) emptyBlock)
+                     (CmmBranch l') ]
+               , CmmEntry l' tscope
+               , sm )
+             | otherwise = ([], entry1, stack_ret)
+           stack_ret
                = mapFindWithDefault
                      (pprPanic "no stack map for" (ppr entry_lbl))
                      entry_lbl acc_stackmaps
@@ -320,9 +413,11 @@ layout cfg procpoints liveness entry entry_args final_stackmaps final_sp_high bl
        --     variables, adjust Sp, and construct the StackMaps for
        --     each of the successor blocks.  See handleLastNode for
        --     details.
-       (middle1, sp_off, last1, fixup_blocks, out)
+       (middle1, sp_off, last1, fixup_blocks, out, new_bodies)
            <- handleLastNode cfg procpoints liveness cont_info
-                             acc_stackmaps stack1 tscope middle0 last0
+                             regTable shared across_inner
+                             (mapLookup entry_lbl diamonds) bodies
+                             acc_stackmaps stack1 tscope last0
 
        -- (c) Manifest Sp: run over the nodes in the block and replace
        --     CmmStackSlot with CmmLoad from Sp with a concrete offset.
@@ -381,8 +476,55 @@ layout cfg procpoints liveness entry entry_args final_stackmaps final_sp_high bl
 
            hwm' = maximum (acc_hwm :| this_sp_hwm : map sm_sp (mapElems out))
 
-       go bs acc_stackmaps' hwm' (final_blocks ++ acc_blocks)
+       go bs acc_stackmaps' hwm' (return_point ++ final_blocks ++ acc_blocks)
+          (mapUnion bodies new_bodies)
 
+-- | The cycles of the blocks given: the strongly connected components with
+-- a cycle of the graph of their edges among themselves.
+blockCycles :: [CmmBlock] -> [[CmmBlock]]
+blockCycles bs =
+  [ xs | CyclicSCC xs <- stronglyConnCompFromEdgedVerticesUniq
+                           [ DigraphNode b (entryLabel b) (successors (lastNode b))
+                           | b <- bs ] ]
+
+-- | The loops of the blocks given, which are in reverse postorder, as each loop
+-- is, its head first. Each is followed by the loops inside it: the cycles left
+-- without its head. (The bound on the depth is arbitrary: without one,
+-- functions that all jump to one another would lose a block a level.)
+loopNest :: [CmmBlock] -> [[CmmBlock]]
+loopNest = go (8 :: Int)
+  where
+    go 0 _  = []
+    go n bs = [ l | loop <- mapElems loops, l <- loop : go (n - 1) (drop 1 loop) ]
+      where
+        loops = mapFromListWith (++)
+                  [ (k, [b]) | b <- reverse bs
+                             , Just k <- [mapLookup (entryLabel b) cycleOf] ]
+        cycleOf = mapFromList
+                    [ (entryLabel x, entryLabel k)
+                    | xs@(k : _) <- blockCycles bs, x <- xs ] :: LabelMap BlockId
+
+-- | A last node with its edges to the first label sent to the second.
+retargetTo :: BlockId -> BlockId -> CmmNode O C -> CmmNode O C
+retargetTo a b = mapSuccessors (\x -> if x == a then b else x)
+
+-- | The blocks that every path from the entry reaches by the unlikely side of
+-- a conditional branch, as a heap or stack check's call to the GC and its
+-- continuation are
+unlikelyOnlyBlocks :: BlockId -> LabelMap CmmBlock -> LabelSet
+unlikelyOnlyBlocks entry blockmap
+  = setFromList [ l | l <- mapKeys blockmap, not (l `setMember` others) ]
+  where
+    others = regionFrom likely blockmap [entry]
+    likely :: CmmNode O C -> BlockId -> Bool
+    likely CmmCondBranch{ cml_true = t, cml_false = f, cml_likely = Just lk } s
+      = s == (if lk then t else f)
+    likely _ _ = True
+
+-- | The variable a node stores
+storedReg :: CmmNode O O -> Maybe LocalReg
+storedReg (CmmStore _ (CmmReg (CmmLocal r)) _) = Just r
+storedReg _                                    = Nothing
 
 -- -----------------------------------------------------------------------------
 
@@ -475,9 +617,17 @@ procMiddle platform stackmaps node sm
       where untouched (r, off) = off <= from
                                  || off - localRegBytes platform r >= to
 
-
 -- -----------------------------------------------------------------------------
 -- Handling stack allocation for a last node
+
+-- | What a continuation that a tag test jumps to is split into beside the return
+-- point: Note [Tagged path skips the reloads]
+data SplitBody = SplitBody
+  { body_lbl  :: BlockId     -- ^ the block the tag test jumps to instead
+  , body_map  :: StackMap    -- ^ the frame that the test sets up, without the
+                             -- variables stored in a call's block only
+  , body_regs :: [LocalReg]  -- ^ the variables taken in registers
+  }
 
 -- We take a single last node and turn it into:
 --
@@ -496,9 +646,13 @@ procMiddle platform stackmaps node sm
 -- extra code that goes *after* the Sp adjustment.
 
 handleLastNode
-   :: CmmConfig -> ProcPointSet -> LabelMap CmmLocalLive -> LabelMap ContInfo
-   -> LabelMap StackMap -> StackMap -> CmmTickScope
-   -> Block CmmNode O O
+   :: CmmConfig -> ProcPointSet -> LabelMap CmmLocalLive
+   -> LabelMap ContInfo
+   -> UniqFM LocalReg LocalReg
+   -> (BlockId -> (LRegSet, LRegSet))
+   -> (BlockId -> Maybe LRegSet)
+   -> Maybe (BlockId, BlockId)
+   -> LabelMap SplitBody -> LabelMap StackMap -> StackMap -> CmmTickScope
    -> CmmNode O C
    -> UniqDSM
       ( [CmmNode O O]      -- nodes to go *before* the Sp adjustment
@@ -506,17 +660,19 @@ handleLastNode
       , CmmNode O C        -- new last node
       , [CmmBlock]         -- new blocks
       , LabelMap StackMap  -- stackmaps for the continuations
+      , LabelMap SplitBody -- the body split off here, by its continuation
       )
 
-handleLastNode cfg procpoints liveness cont_info stackmaps
-               stack0@StackMap { sm_sp = sp0 } tscp middle last
+handleLastNode cfg procpoints liveness cont_info regTable shared
+               across_inner diamond bodies stackmaps
+               stack0@StackMap { sm_sp = sp0 } tscp last
   = case last of
       --  At each return / tail call,
       --  adjust Sp to point to the last argument pushed, which
       --  is cml_args, after popping any other junk from the stack.
       CmmCall{ cml_cont = Nothing, .. } -> do
         let sp_off = sp0 - cml_args
-        return ([], sp_off, last, [], mapEmpty)
+        return ([], sp_off, last, [], mapEmpty, mapEmpty)
 
       --  At each CmmCall with a continuation:
       CmmCall{ cml_cont = Just cont_lbl, .. } ->
@@ -538,16 +694,18 @@ handleLastNode cfg procpoints liveness cont_info stackmaps
                  , CmmNode O C
                  , [CmmBlock]
                  , LabelMap StackMap
+                 , LabelMap SplitBody
                  )
      lastCall lbl cml_args cml_ret_args cml_ret_off
       =  ( assignments
          , spOffsetForCall sp0 cont_stack cml_args
          , last
          , [] -- no new blocks
-         , mapSingleton lbl cont_stack )
+         , mapSingleton lbl cont_stack
+         , mapEmpty )
       where
-         (assignments, cont_stack) = prepareStack lbl cml_ret_args cml_ret_off
-
+         (assignments, cont_stack) = prepareStack lbl
+                                                  cml_ret_args cml_ret_off
 
      prepareStack lbl cml_ret_args cml_ret_off
        | Just cont_stack <- mapLookup lbl stackmaps
@@ -559,7 +717,8 @@ handleLastNode cfg procpoints liveness cont_info stackmaps
        = (save_assignments, new_cont_stack)
        where
         (new_cont_stack, save_assignments)
-           = setupStackFrame platform lbl liveness cml_ret_off cml_ret_args stack0
+           = setupStackFrame platform lbl liveness
+                             regTable cml_ret_off cml_ret_args stack0
 
 
      -- For other last nodes (branches), if any of the targets is a
@@ -570,22 +729,60 @@ handleLastNode cfg procpoints liveness cont_info stackmaps
                                 , ByteOff
                                 , CmmNode O C
                                 , [CmmBlock]
-                                , LabelMap StackMap )
+                                , LabelMap StackMap
+                                , LabelMap SplitBody )
 
      handleBranches
-         -- See Note [diamond proc point]
-       | Just l <- futureContinuation middle
-       , (nub $ filter (`setMember` procpoints) $ successors last) == [l]
-       = do
-         let !(ContInfo cont_args ret_off) = contInfo l
+         -- an earlier test has split l: give the body what it expects
+       | Just (c, l) <- diamond, Just b <- mapLookup l bodies
+       = return ( fixupStack stack0 (body_map b)
+                , sp0 - sm_sp (body_map b)
+                , retargetTo l (body_lbl b) last, []
+                , mapSingleton c (body_map b)
+                , mapEmpty )
+
+       | Just (c, l) <- diamond
+       , let !(ContInfo cont_args ret_off) = contInfo l
              (assigs, cont_stack) = prepareStack l cont_args ret_off
-             out = mapFromList [ (l', cont_stack)
-                               | l' <- successors last ]
-         return ( assigs
-                , spOffsetForCall sp0 cont_stack (platformWordSizeInBytes platform)
-                , last
-                , []
-                , out)
+       = do
+         let -- See Note [Tagged path skips the stores]
+             lazy_regs | whole = []
+                       | otherwise = take 16
+                           [ r | Just r <- map storedReg assigs
+                               , not (r `elemLRegSet` twice)
+                               , slot r >= hole ]
+             (twice, passed) = shared l
+             -- the oldest slot of a variable that is not in passed
+             hole = foldl' min maxBound
+                      [ o | (r, o) <- stackSlotRegs cont_stack
+                          , not (r `elemLRegSet` passed) ]
+             slot r = maybe maxBound snd (lookupUFM (sm_regs cont_stack) r)
+             -- See Note [Diamond frames keep their depth]
+             (test_sp, call_sp)
+               | whole     = (sm_sp cont_stack, sm_sp cont_stack)
+               | otherwise = (max sp0 (sm_sp cont_stack), sm_sp cont_stack)
+             -- the frame without them: the call's block stores them
+             test_stack = cont_stack
+               { sm_sp = test_sp
+               , sm_regs = delListFromUFM (sm_regs cont_stack) lazy_regs }
+             -- See Note [Tagged path skips the reloads]
+             regs = case across_inner l of
+               Nothing  -> lazy_regs
+               Just acr -> [ r | (r, _) <- stackSlotRegs cont_stack
+                               , not (r `elemLRegSet` acr) || r `elem` lazy_regs ]
+             -- l stays in one block, and its frame has every variable, where
+             -- another way into l was laid out before this one
+             whole = cmmSplitProcPoints cfg || l `mapMember` stackmaps
+         split <- if whole || null regs && call_sp == test_sp
+           then return Nothing
+           else do l' <- newBlockId
+                   return (Just (SplitBody l' test_stack regs))
+         return ( filter (maybe True (`notElem` lazy_regs) . storedReg) assigs
+                , sp0 - test_sp
+                , maybe last (\b -> retargetTo l (body_lbl b) last) split, []
+                , mapFromList [ (l, cont_stack { sm_sp = call_sp })
+                              , (c, test_stack) ]
+                , maybe mapEmpty (mapSingleton l) split )
 
         | otherwise = do
           pps <- mapM handleBranch (successors last)
@@ -596,7 +793,8 @@ handleLastNode cfg procpoints liveness cont_info stackmaps
                  , 0
                  , mapSuccessors fix_lbl last
                  , concat [ blk | (_,_,_,blk) <- pps ]
-                 , mapFromList [ (l, sm) | (l,_,sm,_) <- pps ] )
+                 , mapFromList [ (l, sm) | (l,_,sm,_) <- pps ]
+                 , mapEmpty )
 
      -- For a branch to a proc point, the bytes of arguments it takes and
      -- the offset its frame starts at, both those of the calls returning to it,
@@ -612,21 +810,14 @@ handleLastNode cfg procpoints liveness cont_info stackmaps
         --       shuffle the current stack to make it look the same.
         --       We have to insert a new block to make this happen.
         | Just stack2 <- mapLookup l stackmaps
-        = do
-             let assigs = fixupStack stack0 stack2
-             (tmp_lbl, block) <- makeFixupBlock cfg sp0 l stack2 tscp assigs
-             return (l, tmp_lbl, stack2, block)
+        = fixup stack2 (fixupStack stack0 stack2)
 
         --   (b) if the successor is a proc point, save everything
         --       on the stack.
         | l `setMember` procpoints
-        = do
-             let !(ContInfo cont_args ret_off) = contInfo l
-                 (stack2, assigs) =
-                      setupStackFrame platform l liveness ret_off
-                                                        cont_args stack0
-             (tmp_lbl, block) <- makeFixupBlock cfg sp0 l stack2 tscp assigs
-             return (l, tmp_lbl, stack2, block)
+        = let !(ContInfo cont_args ret_off) = contInfo l
+          in uncurry fixup (setupStackFrame platform l liveness regTable
+                                            ret_off cont_args stack0)
 
         --   (c) otherwise, the current StackMap is the StackMap for
         --       the continuation.  But we must remember to remove any
@@ -636,7 +827,10 @@ handleLastNode cfg procpoints liveness cont_info stackmaps
         | otherwise = return (l, l, stack1, [])
         where live = mapFindWithDefault (panic "handleBranch") l liveness
               stack1 = stack0 { sm_regs = filterUFM is_live (sm_regs stack0) }
-              is_live (r,_) = r `elemRegSet` live
+              is_live (r,_) = r `elemLRegSet` live
+              fixup stack2 assigs = do
+                (tmp_lbl, block) <- makeFixupBlock cfg sp0 l stack2 tscp assigs
+                return (l, tmp_lbl, stack2, block)
 
 
 makeFixupBlock :: CmmConfig -> ByteOff -> Label -> StackMap
@@ -679,21 +873,32 @@ fixupStack old_stack new_stack = concatMap move new_locs
                                NaturallyAligned]
 
 
+-- | The variables live on entry to a block the procedure's entry reaches, each
+-- of which has a fact: fixpointAnalysis gives one to every block it reaches.
+-- Every proc point is so reached, as is every continuation layout sets up a
+-- frame for, cpsTop's passes leaving no call in an unreached block that returns
+-- to an unreached one; a missing fact would give a frame saving nothing live.
+liveOnEntry :: String -> LabelMap CmmLocalLive -> BlockId -> CmmLocalLive
+liveOnEntry site liveness l = case mapLookup l liveness of
+  Just live -> live
+  Nothing   -> pprPanic site (text "no liveness for" <+> ppr l)
 
 setupStackFrame
              :: Platform
              -> BlockId                 -- label of continuation
              -> LabelMap CmmLocalLive   -- liveness
+             -> UniqFM LocalReg LocalReg -- the live variables by unique
              -> ByteOff      -- updfr
              -> ByteOff      -- bytes of return values on stack
              -> StackMap     -- current StackMap
              -> (StackMap, [CmmNode O O])
 
-setupStackFrame platform lbl liveness updfr_off ret_args stack0
+setupStackFrame platform lbl liveness regTable updfr_off ret_args
+                stack0
   = (cont_stack, assignments)
   where
       -- get the set of LocalRegs live in the continuation
-      live = mapFindWithDefault Set.empty lbl liveness
+      live = liveOnEntry "setupStackFrame" liveness lbl
 
       -- the stack from the base to updfr_off is off-limits.
       -- our new stack frame contains:
@@ -705,7 +910,8 @@ setupStackFrame platform lbl liveness updfr_off ret_args stack0
 
       -- everything up to updfr_off is off-limits
       -- stack1 contains updfr_off, plus everything we need to save
-      (stack1, assignments) = allocate platform updfr_off live stack0
+      (stack1, assignments) = allocate platform updfr_off regTable
+                                       live stack0
 
       -- And the Sp at the continuation is:
       --   sm_sp stack1 + ret_args
@@ -720,18 +926,18 @@ setupStackFrame platform lbl liveness updfr_off ret_args stack0
 -- This special case looks for the pattern we get from a typical
 -- tagged case expression:
 --
---    Sp[young(L1)] = L1
 --    if (R1 & 7) != 0 goto L1 else goto L2
 --  L2:
+--    Sp[young(L1)] = L1
 --    call [R1] returns to L1
 --  L1: live: {y}
 --    x = R1
 --
 -- If we let the generic case handle this, we get
 --
---    Sp[-16] = L1
 --    if (R1 & 7) != 0 goto L1a else goto L2
 --  L2:
+--    Sp[-16] = L1
 --    Sp[-8] = y
 --    Sp = Sp - 16
 --    call [R1] returns to L1
@@ -747,36 +953,40 @@ setupStackFrame platform lbl liveness updfr_off ret_args stack0
 -- a proc point, which it probably is if there is a heap check).
 --
 -- So to fix this we want to set up the stack frame before the
--- conditional jump.  How do we know when to do this, and when it is
--- safe?  The basic idea is, when we see the assignment
+-- conditional jump.  That is right where one way leads to L1 and the other to
+-- a block that only stores the return address L1 and makes the call, and that is
+-- entered by such jumps alone: the frame set up before the jump is then the one
+-- that each way would set up.  The jump's condition is evaluated after that,
+-- so it must not read the stack.
 --
---   Sp[young(L)] = L
---
--- we know that
---   * we are definitely heading for L
---   * there can be no more reads from another stack area, because young(L)
---     overlaps with it.
---
--- We don't necessarily know that everything live at L is live now
--- (some might be assigned between here and the jump to L).  So we
--- simplify and only do the optimisation when we see
---
---   (1) a block containing an assignment of a return address L
---   (2) ending in a branch where one (and only) continuation goes to L,
---       and no other continuations go to proc points.
---
--- then we allocate the stack frame for L at the end of the block,
--- before the branch.
---
--- We could generalise (2), but that would make it a bit more
--- complicated to handle, and this currently catches the common case.
+-- In Cmm generated from STG both hold where the call passes a register, which
+-- its block then does not set.  Only emitEnter makes such a block, any other
+-- call's setting each register that it passes (copyOutOflow; no argument is
+-- the register itself), and makes it for a test of that register.  Common
+-- block elimination merges two such blocks only where their continuations are
+-- one.  Not so where the call passes no register, as one of an IO () function's
+-- worker can: as it returns nothing either, its continuation can be merged with
+-- the other way out of a branch, and its block with that of another call, which
+-- a branch to elsewhere enters, with Sp not moved.  In a .cmm file anything can
+-- be, hence cmmFromStg.
 
-futureContinuation :: Block CmmNode O O -> Maybe BlockId
-futureContinuation middle = foldBlockNodesB f middle Nothing
-   where f :: CmmNode a b -> Maybe BlockId -> Maybe BlockId
-         f (CmmStore (CmmStackSlot (Young l) _) (CmmLit (CmmBlock _)) _) _
-               = Just l
-         f _ r = r
+-- | The diamonds: for each block that ends in such a jump, the block of the call
+-- and the continuation. See Note [diamond proc point]
+diamondsOf :: ProcPointSet -> LabelMap CmmBlock -> [CmmBlock]
+           -> LabelMap (BlockId, BlockId)
+diamondsOf procpoints blockmap blocks
+  = mapFromList
+      [ (entryLabel b, (c, l))
+      | b <- blocks
+      , CmmCondBranch{ cml_true = t, cml_false = f } <- [lastNode b]
+      , (c, l) <- [(f, t), (t, f)]
+      , not (c `setMember` procpoints)
+      , Just (BlockCC _ mid CmmCall{ cml_cont = Just l'
+                                   , cml_args_regs = _ : _ }) <-
+          [mapLookup c blockmap]
+      , [CmmStore (CmmStackSlot (Young l1) _) (CmmLit (CmmBlock l2)) _] <-
+          [blockToList mid]
+      , all (== l) [l', l1, l2] ]
 
 -- -----------------------------------------------------------------------------
 -- Saving live registers
@@ -784,18 +994,22 @@ futureContinuation middle = foldBlockNodesB f middle Nothing
 -- | Given a set of live registers and a StackMap, save all the registers
 -- on the stack and return the new StackMap and the assignments to do
 -- the saving.
---
-allocate :: Platform -> ByteOff -> LocalRegSet -> StackMap
+allocate :: Platform -> ByteOff
+         -> UniqFM LocalReg LocalReg -> CmmLocalLive -> StackMap
          -> (StackMap, [CmmNode O O])
-allocate platform ret_off live stackmap@StackMap{ sm_sp = sp0
-                                              , sm_regs = regs0 }
+allocate platform ret_off tbl live
+         stackmap@StackMap{ sm_sp = sp0, sm_regs = regs0 }
  =
-   -- we only have to save regs that are not already in a slot of the frame.
+   -- we only have to save regs that are not already in a slot of the frame,
+   -- in the order of their uniques (elemsLRegSet):
+   -- see Note [Unique Determinism and code generation].
    -- A slot below ret_off can lie in a pushed frame: in a .cmm file a branch
    -- from outside a push can lead to the block that a call in the push's body
    -- returns to.
-   let to_save = filter (not . (`elemUFM` regs1)) (Set.elems live)
-       regs1   = filterUFM (\(r, off) -> r `elemRegSet` live
+   let to_save =
+                   [ expectJust (lookupUFM_Directly tbl u)
+                   | u <- elemsLRegSet live, not (u `elemUFM_Directly` regs1) ]
+       regs1   = filterUFM (\(r, off) -> r `elemLRegSet` live
                                && off - localRegBytes platform r >= ret_off)
                            regs0
    in
@@ -1021,7 +1235,7 @@ falseStackCheck _ = False
 -- where are non-negative integer byte offsets.  Since we know that
 -- SpLim <= Sp (remember the stack grows downwards), this test must
 -- yield False if (x >= y), so we can rewrite the comparison to False.
--- A subsequent sinking pass will later drop the dead code.
+-- Pass 2 drops the blocks that are then not reached.
 -- Optimising this away depends on knowing that SpLim <= Sp, so it is
 -- really the job of the stack layout algorithm, hence we do it now.
 --
@@ -1107,6 +1321,203 @@ stackMapToLiveness platform StackMap{..} =
                    -- See Note [Unique Determinism and code generation]
 
 -- -----------------------------------------------------------------------------
+-- The tagged path into a continuation
+-- -----------------------------------------------------------------------------
+
+{- Note [Tagged path skips the reloads]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In a diamond (Note [diamond proc point]) the tagged path reaches the
+continuation L with every live variable in its register: only the call's return
+clobbers them. Yet Pass 2 would have L reload them all on either path. So, where
+proc points are not split, L's body moves to a new block L', which the tagged
+path jumps to, and L is left as the return point, which reloads what L' takes
+in registers and goes on to L'. What L' does not take in registers it reloads
+itself, on both paths, so that each of those reloads sinks to its uses as at L.
+
+L' takes in registers
+
+  - the variables stored in the call's block only, which on the tagged path are
+    nowhere else: Note [Tagged path skips the stores].
+
+  - on a loop, as in a traversal of evaluated data, the others too, but for
+    those live across an inner loop that does not read them (acrossInner). Held
+    in a register they crowd the inner loop: vector's spectral, evaluating an
+    index each turn of its outer loop, spilled one more value to the C stack and
+    reloaded it every turn of the inner loop, which sums a row. An inner loop is
+    any cycle without L in the innermost loop that holds L. The way round
+    an outer loop that skips that loop, as past an empty row, is none: counted
+    as one, it would have what it does not read, the array say, reloaded
+    at every element.
+
+    A loop in which every turn passes the return point of a call other than
+    an evaluation is a chain of evaluations here, as below: that return point
+    would reload in every turn what L' takes in registers, ahead of its uses.
+
+    But where the loop holds more than five diamonds' continuations, only those
+    of the others that two of its blocks read, and where it holds more than
+    eight, none. A register saves a load at each block that reads the variable
+    and costs one at each return point that a call comes back to. So where one
+    block reads it, a single evaluation that calls takes back what a turn gains,
+    and the more evaluations a turn has, the likelier one of them calls.
+    Across still more join points the allocator spills the variables to the
+    C stack and shuffles them with xchg (nofib's puzzle, whose go1 loop holds
+    over sixteen continuations of fifteen to twenty variables each). And where
+    many of the evaluations call after all, for an indirection say, each return
+    point reloads them all (nofib's sphere and simple at -O1, with loops
+    of fifteen and nine continuations). A cap on the variables instead, which
+    puzzle's loops of few continuations reach too, cost vector's quickhull
+    11 to 13%.
+
+  - elsewhere, as in a chain of evaluations of thunks, none of the others: L
+    would reload them ahead of their uses (megaparsec's skipSomeTill reloaded
+    six variables above a heap check, and spilled one of them to the C stack).
+
+What L' takes in registers is live at the tag test, and so possibly at an
+earlier proc point, where Pass 2 then reloads it too. On a loop only the call's
+path pays for that, but in a chain of evaluations (#3294) every continuation
+would reload everything live, were more than the variables stored in the call's
+block only taken in registers there.
+-}
+
+-- | For a continuation on a loop of at most eight diamonds' continuations,
+-- the variables live across a cycle in it that does not read them and, if there
+-- are more than five, those that fewer than two blocks of it read: Note [Tagged
+-- path skips the reloads]. Given the diamonds' continuations and the loops
+-- that pass no return point but these. (Five and eight are arbitrary, and may
+-- be revised where a case needs it. Against a bound of five and no variables
+-- beyond it, with no bound nofib's puzzle ran 5.6% more instructions at -O1;
+-- with sixteen its sphere ran 9.2% more and simple 4.2% more, vector's tridiag
+-- 3.8% fewer; with eight knights 6.2% more at -O2, where the variables that two
+-- blocks read cost it 1.7%; with four k-nucleotide 2.7% more at -O2; and
+-- with none on any loop vector's quickhull 19.6% more at -O1.)
+acrossInner :: Platform -> LabelMap CmmLocalLive -> LabelSet -> [[CmmBlock]]
+            -> BlockId -> Maybe LRegSet
+acrossInner platform liveness conts loops
+  = \l -> across l <$> mapLookup l innermost
+  where
+    -- of the loops that hold a block, loopNest gives the innermost last
+    innermost = mapFromList
+      [ (entryLabel b, (loop, once))
+      | loop <- loops
+      , let n  = length (filter ((`setMember` conts) . entryLabel) loop)
+            rs = map reads loop
+            twice = unionsLRegSet $ zipWith intersectionUniqueSet rs $
+                      drop 1 (scanr unionLRegSet emptyLRegSet rs)
+            once l | n <= 5    = emptyLRegSet
+                   | otherwise = live l `differenceUniqueSet` twice
+      , n <= 8
+      , b <- loop ]
+    reads b = atMiddle platform b mapEmpty
+    live = liveOnEntry "acrossInner" liveness
+    across l (loop, once) = unionsLRegSet $ once l :
+      [ unionsLRegSet (map (live . entryLabel) xs)
+          `differenceUniqueSet` unionsLRegSet (map reads xs)
+      | xs <- blockCycles (filter ((/= l) . entryLabel) loop) ]
+
+-- | The blocks given and those reached from them by edges the predicate holds
+-- of, given the last node of the block each leaves and the block it enters
+regionFrom :: (CmmNode O C -> BlockId -> Bool) -> LabelMap CmmBlock
+           -> [BlockId] -> LabelSet
+regionFrom enter blockmap starts = go (setFromList starts) starts
+  where
+    go seen [] = seen
+    go seen (x : xs) = case mapLookup x blockmap of
+      Nothing -> go seen xs
+      Just (BlockCC _ _ lst) ->
+        let new = [ s | s <- successors lst, not (s `setMember` seen)
+                      , enter lst s ]
+        in go (foldl' (flip setInsert) seen new) (new ++ xs)
+
+-- | The variables live at the start of a block's middle nodes
+atMiddle :: Platform -> CmmBlock -> FactBase LRegSet -> LRegSet
+atMiddle platform blk fb =
+  let (_, middle, last) = blockSplit blk
+      joined = gen_killL platform last $! joinOutFacts liveLatticeL last fb
+  in foldNodesBwdOO (gen_killL platform) middle joined
+
+{- Note [Diamond frames keep their depth]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A diamond's frame (Note [diamond proc point]) is set up before the tag test, Sp
+moved on both paths. Trimmed to its live variables, as a call's frame is, it
+would move Sp whenever two diamonds in a loop differ in depth, on the evaluated
+path too: up at one, down at the next. So a diamond's frame keeps the stack's
+depth, trimming at most the word its return address takes, and the dead slots
+stay as holes.
+
+But the call can evaluate a thunk that leads back to such a frame, and then
+each level of the recursion holds the holes (nofib's multiplier, whose gates
+evaluate their inputs in frames holding a return address and a hole). So
+the frame that the call pushes is trimmed all the same. Where proc points are
+split, and L stays in one block, it is trimmed before the test, for both paths.
+
+The info table of L then describes the trimmed frame. Each call returning to
+L moves Sp up to it, and L moves Sp back down to the depth that the test left
+before going on to its body (Note [Tagged path skips the reloads]), split off
+L even where it takes no variable in a register. The tagged path, jumping to
+the body, moves Sp nowhere. This costs an evaluation that calls two instructions.
+-}
+
+-- | The variables that a call needs in a slot on some path from a block, and
+-- those that two calls on one path need there, of the calls that the predicate
+-- holds of. The blocks are in reverse postorder, and no path goes round a loop:
+-- see Note [Tagged path skips the stores].
+neededAhead :: Platform -> (CmmNode O C -> Bool) -> LabelMap CmmLocalLive
+            -> [CmmBlock] -> BlockId -> (LRegSet, LRegSet)
+neededAhead platform counted liveness blocks
+  = \l -> mapFindWithDefault none l facts
+  where
+    none  = (emptyLRegSet, emptyLRegSet)
+    -- each block after those that follow it, so that an edge back finds none
+    facts = foldr add mapEmpty blocks
+    add (BlockCC e mid lst) later = mapInsert (entryLabel e) (one, two) later
+      where
+        next = [ mapFindWithDefault none l later | l <- successors lst ]
+        ones = unionsLRegSet (map fst next)
+        !one | counted lst = before $ unionsLRegSet
+                 (map (liveOnEntry "neededAhead" liveness) (successors lst))
+             | otherwise   = before ones
+        !two | counted lst = before ones
+             | otherwise   = before (unionsLRegSet (map snd next))
+        before out = foldNodesBwdOO kill mid (kill lst out)
+    kill :: CmmNode e x -> LRegSet -> LRegSet
+    kill n s = foldLocalRegsDefd platform deleteFromLRegSet s n
+
+{- Note [Tagged path skips the stores]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A diamond (Note [diamond proc point]) stores the variables live in its
+continuation L before the tag test. But a variable that no two more calls on one
+path from L need in a slot, being live in their continuations too, is stored in
+the call's block only (but see below). L's body then does not take it to be in
+its slot, so that a later call that needs it there stores it on its own path. A
+variable that two such calls need is stored before the test, so that they share
+the store (#3294's chain of evaluations). Calls on different paths do not count
+together, and a heap check's call to the collector not at all: counted so, they
+had a fold over a map store what it stored again before the next call. A path
+round a loop does not count its calls twice either: a loop
+would store in every turn what it leaves alone, whether or
+not the turn calls (nofib's solid).
+
+A variable that L's block does not read, but leaves in its slot for the call
+that the block ends in, is stored before the test too. Both paths reach that
+call: the tagged one has the store in either place, and the other would have
+it twice, as a recursion over a list whose tails are all indirections had at
+every element. This goes only for a variable with no slot older than its own but
+those of other such variables, so that it has the slot that the call would have
+given it. If a variable that dies in L had an older slot, the frame of that call
+would keep a hole, a word at each level of a recursion through the call: with
+one, containers' foldl' over a line-shaped tree in post-order used a third more
+stack.
+
+At most sixteen variables are stored in the call's block only. Were more held
+in registers across the test, most would go to the C stack, and that block would
+copy them from there (Cabal-syntax's extract evaluates one field of a record
+of 47 and uses all the others after it).
+
+Where proc points are split there is no body, and L reads every variable from
+its slot on either path: all are stored before the test.
+-}
+
+-- -----------------------------------------------------------------------------
 -- Pass 2
 -- -----------------------------------------------------------------------------
 
@@ -1114,12 +1525,13 @@ insertReloadsAsNeeded
     :: CmmConfig
     -> ProcPointSet
     -> LabelMap StackMap
+    -> LabelMap StackMap  -- split bodies' own reloads
     -> BlockId
     -> [CmmBlock]
-    -> UniqDSM [CmmBlock]
-insertReloadsAsNeeded cfg procpoints final_stackmaps entry blocks =
-    toBlockList . fst <$>
-        rewriteCmmBwd liveLattice rewriteCC (ofBlockList entry blocks) mapEmpty
+    -> UniqDSM CmmGraph
+insertReloadsAsNeeded cfg procpoints final_stackmaps bodies entry blocks =
+    fst <$>
+        rewriteCmmBwd liveLatticeL rewriteCC (ofBlockList entry blocks) mapEmpty
   where
     platform = cmmPlatform cfg
 
@@ -1128,22 +1540,18 @@ insertReloadsAsNeeded cfg procpoints final_stackmaps entry blocks =
     -- laid out before it.
     withReloads sm live reloads middle = foldr cons middle (unwind ++ reloads)
       where
-        unwind = [ u | u <- spUnwind cfg (sm_sp sm), not (nullRegSet live) ]
+        unwind = [ u | u <- spUnwind cfg (sm_sp sm), not (nullLRegSet live) ]
         cons r !b = r `BCons` b
 
     rewriteCC :: RewriteFun CmmLocalLive
-    rewriteCC (BlockCC e_node middle0 x_node) fact_base0 = do
+    rewriteCC blk@(BlockCC e_node middle0 x_node) fact_base0 = do
         let entry_label = entryLabel e_node
             stackmap = case mapLookup entry_label final_stackmaps of
                 Just sm -> sm
                 Nothing -> panic "insertReloadsAsNeeded: rewriteCC: stackmap"
 
-            -- Merge the liveness from successor blocks and analyse the last
-            -- node.
-            joined = gen_kill platform x_node $!
-                         joinOutFacts liveLattice x_node fact_base0
             -- What is live at the start of middle0.
-            live_at_middle0 = foldNodesBwdOO (gen_kill platform) middle0 joined
+            live_at_middle0 = atMiddle platform blk fact_base0
 
             -- If this is a procpoint we need to add the reloads, but only if
             -- they're actually live. Furthermore, nothing is live at the entry
@@ -1152,7 +1560,16 @@ insertReloadsAsNeeded cfg procpoints final_stackmaps entry blocks =
                 | entry_label `setMember` procpoints
                 = let reloads = insertReloads platform stackmap live_at_middle0
                   in ( withReloads stackmap live_at_middle0 reloads middle0
-                     , emptyRegSet )
+                     , emptyLRegSet )
+                -- A body split off a continuation reloads itself the variables
+                -- in their slots on both paths, Note [Tagged path skips the
+                -- reloads]
+                | Just sm <- mapLookup entry_label bodies
+                = let reloads = insertReloads platform sm live_at_middle0
+                  in ( withReloads sm live_at_middle0 reloads middle0
+                     , filterUniqueSet
+                         (\r -> not (r `elemUFM_Directly` sm_regs sm))
+                         live_at_middle0 )
                 | otherwise
                 = (middle0, live_at_middle0)
 
@@ -1170,7 +1587,7 @@ insertReloads platform stackmap live =
                           (localRegType reg)
                           NaturallyAligned)
      | (reg, reg_off) <- stackSlotRegs stackmap
-     , reg `elemRegSet` live
+     , reg `elemLRegSet` live
      ]
    where
      sp_off = sm_sp stackmap

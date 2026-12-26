@@ -5,8 +5,9 @@ import qualified Data.Map.Strict as Map
 import Data.Semigroup ((<>))
 import GHC.Cmm
 import GHC.Cmm.CLabel (CLabel, mkAsmTempLabel)
-import GHC.Cmm.Dataflow (O)
+import GHC.Cmm.Dataflow (O, entryLabel, lastNode)
 import GHC.Cmm.Dataflow.Block (blockSplit, blockToList)
+import GHC.Cmm.Dataflow.Graph (successors)
 import GHC.Cmm.Dataflow.Label
 import GHC.Cmm.Info.Build (emptySRT)
 import GHC.Cmm.Pipeline (cmmPipeline)
@@ -185,6 +186,8 @@ Given a `CmmGraph`:
   - If an assignment of the form `... = block_c18M_info;` (a `CmmStore` whose RHS is a
     `CmmLit (CmmLabel l)`) is found, map that label to the most recently visited source note's
     location.
+  - A block that a conditional branch leads to starts with the source location that the block
+    of the branch ends with: an evaluation stores its return address after its tag test.
 
 See `labelsToSourcesSansTNTC` for the implementation of this algorithm.
 -}
@@ -368,10 +371,20 @@ labelsToSourcesSansTNTC
   -> GenCmmDecl RawCmmStatics CmmTopInfo CmmGraph
   -> Map CLabel IpeSourceLocation
 labelsToSourcesSansTNTC this_file acc (CmmProc _ _ _ cmm_graph) =
-    foldl' go acc (toBlockList cmm_graph)
+    foldl' (\m b -> fst $ go (m, mapLookup (entryLabel b) tested) b) acc blocks
   where
-    go :: Map CLabel IpeSourceLocation -> CmmBlock -> Map CLabel IpeSourceLocation
-    go acc block = fst $ foldl' collectLabels (acc, Nothing) (blockToList middleBlock)
+    blocks = toBlockList cmm_graph
+
+    -- What a block that a conditional branch leads to starts with
+    tested :: LabelMap IpeSourceLocation
+    tested = mapFromList
+      [ (l, src_loc)
+      | b <- blocks, CmmCondBranch{} <- [lastNode b]
+      , (_, Just src_loc) <- [go (Map.empty, Nothing) b], l <- successors b ]
+
+    go :: (Map CLabel IpeSourceLocation, Maybe IpeSourceLocation) -> CmmBlock
+       -> (Map CLabel IpeSourceLocation, Maybe IpeSourceLocation)
+    go start block = foldl' collectLabels start (blockToList middleBlock)
       where
         (_, middleBlock, _) = blockSplit block
 

@@ -136,7 +136,7 @@ emitCallWithExtraStack (callConv, retConv) fun args extra_stack
                                    extra_stack
               tscope <- getTickScope
               emit (copyout <*> mkLabel k tscope <*> copyin)
-              return (ReturnedTo k off)
+              return (ReturnedTo True k off)
       }
 
 
@@ -237,7 +237,7 @@ slowCall fun stg_args
              let fast_fun = entryCode platform fun_iptr
                  fast_args = nonVArgs ((P,Just funv):argsreps)
                  fast_code = case r of
-                   ReturnedTo k off ->
+                   ReturnedTo _ k off ->
                      mkCallReturnsTo profile fast_fun NativeNodeCall fast_args
                                      k off updfr_off []
                    AssignedDirectly ->

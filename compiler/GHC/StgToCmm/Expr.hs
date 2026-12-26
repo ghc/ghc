@@ -1007,8 +1007,8 @@ maybeAltHeapCheck :: (GcPlan,ReturnKind) -> FCode a -> FCode a
 maybeAltHeapCheck (NoGcInAlts,_)  code = code
 maybeAltHeapCheck (GcInAlts regs, AssignedDirectly) code =
   altHeapCheck regs code
-maybeAltHeapCheck (GcInAlts regs, ReturnedTo lret off) code =
-  altHeapCheckReturnsTo regs lret off code
+maybeAltHeapCheck (GcInAlts regs, ReturnedTo on_stack lret off) code =
+  altHeapCheckReturnsTo on_stack regs lret off code
 
 -----------------------------------------------------------------------------
 --      Tail calls
@@ -1215,10 +1215,11 @@ emitEnter fun = do
       --
       -- The generated code will be something like this:
       --
-      --    R1 = fun  -- copyout
-      --    if (fun & 7 != 0) goto Lret else goto Lcall
+      --    R1 = fun
+      --    if (R1 & 7 != 0) goto Lret else goto Lcall
       --  Lcall:
-      --    call [fun] returns to Lret
+      --    Sp[young(Lret)] = Lret
+      --    call [R1] returns to Lret
       --  Lret:
       --    fun' = R1  -- copyin
       --    ...
@@ -1230,7 +1231,7 @@ emitEnter fun = do
       -- sequence.
       --
       -- Furthermore, we tell the caller that we generated a native
-      -- return continuation by returning (ReturnedTo Lret off), so
+      -- return continuation by returning (ReturnedTo False Lret off), so
       -- that the continuation can be reused by the heap-check failure
       -- code in the enclosing case expression.
       --
@@ -1240,24 +1241,25 @@ emitEnter fun = do
        ; updfr_off   <- getUpdFrameOff
        ; align_check <- stgToCmmAlignCheck <$> getStgToCmmConfig
        ; let (off, _, copyin) = copyInOflow profile NativeReturn (Young lret) res_regs []
-       ; let area = Young lret
-       ; let (outArgs, regs, copyout) = copyOutOflow profile NativeNodeCall Call area
-                                          [fun] updfr_off []
-         -- refer to fun via nodeReg after the copyout, to avoid having
+         -- refer to fun via nodeReg after the assignment, to avoid having
          -- both live simultaneously; this sometimes enables fun to be
          -- inlined in the RHS of the R1 assignment.
-       ; let node = CmmReg $ nodeReg platform
+       ; let r1 = GlobalRegUse (VanillaReg 1) (gcWord platform)
+             node = CmmReg $ CmmGlobal r1
              entry = entryCode platform (closureInfoPtr platform align_check node)
-             the_call = toCall entry (Just lret) updfr_off off outArgs regs
+             (outArgs, _, store_ret) = copyOutOflow profile NativeNodeCall Call
+                                         (Young lret) [] updfr_off []
+             the_call = store_ret <*>
+                        toCall entry (Just lret) updfr_off off outArgs [r1]
        ; tscope <- getTickScope
        ; emit $
-           copyout <*>
+           mkAssign (CmmGlobal r1) fun <*>
            mkCbranch (cmmIsTagged platform node)
                      lret lcall Nothing <*>
            outOfLine lcall (the_call,tscope) <*>
            mkLabel lret tscope <*>
            copyin
-       ; return (ReturnedTo lret off)
+       ; return (ReturnedTo False lret off)
        }
   }
 

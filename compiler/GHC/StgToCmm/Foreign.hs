@@ -255,7 +255,7 @@ emitForeignCall safety results target args
             <*> mkLabel k tscope
             <*> copyout
            )
-    return (ReturnedTo k off)
+    return (ReturnedTo True k off)
 
 load_target_into_temp :: ForeignTarget -> FCode ForeignTarget
 load_target_into_temp (ForeignTarget expr conv) = do

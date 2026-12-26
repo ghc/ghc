@@ -23,4 +23,5 @@ cmm_test('QuotientIndex', 64, extra_ways(['optasm']),
 # one that no call returns to, for which layout has a rule of its own
 cmm_test('cmm_frames', 64, extra_ways(['optasm']),
          when(have_llvm(), extra_ways(['optasm', 'optllvm'])))
+cmm_test('cmm_unreached_call', 64, extra_ways(['optasm']))
 cmm_test('cmm_slots', 64, extra_ways(['optasm']))
