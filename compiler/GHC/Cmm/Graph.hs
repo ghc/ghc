@@ -378,7 +378,7 @@ copyOutOflow profile conv transfer area actuals updfr_off extra_stack_stuff
   = (stk_size, regs, graph)
   where
     platform = profilePlatform profile
-    (regs, graph) = foldr co ([], mkNop) (setRA ++ args ++ stack_params)
+    (regs, graph) = foldr co ([], mkNop) (setRA ++ stack_params ++ args)
 
     co :: (CmmExpr, ParamLocation)
        -> ([GlobalRegUse], CmmAGraph)

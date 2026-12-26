@@ -329,11 +329,39 @@ layout cfg procpoints liveness entry entry_args final_stackmaps final_sp_high bl
        --
        -- our block:
        --    middle0          -- the original middle nodes
-       --    middle1          -- live variable saves from handleLastNode
+       --    middle1          -- live variable saves from handleLastNode, before
+       --                        the assignments of argument registers that end
+       --                        middle0
        --    Sp = Sp + sp_off -- Sp adjustment goes here
        --    last1            -- the last node
        --
-       let middle_pre = blockToList $ foldl' blockSnoc middle0 middle1
+       let middle0' = blockToList middle0
+           -- copied by (++) only where something is appended: always copied,
+           -- the nodes made the compiler run 0.23% more instructions and
+           -- allocate 0.5% more compiling T3294 at -O0, 0.086% more and 0.17%
+           -- more at -O, and 0.081% more and 0.17% more at -O2, on GHC
+           -- 10.1.20261108
+           middle_pre | null middle1 = middle0'
+                      | (regs, before) <- spanEnd assignsArg middle0'
+                      = before ++ middle1 ++ regs
+           -- The saves go before the assignments of argument registers that
+           -- end the block: behind them, a variable saved from such a register
+           -- would first have to move out of the way. They pass what no save
+           -- changes, a local or a literal assigned to any global register but
+           -- Sp, by which the slots are addressed. An argument that this block
+           -- loads from the slot that a save writes keeps its place before
+           -- the saves: behind them, the load would need another register.
+           assignsArg (CmmAssign (CmmGlobal (GlobalRegUse r _)) e) = r /= Sp &&
+             case e of CmmReg (CmmLocal l) -> not (overwritten l)
+                       CmmLit _            -> True
+                       _                   -> False
+           assignsArg _ = False
+           -- (the variables in slots are loaded at the proc points)
+           overwritten l
+             | entry_lbl `setMember` procpoints
+             , Just (_, n) <- lookupUFM (sm_regs stack1) l
+             = or [ m == n | CmmStore (CmmStackSlot Old m) _ _ <- middle1 ]
+             | otherwise = False
 
        let final_blocks =
                manifestSp cfg final_stackmaps stack0 sp0 final_sp_high

@@ -1,0 +1,44 @@
+#include "Cmm.h"
+
+// What a call saves or passes on the stack is stored from the register that it
+// came in (layout in GHC.Cmm.LayoutStack). The test looks in the assembly for
+// moves from %rbx, and into it from another register than %r14, the first
+// argument's: there are none.
+
+// x, the first argument, is saved across the call and y, the second, becomes
+// the call's first argument: x is stored from the register it came in before y
+// moves there.
+
+callee (W_ y) { return (y + 1); }
+
+saved_across_call (W_ x, W_ y)
+{
+    (W_ r) = call callee(y);
+    return (x + r);
+}
+
+// a, the first argument, is the seventh of a tail call, passed on the stack,
+// and b becomes its first: a is stored from the register it came in before b
+// moves there.
+
+callee7 (W_ a, W_ b, W_ c, W_ d, W_ e, W_ f, W_ g) { return (a + g); }
+
+passed_on_stack (W_ a, W_ b, W_ c, W_ d, W_ e, W_ f)
+{
+    jump callee7(b, b, c, d, e, f, a);
+}
+
+// b, in a slot across the first call, is the argument of the second, across
+// which v is saved in that slot: b is loaded into the argument's register,
+// which holds x until v is loaded, and not into another.
+
+next (P_ x) { return (x); }
+
+loaded_from_saved (P_ a, P_ b)
+{
+    W_ v;
+    (P_ x) = call next(a);
+    v = W_[x + 8];
+    call next(b);
+    return (v);
+}

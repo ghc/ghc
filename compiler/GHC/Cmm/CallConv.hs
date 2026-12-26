@@ -65,7 +65,9 @@ assignArgumentsPos profile off conv arg_ty reps = (stk_off, assignments)
       -- separate the stack arguments by pointerhood.
       (reg_assts, stk_args)  = assign_regs [] reps regs
       (stk_off,   stk_assts) = assignStack platform off arg_ty stk_args
-      assignments = reg_assts ++ stk_assts
+      -- those on the stack first: copyOutOflow then stores them before it writes
+      -- the registers, out of whose way a variable in one would have to move
+      assignments = stk_assts ++ reg_assts
 
       assign_regs assts []     _    = (assts, [])
       assign_regs assts (r:rs) regs | isVecType ty   = vec
