@@ -206,6 +206,10 @@ data RA_Context
         --   allocated
         , rc_clobbers   :: [(RealRegs, Regs)]
 
+        -- | 'GHC.CmmToAsm.Reg.Linear.pushedOut' of the procedure being
+        --   allocated
+        , rc_pushedOut  :: BlockId -> RealRegs -> RealReg -> Reg -> Bool
+
         -- | every allocatable register, from which each block's free
         --   registers on entry are derived
         , rc_initFree   :: !RealRegs

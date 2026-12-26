@@ -103,7 +103,8 @@ the order in which a block's predecessors are allocated decides where the moves
 run. The blocks come in dependency order, the path into a loop before the loop's
 body, and a loop's head takes the registers of the path into it. Its back edge
 pays for any difference at every iteration. The preferences of Note [Which
-register to take] there work to keep a loop's values in its head's registers.
+register to take] there, and the moves that pushedOut there keeps, work to keep
+a loop's values in its head's registers.
 
 BUG TODO #27800: a return continuation that enters a loop is allocated before
 the loop, whose edges can then run fixup code at every iteration.

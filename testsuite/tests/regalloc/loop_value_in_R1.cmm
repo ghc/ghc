@@ -1,0 +1,34 @@
+// t comes in R1, whose register the loop writes for each element while t lives
+start {
+  bits64 t, i;
+  t = R1;
+  i = 0;
+again:
+  R1 = bits64[Sp + i];
+  if (R1 & 7 == 0) goto enter;
+  i = i + t;
+  if (i < 800) goto again;
+  jump other [];
+enter:
+  jump other [R1];
+}
+
+// v comes in R1, whose register a seldom path of the loop writes; no other
+// register that is free outlives the call
+start_call {
+  bits64 v, n, i, r;
+  v = R1;
+  n = R2;
+  i = 0;
+again:
+  (r) = foreign "C" f(i);
+  if (r == 0) (likely: False) goto rare;
+cont:
+  i = i + bits64[v];
+  if (i < n) goto again;
+  jump other [];
+rare:
+  R1 = bits64[v + 8];
+  if (R1 & 7 != 0) goto cont;
+  jump other [R1];
+}

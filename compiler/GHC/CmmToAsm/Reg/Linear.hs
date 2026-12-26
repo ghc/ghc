@@ -112,11 +112,13 @@ linearRegAlloc
 
 linearRegAlloc config regs info sccs
  = UDSM $ \us -> do
-    let !(!blocks, RA_State { ra_stack = stack, ra_stats = stats, ra_us = us' })
+    let !loops = [ bs | CyclicSCC bs <- sccs ]
+        !(!blocks, RA_State { ra_stack = stack, ra_stats = stats, ra_us = us' })
             = runR ctx us $
               linearRA_SCCs (li_entries info) (li_regs info) [] sccs
         blocks_moves = [ (b, moveDests instrs)
                        | b@(BasicBlock _ instrs) <- flattenSCCs sccs ]
+        clobbers = regClobbers blocks_moves
         ctx = RA_Context
                 { rc_jumpLocs  = []
                 , rc_jumpRegs  = 0
@@ -125,7 +127,9 @@ linearRegAlloc config regs info sccs
                                    (\as bs -> take 4 (as `union` bs))
                                    (map (mapUFM (: []) . snd) blocks_moves)
                 , rc_info      = info
-                , rc_clobbers  = regClobbers blocks_moves
+                , rc_clobbers  = clobbers
+                , rc_pushedOut = pushedOut (ncgPlatform config) (li_regs info)
+                                           clobbers loops
                 , rc_initFree  = mkRealRegs regs
                 , rc_config    = config }
      in DUniqResult (blocks, stats, getStackUse stack) us'
@@ -224,8 +228,8 @@ regClobbers blocks_moves
       , let hit = mkRealRegs [ rr | RegWithFormat w _ <- written
                                   , Just (RegReal rr) <- [taken w] ]
             -- The real registers written stay, some thirty at a C call:
-            -- firstFree looks up vregs alone. A move of a vreg into a register
-            -- is no such write for the vreg.
+            -- firstFree and pushedOut look up vregs alone. A move of a vreg
+            -- into a register is no such write for the vreg.
             others = foldl' delOneFromUniqSet after $
               [ w | RegWithFormat w@(RegVirtual _) _ <- written ]
               ++ [ v | Just (v, _) <- [takeRegRegMoveInstr i] ]
@@ -236,6 +240,51 @@ regClobbers blocks_moves
     -- minusUniqSet stops
     unite (new, _) (old, prev)
       = let !both = old `unionUniqSets` (new `minusUniqSet` prev) in (both, new)
+
+-- | Whether 'raInsn' is to keep a move, in the given block, for the sake
+-- of a loop: one to the given vreg from the given real register, or from
+-- another vreg that is in it, where an instruction of the loop, a cyclic SCC,
+-- writes the register while the vreg lives. In that register at the loop's
+-- head, the vreg would leave it before the write and come back for each jump
+-- back to the head, which takes the registers of the path into the loop.
+--
+-- Not where the block is in a loop itself, whose iterations would run the move,
+-- too, nor where each of the given free registers of its class is written while
+-- the vreg lives: it might then have to leave the next one as well, as in many
+-- loops that call C.
+--
+-- The instructions of a loop are searched last, for a vreg that 'regClobbers'
+-- has with the register and that is live into the block that the SCC lists
+-- first: with every loop searched the compiler allocated 3% more compiling
+-- a module of nofib's reptile. Made beforehand, the set of all vregs that
+-- a loop pushes out made it run 0.5% more instructions compiling !16269's
+-- CmmManyBasicBlocks.
+pushedOut :: Instruction instr
+          => Platform -> BlockMap Regs -> [(RealRegs, Regs)]
+          -> [[LiveBasicBlock instr]]
+          -> BlockId -> RealRegs -> RealReg -> Reg -> Bool
+pushedOut _ _ _ [] _ _ _ _ = False
+pushedOut platform live_into clobbers loops b free r v
+  = or [ v `elementOfUniqSet` vregs | (hit, vregs) <- clobbers
+                                    , r `elemRealRegs` hit ]
+    && b `notElem` map blockId (concat loops)
+    && free .&. classRegs platform v .&. complement written /= 0
+    && or [ v `elementOfUniqSet` after
+          | blocks@(BasicBlock first _ : _) <- loops
+            -- first need not be the head. A vreg that the loop does not
+            -- assign is live into all its blocks or into none. The move of one
+            -- that it assigns can be dropped wrongly, which costs moves in the
+            -- loop. To ask every block left no procedure of containers, parsec
+            -- or Cabal-syntax fewer moves, and doubled the compiler's
+            -- instructions for 2000 loops in a row.
+          , v `elementOfUniqSet` mapFindWithDefault emptyUniqSet first live_into
+          , BasicBlock _ instrs <- blocks
+          , LiveInstr _ (RU _ ws) after <- instrs
+          , RegWithFormat (RegReal w) _ <- ws, w == r ]
+  where
+    -- all that is written while v lives, as in 'firstFree'
+    written = foldl' (.|.) 0 [ hit | (hit, vregs) <- clobbers
+                                   , v `elementOfUniqSet` vregs ]
 
 -- | Where a block first moves each vreg where it dies, followed through
 -- the next such moves of others: a real register or a vreg.
@@ -328,7 +377,11 @@ raInsn new_instrs id live@LiveInstr { liveInstr = instr } rest
     -- would otherwise have to swap with that vreg. Where none has a vreg in
     -- src's register, the jump moves dst on its own edge, where the move here
     -- would run on every path out of the block.
-    RA_Context { rc_jumpLocs = locs, rc_jumpRegs = jumpRegs } <- getContextR
+    -- Nor where a loop would push dst out of src's register ('pushedOut'), such
+    -- as R1's, which each evaluation writes: the move here runs outside
+    -- the loop, though on every path out of the block.
+    RA_Context { rc_jumpLocs = locs, rc_jumpRegs = jumpRegs
+               , rc_pushedOut = pushed_out } <- getContextR
     freeregs <- getFreeRegsR
     let wantedElsewhere rr dst
           = any (`elemRealRegs` freeregs) rs && rr `notElem` rs
@@ -349,7 +402,8 @@ raInsn new_instrs id live@LiveInstr { liveInstr = instr } rest
                             -- an allocatable one, as it dies here
                             RegReal r -> Just r
                             _         -> realReg <$> lookupUFM regs src,
-                          not (wantedElsewhere rr dst) -> do
+                          not (wantedElsewhere rr dst
+                                 || pushed_out id freeregs rr dst) -> do
            let !held = RealRegUsage rr (heldAt vr fmt)
            -- (a real src is in neither map)
            setAssigR $ Assignment (addToUFM (delFromUFM regs src) dst held)

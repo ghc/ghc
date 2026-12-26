@@ -28,3 +28,7 @@ x86_64_grep('loop_var_call_args', r'^\(\d+, \d+, \d+, (?![01],)(\d+),',
             '-ddump-asm-stats', cmm_src)
 x86_64_grep('loop_var_next', r'^\(\d+, \d+, \d+, (?!0,)(\d+),',
             '-ddump-asm-stats', cmm_src)
+# At most one clobber, load and joinRR, and four moves between registers in all
+x86_64_grep('loop_value_in_R1',
+            r'^\((?!0, [01], [01], [01], 0, [0-4]\))(\d.*)\)',
+            '-ddump-asm-stats', cmm_src)
