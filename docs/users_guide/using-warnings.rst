@@ -2742,6 +2742,7 @@ of ``-W(no-)*``.
       * a recursive use of the data type being defined
       * a sum type that cannot be unpacked
       * a type/data family application with no matching instance in the environment
+      * the field of a newtype
 
     However, it is deliberately **not** emitted if:
 

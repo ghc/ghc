@@ -974,7 +974,7 @@ we consult HsImplBang:
   HsStrict False => field not unpacked, warning
                     Example: data T = MkT {-# UNPACK #-} !(Int -> Int)
   HsLazy         => field not unpacked, warning
-                    This can happen in two scenarios:
+                    This can happen in three scenarios:
 
                     1) UNPACK without a bang
                     Example: data T = MkT {-# UNPACK #-} Int
@@ -986,6 +986,12 @@ we consult HsImplBang:
                     type IntU :: UnliftedType
                     data IntU = IntU Int#
                     data T = Test {-# UNPACK #-} IntU
+
+                    3) UNPACK on the field of a newtype
+                    Example: newtype N = MkN {-# UNPACK #-} Int
+                    We never unpack these: see Note [HsImplBangs for newtypes]
+                    in GHC.Types.Id.Make. Unlike in (1), we don't suggest
+                    adding a !, as newtype fields can't have one.
 
 The boolean flag is used only for this warning.
 See #11270 for motivation.

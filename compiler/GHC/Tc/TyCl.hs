@@ -5254,6 +5254,11 @@ checkValidDataCon dflags existential_ok tc con
                -- e.g.   data T = MkT {-# UNPACK #-} Int
                | HsSrcBang _ want_unpack strict_mark <- bang
                , isSrcUnpacked want_unpack, not (is_strict strict_mark)
+               , not (isNewTyCon tc)
+                   -- A newtype field can't have a "!", so don't complain that
+                   -- it lacks one; we report an unusable UNPACK pragma below.
+                   -- Moreover, a newtype field can be representation-polymorphic,
+                   -- in which case isUnliftedType would panic (#21607).
                , not (isUnliftedType orig_arg_ty)
                = addDiagnosticTc (bad_bang n UnpackWithoutStrictness)
 
@@ -5271,6 +5276,7 @@ checkValidDataCon dflags existential_ok tc con
 
                -- Warn about unusable UNPACK pragmas
                -- e.g.   data T a = MkT {-# UNPACK #-} !a      -- Can't unpack
+               --        newtype N = MkN {-# UNPACK #-} Int    -- Never unpacked
                | HsSrcBang _ want_unpack _ <- bang
 
                -- See Note [Detecting useless UNPACK pragmas] in GHC.Core.DataCon.

@@ -6469,6 +6469,7 @@ data BadFieldAnnotationReason where
       * a recursive use of the data type being defined
       * a sum type that cannot be unpacked, see @Note [UNPACK for sum types]@
       * a type/data family application with no matching instance in the environment
+      * the field of a newtype
 
     However, it is deliberately /not/ emitted if:
 
@@ -6476,7 +6477,7 @@ data BadFieldAnnotationReason where
       * the pragma is usable, but unpacking is disabled by @-O0@
 
     Test cases:
-      unpack_sums_5, T3966, T7050, T25672, T23307c
+      unpack_sums_5, T3966, T7050, T25672, T23307c, T21607
 
     Negative test cases (must not trigger this warning):
       T3990

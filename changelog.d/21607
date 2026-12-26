@@ -1,0 +1,5 @@
+section: compiler
+synopsis: Fix a panic when an ``{-# UNPACK #-}`` pragma is used on a
+  representation-polymorphic newtype field.
+issues: #21607
+mrs: !17259
