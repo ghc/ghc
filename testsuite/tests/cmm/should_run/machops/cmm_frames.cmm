@@ -1,0 +1,151 @@
+#include "Cmm.h"
+
+// Stack frames beside the words of a push or a reserve, and behind stack checks
+// (GHC.Cmm.LayoutStack). No variable may be taken to be in a slot that a push
+// or a reserve has written over (procMiddle), or get one among its words
+// (allocate), also where a branch sets up the frame of a call (contInfo). And
+// no frame may be set up ahead of the stack check that makes room for it. The
+// result has a bit for each call in test that returns something else than it
+// should.
+
+INFO_TABLE_RET (cs_frame, RET_SMALL, W_ info_ptr, W_ a, W_ b, W_ c)
+    return (W_ r)
+{
+    return (r + a + b + c);
+}
+
+cs_inc (W_ y) { return (y + 1); }
+
+// The first call leaves x and acc in slots that the reserve has next, whose
+// words the inner loop writes. That loop is entered from the call's return
+// point alone.
+cs_reserve (W_ x)
+{
+    W_ i, j, acc, r, ptr, t1, t2, t3;
+    STK_CHK_GEN();
+    i = 0;
+    acc = 0;
+outer:
+    if (i >= 3) { return (x + acc); }
+    (W_ v) = call cs_inc(x);
+    reserve 4 = ptr {
+        j = 0;
+    inner:
+        W_[ptr + WDS(j)] = 1000 + v + j;
+        j = j + 1;
+        if (j < 4) goto inner;
+        r = W_[ptr] + W_[ptr + WDS(1)] + W_[ptr + WDS(2)] + W_[ptr + WDS(3)];
+    }
+    i = i + 1;
+    if ((i & 1) != 0) goto outer;
+    t1 = r * 3; t2 = r * 5; t3 = r * 7;
+    (W_ u) = call cs_inc(x);
+    acc = acc + u + t1 + t2 + t3 + r;
+    goto outer;
+}
+
+// The loop is in the body of a push and is entered again from the body
+// of another. Where LLVM compiles it, the frame that both edges set up for the
+// loop must lie off the pushed words.
+cs_same (W_ x)
+{
+    W_ y, i;
+    STK_CHK_GEN();
+    i = 0;
+    y = x * 7;
+    push (cs_frame_info, 10, 20, 30) {
+    loop:
+        (W_ v) = call cs_inc(i + y);
+        if (i >= x) { return (v); }
+    }
+    i = i + 1;
+    y = v * 3;
+    (W_ u) = call cs_inc(i);
+    push (cs_frame_info, u, 20, y) {
+        goto loop;
+    }
+}
+
+cs_fill (W_ p, W_ x)
+{
+    W_[p] = x;
+    W_[p + WDS(1)] = x + 1;
+    W_[p + WDS(2)] = x + 2;
+    W_[p + WDS(3)] = x + 3;
+    return (x);
+}
+
+// With optimisation, a branch from outside a reserve to the block that a call
+// in its body returns to, the two blocks being equal. The variables are in the
+// slots that an earlier call left them in: the call's frame must have them in
+// others, off the reserved words, which the callee writes.
+cs_join (W_ x, W_ n)
+{
+    W_ y, z, w, q, ptr;
+    STK_CHK_GEN();
+    y = x * 7; z = x * 11; w = x * 13; q = x * 17;
+    (W_ t) = call cs_inc(x);
+    if (n == 0) goto odd;
+    reserve 4 = ptr {
+        call cs_fill(ptr, 1000);
+    }
+    y = y + z;
+    goto join;
+odd:
+    y = y + z;
+    goto join;
+join:
+    (W_ u) = call cs_inc(y);
+    return (u + t + z + w + q);
+}
+
+cs_down (W_ n)
+{
+    (W_ r) = call cs_check(n - 1, 1);
+    return (r + 1);
+}
+
+// The loop is behind one stack check, and behind the loop is another, the only
+// one on the way through other. With the loop's frame set up ahead of it there,
+// the check reads as passed, and the recursion runs off the stack.
+cs_check (W_ n, W_ c)
+{
+    W_ i, acc, t1, t2, t3;
+    if (n == 0) { return (0); }
+    if (c != 0) goto other;
+    STK_CHK_GEN();
+    i = 0;
+    t1 = n * 3; t2 = n * 5; t3 = n * 7;
+again:
+    if (i >= 3) {
+        acc = t1 + t2 + t3;
+        goto join;
+    }
+    i = i + 1;
+    (W_ u) = call cs_inc(1);
+    if (u == 77) { return (1); }
+    goto again;
+other:
+    acc = n * 15;
+    goto join;
+join:
+    STK_CHK_GEN();
+    (W_ v) = call cs_down(n);
+    return (v + acc - n * 15);
+}
+
+#define TRY(k, f, want) \
+    (W_ r##k) = call f; if (r##k != want) { bad = bad | (1 << k); }
+
+test (bits64 buffer)
+{
+    W_ bad;
+    bad = 0;
+    TRY(0, cs_reserve(5), 64491)
+    TRY(1, cs_same(0), 61)
+    TRY(2, cs_same(5), 18116)
+    TRY(3, cs_join(1, 1), 62)
+    TRY(4, cs_check(5, 0), 5)
+    TRY(5, cs_check(100000, 1), 100000)
+    return (bad);
+}

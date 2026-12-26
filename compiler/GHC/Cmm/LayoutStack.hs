@@ -97,6 +97,9 @@ Pass 1:
           need to save x if it ever needs to be spilled.
       - At an assignment  x = E
         - If x was previously on the stack, it isn't any more
+      - At a store to an old slot, or an assignment that takes the address
+        of old slots, as a reserve in a .cmm file does
+        - The variables that were in those slots aren't there any more
       - At the last node, if it is a call or a jump to a proc point
         - Lay out the stack frame for the call (see setupStackFrame)
         - emit instructions to save all the live variables
@@ -309,7 +312,8 @@ layout cfg procpoints liveness entry entry_args final_stackmaps final_sp_high bl
 
        -- (a) Update the stack map to include the effects of
        --     assignments in this block
-       let stack1 = foldBlockNodesF (procMiddle acc_stackmaps) middle0 stack0
+       let stack1 = foldBlockNodesF (procMiddle (cmmPlatform cfg) acc_stackmaps)
+                                    middle0 stack0
 
        -- (b) Look at the last node and if we are making a call or
        --     jumping to a proc point, we must save the live
@@ -372,21 +376,25 @@ isGcJump _something_else = False
 -- unnecessarily pessimistic, but probably not in the code we
 -- generate.
 
-collectContInfo :: [CmmBlock] -> (ByteOff, LabelMap ByteOff)
+-- Beside it, the calls' ContInfo by the label each returns to.
+collectContInfo :: [CmmBlock] -> (ByteOff, LabelMap ContInfo)
 collectContInfo blocks
   = (maximum (expectNonEmpty ret_offs), mapFromList (catMaybes mb_argss))
  where
   (mb_argss, ret_offs) = mapAndUnzip get_cont blocks
 
-  get_cont :: Block CmmNode x C -> (Maybe (Label, ByteOff), ByteOff)
+  get_cont :: Block CmmNode x C -> (Maybe (Label, ContInfo), ByteOff)
   get_cont b =
      case lastNode b of
         CmmCall { cml_cont = Just l, .. }
-           -> (Just (l, cml_ret_args), cml_ret_off)
+           -> (Just (l, ContInfo cml_ret_args cml_ret_off), cml_ret_off)
         CmmForeignCall { .. }
-           -> (Just (succ, ret_args), ret_off)
+           -> (Just (succ, ContInfo ret_args ret_off), ret_off)
         _other -> (Nothing, 0)
 
+-- | The bytes of arguments that a proc point takes, returned by the calls that
+-- return there, and the offset its frame starts at, their cml_ret_off
+data ContInfo = ContInfo !ByteOff !ByteOff
 
 -- -----------------------------------------------------------------------------
 -- Updating the StackMap from middle nodes
@@ -400,25 +408,44 @@ collectContInfo blocks
 -- on the stack and need to be immediately saved across a call, we
 -- want to just leave them where they are on the stack.
 --
-procMiddle :: LabelMap StackMap -> CmmNode e x -> StackMap -> StackMap
-procMiddle stackmaps node sm
+-- A variable leaves the StackMap where its slot can get another value. That is
+-- at a store to an old slot, such as an argument of a tail call or a field
+-- of a frame that a push in a .cmm file makes. It is also where a reserve
+-- in a .cmm file takes the address of old slots, since its body can write
+-- through that address. A variable stored in the slot it is in leaves too: the
+-- slot is the pushed frame's from there on, and another push of the frame can
+-- have put another value in it. Stores to young slots need no such care: a
+-- call's young area is above the slot of every variable that is live where the
+-- call returns.
+--
+procMiddle :: Platform -> LabelMap StackMap -> CmmNode e x -> StackMap
+           -> StackMap
+procMiddle platform stackmaps node sm
   = case node of
      CmmAssign (CmmLocal r) (CmmLoad (CmmStackSlot area off) _ _)
        -> sm { sm_regs = addToUFM (sm_regs sm) r (r,loc) }
-        where loc = getStackLoc area off stackmaps
-     CmmAssign (CmmLocal r) _other
-       -> sm { sm_regs = delFromUFM (sm_regs sm) r }
+        where loc = getAreaOff stackmaps area + off
+     CmmAssign reg e
+       | CmmStackSlot Old n <- e -> overwritten 0 n sm'
+       | otherwise               -> sm'
+        where sm' = case reg of
+                CmmLocal r -> sm { sm_regs = delFromUFM (sm_regs sm) r }
+                CmmGlobal{} -> sm
+     CmmStore (CmmStackSlot Old n) e _
+       -> overwritten (n - width) n sm
+        where width = widthInBytes (typeWidth (cmmExprType platform e))
      CmmUnsafeForeignCall _ results _
        -> sm { sm_regs = delListFromUFM (sm_regs sm) results }
      _other
        -> sm
-
-getStackLoc :: Area -> ByteOff -> LabelMap StackMap -> StackLoc
-getStackLoc Old       n _         = n
-getStackLoc (Young l) n stackmaps =
-  case mapLookup l stackmaps of
-    Nothing -> pprPanic "getStackLoc" (ppr l)
-    Just sm -> sm_sp sm - sm_args sm + n
+  where
+    -- the bytes from offset @from@, excluded, to offset @to@ get new values,
+    -- and the frame of a proc point that no call returns to, where a branch
+    -- from here on sets it up, starts no lower than @to@
+    overwritten from to m = m { sm_regs = filterUFM untouched (sm_regs m)
+                              , sm_ret_off = max to (sm_ret_off m) }
+      where untouched (r, off) = off <= from
+                                 || off - localRegBytes platform r >= to
 
 
 -- -----------------------------------------------------------------------------
@@ -441,7 +468,7 @@ getStackLoc (Young l) n stackmaps =
 -- extra code that goes *after* the Sp adjustment.
 
 handleLastNode
-   :: CmmConfig -> ProcPointSet -> LabelMap CmmLocalLive -> LabelMap ByteOff
+   :: CmmConfig -> ProcPointSet -> LabelMap CmmLocalLive -> LabelMap ContInfo
    -> LabelMap StackMap -> StackMap -> CmmTickScope
    -> Block CmmNode O O
    -> CmmNode O C
@@ -522,8 +549,8 @@ handleLastNode cfg procpoints liveness cont_info stackmaps
        | Just l <- futureContinuation middle
        , (nub $ filter (`setMember` procpoints) $ successors last) == [l]
        = do
-         let cont_args = mapFindWithDefault 0 l cont_info
-             (assigs, cont_stack) = prepareStack l cont_args (sm_ret_off stack0)
+         let !(ContInfo cont_args ret_off) = contInfo l
+             (assigs, cont_stack) = prepareStack l cont_args ret_off
              out = mapFromList [ (l', cont_stack)
                                | l' <- successors last ]
          return ( assigs
@@ -543,6 +570,13 @@ handleLastNode cfg procpoints liveness cont_info stackmaps
                  , concat [ blk | (_,_,_,blk) <- pps ]
                  , mapFromList [ (l, sm) | (l,_,sm,_) <- pps ] )
 
+     -- For a branch to a proc point, the bytes of arguments it takes and
+     -- the offset its frame starts at, both those of the calls returning to it,
+     -- as the offset here can be that before or after a push in a .cmm file;
+     -- where no call returns to it, no arguments and the offset here
+     contInfo l = fromMaybe (ContInfo 0 (sm_ret_off stack0))
+                            (mapLookup l cont_info)
+
      -- For each successor of this block
      handleBranch :: BlockId -> UniqDSM (BlockId, BlockId, StackMap, [CmmBlock])
      handleBranch l
@@ -559,9 +593,9 @@ handleLastNode cfg procpoints liveness cont_info stackmaps
         --       on the stack.
         | l `setMember` procpoints
         = do
-             let cont_args = mapFindWithDefault 0 l cont_info
+             let !(ContInfo cont_args ret_off) = contInfo l
                  (stack2, assigs) =
-                      setupStackFrame platform l liveness (sm_ret_off stack0)
+                      setupStackFrame platform l liveness ret_off
                                                         cont_args stack0
              (tmp_lbl, block) <- makeFixupBlock cfg sp0 l stack2 tscp assigs
              return (l, tmp_lbl, stack2, block)
@@ -728,9 +762,14 @@ allocate :: Platform -> ByteOff -> LocalRegSet -> StackMap
 allocate platform ret_off live stackmap@StackMap{ sm_sp = sp0
                                               , sm_regs = regs0 }
  =
-   -- we only have to save regs that are not already in a slot
-   let to_save = filter (not . (`elemUFM` regs0)) (Set.elems live)
-       regs1   = filterUFM (\(r,_) -> elemRegSet r live) regs0
+   -- we only have to save regs that are not already in a slot of the frame.
+   -- A slot below ret_off can lie in a pushed frame: in a .cmm file a branch
+   -- from outside a push can lead to the block that a call in the push's body
+   -- returns to.
+   let to_save = filter (not . (`elemUFM` regs1)) (Set.elems live)
+       regs1   = filterUFM (\(r, off) -> r `elemRegSet` live
+                               && off - localRegBytes platform r >= ret_off)
+                           regs0
    in
 
    -- make a map of the stack
@@ -858,13 +897,13 @@ manifestSp cfg stackmaps stack0 sp0 sp_high
     final_middle = maybeAddSpAdj cfg sp0 sp_off
                  . blockFromList
                  . map adj_pre_sp
-                 . elimStackStores stack0 stackmaps area_off
+                 . elimStackStores platform stack0 stackmaps area_off
                  $ middle_pre
     final_last    = optStackCheck (adj_post_sp last)
 
     final_block   = blockJoin first final_middle final_last
 
-    fixup_blocks' = map (mapBlock3' (id, adj_post_sp, id)) fixup_blocks
+    fixup_blocks' = map (mapBlock adj_post_sp) fixup_blocks
 
 getAreaOff :: LabelMap StackMap -> (Area -> StackLoc)
 getAreaOff _ Old = 0
@@ -985,14 +1024,15 @@ optStackCheck n = -- Note [Always false stack check]
 --
 -- Note that we may have to modify the StackMap as we walk through the
 -- code using procMiddle, since an assignment to a variable in the
--- StackMap will invalidate its mapping there.
+-- StackMap, or a store over its slot, will invalidate its mapping there.
 --
-elimStackStores :: StackMap
+elimStackStores :: Platform
+                -> StackMap
                 -> LabelMap StackMap
                 -> (Area -> ByteOff)
                 -> [CmmNode O O]
                 -> [CmmNode O O]
-elimStackStores stackmap stackmaps area_off nodes
+elimStackStores platform stackmap stackmaps area_off nodes
   = go stackmap nodes
   where
     go _stackmap [] = []
@@ -1003,7 +1043,7 @@ elimStackStores stackmap stackmaps area_off nodes
             , area_off area + m == off
             -> go stackmap ns
          _otherwise
-            -> n : go (procMiddle stackmaps n stackmap) ns
+            -> n : go (procMiddle platform stackmaps n stackmap) ns
 
 
 -- -----------------------------------------------------------------------------
