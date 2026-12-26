@@ -223,24 +223,29 @@ slowCall fun stg_args
              fun_iptr <- (CmmReg . CmmLocal) `fmap`
                assignTemp (closureInfoPtr platform align_sat (cmmUntag platform funv))
 
-             -- ToDo: we could do slightly better here by reusing the
-             -- continuation from the slow call, which we have in r.
-             -- Also we'd like to push the continuation on the stack
-             -- before the branch, so that we only get one copy of the
-             -- code that saves all the live variables across the
-             -- call, but that might need some improvements to the
-             -- special case in the stack layout code to handle this
-             -- (see Note [diamond proc point]).
+             -- The fast call returns to the slow call's continuation, in r: a
+             -- heap check in an alternative returns there with the address
+             -- that either call left on the stack, so both need one frame.
+             --
+             -- ToDo: we'd like to set up the frame before the branch,
+             -- so that we only get one copy of the code that saves
+             -- all the live variables across the call, but that might
+             -- need some improvements to the special case in the stack
+             -- layout code to handle this (see Note [diamond proc point]).
 
-             fast_code <- getCode $
-                emitCall (NativeNodeCall, NativeReturn)
-                  (entryCode platform fun_iptr)
-                  (nonVArgs ((P,Just funv):argsreps))
+             updfr_off <- getUpdFrameOff
+             let fast_fun = entryCode platform fun_iptr
+                 fast_args = nonVArgs ((P,Just funv):argsreps)
+                 fast_code = case r of
+                   ReturnedTo k off ->
+                     mkCallReturnsTo profile fast_fun NativeNodeCall fast_args
+                                     k off updfr_off []
+                   AssignedDirectly ->
+                     mkJump profile NativeNodeCall fast_fun fast_args updfr_off
 
              slow_lbl <- newBlockId
              fast_lbl <- newBlockId
              is_tagged_lbl <- newBlockId
-             end_lbl <- newBlockId
 
              let correct_arity = cmmEqWord platform (funInfoArity profile fun_iptr)
                                                     (mkIntExpr platform (toTargetInt n_args))
@@ -252,10 +257,8 @@ slowCall fun stg_args
                    <*> mkCbranch correct_arity fast_lbl slow_lbl (Just True)
                    <*> mkLabel fast_lbl tscope
                    <*> fast_code
-                   <*> mkBranch end_lbl
                    <*> mkLabel slow_lbl tscope
-                   <*> slow_code
-                   <*> mkLabel end_lbl tscope)
+                   <*> slow_code)
              return r
 
            else do
