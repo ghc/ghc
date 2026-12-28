@@ -434,7 +434,7 @@ schemeER_wrk d p (StgTick bp@(Breakpoint tick_ty tick_id fvs) rhs) = do
       toWord :: Maybe (Id, WordOff) -> Maybe (Id, Word)
       toWord = fmap (\(i, wo) -> (i, fromIntegral wo))
       breakInfo = dehydrateCgBreakInfo ty_vars (map toWord idOffSets) tick_ty
-                    (Right tick_id)
+                    (CgSourceBreakId tick_id)
 
   mibi <- newBreakInfo breakInfo
 
@@ -1411,7 +1411,7 @@ doCase d s p scrut bndr alts
               toWord :: Maybe (Id, WordOff) -> Maybe (Id, Word)
               toWord = fmap (\(i, wo) -> (i, fromIntegral wo))
               breakInfo = dehydrateCgBreakInfo ty_vars (map toWord idOffSets) tick_ty
-                            (Left (InternalBreakLoc tick_id))
+                            (CgCaseContBreakId (InternalBreakLoc tick_id))
 
           mibi <- newBreakInfo breakInfo
           return $ case mibi of
@@ -2817,7 +2817,7 @@ mkHpcTickBoxesLabell platform mod =
 
 -- Dehydrating CgBreakInfo
 
-dehydrateCgBreakInfo :: [TyVar] -> [Maybe (Id, Word)] -> Type -> Either InternalBreakLoc BreakpointId -> CgBreakInfo
+dehydrateCgBreakInfo :: [TyVar] -> [Maybe (Id, Word)] -> Type -> CgBreakId -> CgBreakInfo
 dehydrateCgBreakInfo ty_vars idOffSets tick_ty bid =
           CgBreakInfo
             { cgb_tyvars = map toIfaceTvBndr ty_vars

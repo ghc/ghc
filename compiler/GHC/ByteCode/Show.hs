@@ -27,7 +27,7 @@ import GHC.ByteCode.Breakpoints
          InternalBreakpointId (..),
          InternalBreakLoc (..),
          CgBreakInfo (..),
-         InternalModBreaks (..)
+         InternalModBreaks (..), CgBreakId (..)
        )
 import GHC.ByteCode.Binary (OnDiskModuleByteCode (..))
 import GHC.ByteCode.Serialize (readOnDiskModuleByteCode)
@@ -456,14 +456,15 @@ pprVariableBinder (multiplicity, name, type_)
 --   bytecode breakpoint.
 pprCorrespondingSourceBreakpoint :: Module
                                     -- ^ The enclosing module
-                                 -> Either InternalBreakLoc BreakpointId
+                                 -> CgBreakId
                                     -- ^ A reference to the source breakpoint
                                  -> SDoc
                                     -- ^ The textual information
 pprCorrespondingSourceBreakpoint enclosing_module
   = entry (text "corresponding source breakpoint") .
     pprBreakpointID enclosing_module               .
-    either internalBreakLoc id
+    \case CgSourceBreakId   b -> b
+          CgCaseContBreakId b -> internalBreakLoc b
 
 -- | Constructs textual information about the ID of a source breakpoint.
 pprBreakpointID :: Module       -- ^ The enclosing module

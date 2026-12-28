@@ -2112,7 +2112,10 @@ allocateCCS interp ce mbss
               let ccs = IM.map
                     (\info ->
                         fromMaybe (toRemotePtr nullPtr)
-                          (M.lookup (either internalBreakLoc id (cgb_tick_id info)) ccss)
+                          (M.lookup (case cgb_tick_id info of
+                                       CgSourceBreakId b -> b
+                                       CgCaseContBreakId b -> internalBreakLoc b
+                                    ) ccss)
                     )
                     imodBreaks_breakInfo
               assertPpr (count == length ccs)

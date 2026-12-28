@@ -16,7 +16,7 @@ module GHC.ByteCode.Breakpoints
 
     -- ** Internal breakpoint identifier
   , InternalBreakpointId(..), BreakInfoIndex
-  , InternalBreakLoc(..)
+  , CgBreakId(..), InternalBreakLoc(..)
 
     -- * Operations
 
@@ -169,7 +169,7 @@ data CgBreakInfo
    { cgb_tyvars  :: ![IfaceTvBndr] -- ^ Type variables in scope at the breakpoint
    , cgb_vars    :: ![Maybe (IfaceIdBndr, Word)]
    , cgb_resty   :: !IfaceType
-   , cgb_tick_id :: !(Either InternalBreakLoc BreakpointId)
+   , cgb_tick_id :: !CgBreakId
      -- ^ This field records the original breakpoint tick identifier for this
      -- internal breakpoint info. It is used to convert a breakpoint
      -- *occurrence* index ('InternalBreakpointId') into a *definition* index
@@ -185,6 +185,19 @@ data CgBreakInfo
      -- In the case of step-out, see Note [Debugger: Stepout internal break locs]
    }
 -- See Note [Syncing breakpoint info] in GHC.Runtime.Eval
+
+-- | The source-level breakpoint identifier annotated with how it corresponds
+-- to a code-generation-level 'InternalBreakpointId'.
+--
+-- See Note [Breakpoint identifiers] for the distinction between source-level
+-- 'BreakpointId' and 'InternalBreakpointId'.
+data CgBreakId
+  -- | This cg breakpoint has a direct source-location identified by 'BreakpointId'
+  = CgSourceBreakId   !BreakpointId
+  -- | This breakpoint was constructed during code-generation to insert in a
+  -- case continuation for the purposes of :stepout. It refers to another
+  -- source-location via 'InternalBreakLoc'.
+  | CgCaseContBreakId !InternalBreakLoc
 
 -- | Breakpoints created during code generation don't have a source-level tick
 -- location. Instead, we re-use an existing one.
@@ -215,14 +228,18 @@ getBreakSourceId :: InternalBreakpointId -> InternalModBreaks -> BreakpointId
 getBreakSourceId (InternalBreakpointId ibi_mod ibi_ix) imbs =
   assert_modules_match ibi_mod (imodBreaks_module imbs) $
     let cgb = imodBreaks_breakInfo imbs IM.! ibi_ix
-     in either internalBreakLoc id (cgb_tick_id cgb)
+     in case cgb_tick_id cgb of
+          CgSourceBreakId b -> b
+          CgCaseContBreakId b -> internalBreakLoc b
 
 -- | Get the source module for this breakpoint (where the breakpoint is defined)
 getBreakSourceMod :: InternalBreakpointId -> InternalModBreaks -> Module
 getBreakSourceMod (InternalBreakpointId ibi_mod ibi_ix) imbs =
   assert_modules_match ibi_mod (imodBreaks_module imbs) $
     let cgb = imodBreaks_breakInfo imbs IM.! ibi_ix
-     in either (bi_tick_mod . internalBreakLoc) bi_tick_mod (cgb_tick_id cgb)
+     in case cgb_tick_id cgb of
+          CgSourceBreakId b -> bi_tick_mod b
+          CgCaseContBreakId b -> bi_tick_mod (internalBreakLoc b)
 
 -- | Get the source span for this breakpoint
 getBreakLoc :: (Module -> IO ModBreaks) -> InternalBreakpointId -> InternalModBreaks -> IO SrcSpan
@@ -259,7 +276,10 @@ getBreakXXX :: (ModBreaks -> Array BreakTickIndex a) -> (Module -> IO ModBreaks)
 getBreakXXX view lookupModule (InternalBreakpointId ibi_mod ibi_ix) imbs =
   assert_modules_match ibi_mod (imodBreaks_module imbs) $ do
     let cgb = imodBreaks_breakInfo imbs IM.! ibi_ix
-    case either internalBreakLoc id (cgb_tick_id cgb) of
+        bid = case cgb_tick_id cgb of
+                CgSourceBreakId b -> b
+                CgCaseContBreakId b -> internalBreakLoc b
+    case bid of
       BreakpointId{bi_tick_mod, bi_tick_index}
         | bi_tick_mod == ibi_mod
         -> do
@@ -293,6 +313,25 @@ instance Outputable InternalBreakpointId where
 instance NFData InternalBreakpointId where
   rnf InternalBreakpointId{..} =
     rnf ibi_info_mod `seq` rnf ibi_info_index
+
+instance Outputable CgBreakId where
+  ppr (CgSourceBreakId bid) = text "CgSourceBreakId" <+> ppr bid
+  ppr (CgCaseContBreakId ibl) = text "CgCaseContBreakId" <+> ppr ibl
+
+instance NFData CgBreakId where
+  rnf (CgSourceBreakId bid) = rnf bid
+  rnf (CgCaseContBreakId ibl) = rnf ibl
+
+instance Binary CgBreakId where
+  put_ bh (CgSourceBreakId bid) = putByte bh 0 *> put_ bh bid
+  put_ bh (CgCaseContBreakId ibl) = putByte bh 1 *> put_ bh ibl
+
+  get bh = do
+    tag <- getByte bh
+    case tag of
+      0 -> CgSourceBreakId <$> get bh
+      1 -> CgCaseContBreakId <$> get bh
+      _ -> panic "Binary CgBreakId: invalid tag"
 
 instance Outputable CgBreakInfo where
    ppr info = text "CgBreakInfo" <+>

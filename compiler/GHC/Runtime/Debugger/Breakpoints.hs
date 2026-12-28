@@ -254,9 +254,9 @@ mkBreakpointOccurrences = do
       IntMap.foldrWithKey (\info_ix cgi bmp -> do
           let ibi = InternalBreakpointId imod info_ix
           case cgb_tick_id cgi of
-            Right (BreakpointId tick_mod tick_ix)
+            CgSourceBreakId (BreakpointId tick_mod tick_ix)
               -> extendModuleEnvWith (IntMap.unionWith (S.<>)) bmp tick_mod (IntMap.singleton tick_ix [ibi])
-            Left _
+            CgCaseContBreakId _internal_break_loc
               -- Do not include internal breakpoints in the visible breakpoint
               -- occurrences!
               -> bmp
