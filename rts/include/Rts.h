@@ -313,9 +313,10 @@ RTS_PUBLIC int rts_isTracing(void);
    CPU features
    -------------------------------------------------------------------------- */
 
-// The x86 CPU features of the machine, as a bit mask laid out by
-// rts/X86CpuFeatures.h. Zero on other architectures.
-StgWord64 rts_x86CpuFeatures(void);
+// The features of the CPU that the program runs on, as a space-separated list of
+// the names in GHC's -m<feature> flags, e.g. "sse3 ssse3 sse4". Baseline
+// features are left out, and on non-x86 platforms the list is always empty.
+RTS_PUBLIC const char *rts_cpuFeatures(void);
 
 /* -----------------------------------------------------------------------------
    RTS Exit codes

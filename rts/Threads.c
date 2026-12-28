@@ -11,7 +11,7 @@
 #include "RtsFlags.h"
 
 #include "Capability.h"
-#include "CheckVectorSupport.h"
+#include "CpuFeatures.h"
 #include "Updates.h"
 #include "Threads.h"
 #include "STM.h"

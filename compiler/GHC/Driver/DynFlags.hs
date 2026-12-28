@@ -91,7 +91,7 @@ import GHC.Prelude
 
 import GHC.Platform
 import GHC.Platform.CpuFeatures
-import GHC.Platform.HostCpuFeatures (hostX86CpuFeatures)
+import GHC.Platform.HostCpuFeatures (nativeCpuFeatures)
 import GHC.Platform.Ways
 import GHC.Platform.Profile
 
@@ -136,6 +136,7 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.Except (ExceptT)
 import Control.Monad.Trans.Reader (ReaderT)
 import Control.Monad.Trans.Writer (WriterT)
+import Data.Either (fromRight)
 import qualified Data.Set as Set
 import Data.Word
 import System.IO
@@ -1615,12 +1616,12 @@ initPromotionTickContext dflags =
 -- See Note [CPU features] in GHC.Platform.CpuFeatures.
 targetCpuFeatures :: DynFlags -> CpuFeatures
 targetCpuFeatures dflags
-  = initCpuFeatures (platformArch (targetPlatform dflags))
-                    (march_feats `mappend` cpuFeatures dflags)
+  = initCpuFeatures arch (march_feats `mappend` cpuFeatures dflags)
   where
+    arch = platformArch (targetPlatform dflags)
     march_feats = case march dflags of
       Nothing          -> EnumSet.empty
-      Just MArchNative -> fromMaybe EnumSet.empty hostX86CpuFeatures
+      Just MArchNative -> fromRight EnumSet.empty (nativeCpuFeatures arch)
 
 -- -----------------------------------------------------------------------------
 -- LA664

@@ -1,45 +1,50 @@
 {-# LANGUAGE CPP #-}
 
 module GHC.Platform.HostCpuFeatures
-  ( hostX86CpuFeatures
+  ( nativeCpuFeatures
   ) where
 
 import GHC.Prelude
 
 import GHC.Data.EnumSet (EnumSet)
-import GHC.Platform.CpuFeatures (CpuFeature(..))
+import GHC.Platform.ArchOS
+import GHC.Platform.CpuFeatures
+import GHC.Platform.Host (hostPlatformArch)
 
--- The RTS has rts_x86CpuFeatures from GHC 10.1 on, and a stage1 compiler runs
--- on the RTS of its boot compiler. The JavaScript RTS lacks the function.
+-- The RTS has rts_cpuFeatures from GHC 10.1 on, and a stage1 compiler runs on
+-- the RTS of its boot compiler. The JavaScript RTS lacks the function.
 #if MIN_VERSION_GLASGOW_HASKELL(10,1,0,0) && !defined(javascript_HOST_ARCH)
+#define HAVE_RTS_CPU_FEATURES
+#endif
 
+#if defined(HAVE_RTS_CPU_FEATURES)
 import qualified GHC.Data.EnumSet as EnumSet
 
-import Data.Word (Word64)
+import Foreign.C.String (CString, peekCAString)
+import System.IO.Unsafe (unsafePerformIO)
+#endif
 
-#include "rts/X86CpuFeatures.h"
+-- | The CPU features that @-march=native@ enables on the given target
+-- architecture, or why the flag is not supported.
+nativeCpuFeatures :: Arch -> Either String (EnumSet CpuFeature)
+nativeCpuFeatures target
+  | target `notElem` [ArchX86, ArchX86_64]
+  = Left "on targets other than x86 and x86_64"
+  | target /= hostPlatformArch
+  = Left "when the target architecture differs from the host's"
+  | otherwise
+  = maybe (Left "by a stage1 compiler") Right hostCpuFeatures
 
-#define GHC_X86_FEATURE_CONS(feat, cond) feat :
+-- | The features of the CPU that GHC runs on, or 'Nothing' if the RTS that GHC
+-- runs on cannot report them.
+hostCpuFeatures :: Maybe (EnumSet CpuFeature)
+#if defined(HAVE_RTS_CPU_FEATURES)
+hostCpuFeatures = Just $ EnumSet.fromList
+  [ feat | feat <- [minBound ..], fst (cpuFeatureFlag feat) `elem` names ]
+  where
+    names = words $ unsafePerformIO $ peekCAString rts_cpuFeatures
 
--- | The features of the table in @rts/X86CpuFeatures.h@, in row order.
-probedX86CpuFeatures :: [CpuFeature]
-probedX86CpuFeatures = RTS_X86_CPU_FEATURES(GHC_X86_FEATURE_CONS) []
-
--- | The host's x86 CPU features, or 'Nothing' if the RTS that GHC runs on
--- cannot report them.
-hostX86CpuFeatures :: Maybe (EnumSet CpuFeature)
-hostX86CpuFeatures = Just $ EnumSet.fromList
-  [ feat
-  | (bit, feat) <- zip [0 ..] probedX86CpuFeatures
-  , testBit rtsX86CpuFeatures bit
-  ]
-
-foreign import ccall unsafe "rts_x86CpuFeatures"
-  rtsX86CpuFeatures :: Word64
-
+foreign import ccall unsafe "rts_cpuFeatures" rts_cpuFeatures :: CString
 #else
-
-hostX86CpuFeatures :: Maybe (EnumSet CpuFeature)
-hostX86CpuFeatures = Nothing
-
+hostCpuFeatures = Nothing
 #endif

@@ -64,7 +64,6 @@ Observed> bco_sizeW Code
 Observed> broadcastCondition Code
 Observed> cas_word8 Code
 Observed> checkProddableBlock Code
-Observed> checkVectorSupport Code
 Observed> clearImportSymbol Code
 Observed> closeCondition Code
 Observed> closeMutex Code
@@ -238,7 +237,6 @@ Observed> setTSOLink Code
 Observed> setTSOPrev Code
 Observed> setThreadAffinity Code
 Observed> setThreadNode Code
-Observed> setVectorSupport Code
 Observed> setWeakSymbol Code
 Observed> shndx_table_uninit_label Data
 Observed> shouldCompact Code
@@ -440,7 +438,6 @@ Observed> user_era Data
 Observed> validate_trec_optimistic Code
 Observed> vbarf Code
 Observed> vdebugBelch Code
-Observed> vectorSupportGlobalVar Data
 Observed> verifyGot Code
 Observed> verrorBelch Code
 Observed> vsysErrorBelch Code

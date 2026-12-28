@@ -1,2 +1,2 @@
-ghc: on the commandline: -march=native is only supported on x86 and x86_64 targets
+ghc: on the commandline: -march=native is not supported on targets other than x86 and x86_64
 Usage: For basic information, try the `--help' option.

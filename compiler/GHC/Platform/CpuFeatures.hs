@@ -66,7 +66,9 @@ others:
 We keep two representations:
 
   A. 'DynFlags' records the set of flags that were passed, as an
-     'EnumSet' of 'CpuFeature'. Nothing is implied at this stage.
+     'EnumSet' of 'CpuFeature'. Nothing is implied at this stage. Likewise,
+     -march=native is recorded as 'MArchNative', and only 'targetCpuFeatures'
+     looks up which features that stands for.
 
   B. 'initCpuFeatures' turns this set into a 'CpuFeatures' value, applying the
      implications and the baseline of the target architecture. This
