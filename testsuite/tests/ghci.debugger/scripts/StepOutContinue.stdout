@@ -1,0 +1,12 @@
+Breakpoint 0 activated at StepOutContinue.hs:8:7-16
+Breakpoint 1 activated at StepOutContinue.hs:4:7-11
+Stopped in Main.f, StepOutContinue.hs:8:7-16
+_result :: Bool = _
+x :: Int = 10
+Stopped in Main.h, StepOutContinue.hs:4:7-11
+_result :: Int = _
+z :: Int = 10
+True
+Stopped in Main.f, StepOutContinue.hs:8:7-16
+_result :: Bool = _
+x :: Int = 11
