@@ -2183,60 +2183,91 @@ So `simplInId` takes a short cut:
   ones.  E.g. with  data T = MkT !Int Int
       MkT (case x of (a,b) -> a)    -/->   case x of (a,b) -> MkT a
   because the latter is bottom if x is, whereas the former is not.  So
-  `dataConArgInfo` treats all the arguments as lazy if the call is
-  unsaturated, just as `mkArgInfo` does for ordinary functions (see Note
-  [Unsaturated functions] in GHC.Core.Opt.Simplify.Utils).
+  `dataConArgInfo` ignores the bangs if the call is unsaturated, just as
+  `mkArgInfo` ignores the demand signature of an ordinary function.  But an
+  argument of /unlifted/ type is evaluated even by an unsaturated call, so
+  that still gets the StrictArg treatment.
+  See Note [Strict arguments in ArgInfo] in GHC.Core.Opt.Simplify.Utils.
 
-  As it happens we don't know how to generate such a call: workers appear
-  unsaturated only through eta-reduction of (\b -> MkT a b), and then `a` is
-  already evaluated (the wrapper evaluated it), so it is never a `case`.
-  But nothing in Core forbids it, so we are defensive; `saturatedCont` is cheap.
--}
+Note [Data constructor wrappers are treated as lazy]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A data constructor wrapper is not inlined until FinalPhase; see
+Note [Activation for data constructor wrappers] in GHC.Types.Id.Make.
+Until then, how should we treat a call like this?
+    $WS (case x of { A -> e1; B -> e2 })
+where   data T = S !Int | ...    and the wrapper $WS is
+    $WS = \(a::Int). case a of I# b -> S b
+The wrapper is strict in its argument, so we could give it the StrictArg
+treatment, and push the call into the branches of the case.  But both ways
+of doing that work badly (see Note [Duplicating StrictArg]):
 
-{- Note [Simple functions]
-~~~~~~~~~~~~~~~~~~~~~~~~~~
-Consider a call (f e1 .. en) where f
-  (a) has no rewrite rules (not even in the rule base),
-  (b) has no unfolding (so it cannot be inlined, and has no discounts),
-  (c) has a vanilla (nop) demand signature (so it never diverges, and its
-      only strict arguments are the unlifted ones), and
-  (d) is not in a context with rules (contHasRules), so we don't need to
-      be keen to inline in its arguments.
-Then the general machinery of simplOutId and rebuildCall can achieve
-nothing beyond what the much simpler SimpleArgInfo path does; that path
-is the same one we use for data constructor workers, see (SDC2) in
-Note [Simplifying data constructor applications].  `isSimpleFunId` checks
-(b,c); simplOutId checks (a,d).
+* Plan A duplicates the call, giving
+      case x of { A -> $WS e1; B -> $WS e2 }
+  That is exactly what we are trying not to do: see Note [Duplicating join
+  points] and #28229.
 
-This matters at -O0, where interface pragmas are ignored, so all imported
-functions look like this; and for lambda-bound functions at any level.
+* Plan B makes a join point
+      join $j (a::Int) = $WS a in case x of { A -> $j e1; B -> $j e2 }
+  But now we pass a /boxed/ Int to $j.  Moreover ($WS a) is not a constructor
+  application once the wrapper is inlined, so $j gets inlined after all, and
+  we are back with Plan A.
 
-Differences from the general path:
-* Unlifted arguments get the StrictArg treatment even if the call is
-  unsaturated; the general path does not use type strictness then
-  (see Note [Unsaturated functions] in GHC.Core.Opt.Simplify.Utils).
-* When duplicating a StrictArg (Note [Duplicating StrictArg]) we always use
-  Plan B (a join point), just as for data constructors.  The benefits of
-  Plan A mostly come from inlining or rules for the function, once it sees
-  the particular case alternative; and a simple function has neither.
+So instead `dataConWrapArgInfo` treats /all/ the arguments of a wrapper as lazy,
+even the banged and unlifted ones (DCW1). The call is left untouched until the
+wrapper is inlined, in FinalPhase.  That gives
+    case (case x of { A -> e1; B -> e2 }) of I# b -> S b
+and now case-of-case, on the /worker/ S, gives
+    join $j (b::Int#) = S b in case x of { A -> ...$j b1...; B -> ...$j b2... }
+Now the join point takes an unboxed argument, and its RHS is a constructor
+application, which we keep until worker/wrapper has run; see (DJ2)(c) and (DJ3)
+in Note [Duplicating join points].  Test: T28229a.
 
-  The remaining benefit of Plan A is call-pattern specialisation (#3116),
-  for a self-recursive call  go a (case x of ...)  in the RHS of `go`.
-  There `go` can be simple, because the Simplifier zaps the unfolding of
-  a recursive binder while simplifying its RHS (see `subst_id_bndr`).
-  But for a simple function only an /unlifted/ argument takes the StrictArg
-  route.  In #3116 the argument is lifted, and `go` is strict in it only
-  after demand analysis, by which time `go` has a non-nop signature and so
-  is not simple.  So we lose Plan A only for an unlifted argument, before
-  demand analysis; and even then the join point  $j x = go a x  is small,
-  and may well be inlined back into the branches.
+Nothing is lost by waiting: FinalPhase precedes demand analysis and
+worker/wrapper; and `exprIsConApp_maybe` sees through an un-inlined wrapper,
+so case-of-known-constructor is not delayed.
+
+Wrinkle
+
+(DCW1) We even treat the /unlifted/ arguments of a wrapper as lazy, although
+  they are certainly evaluated before the call.  "Lazy" here just means that
+  we simplify the argument where it is, with no StrictArg continuation; and
+  that is always sound.  Giving it a StrictArg would lead to a join point
+  whose RHS is a wrapper application, with the same problems as Plan B above.
+
+(DCW2) So, as documented in this Note, the Simplifier deliberately ignores the
+  wrapper's demand signature.  And so does the demand analyser!  See
+  [DmdAnal for DataCon wrappers] in GHC.Core.Opt.DmdAnal.  So maybe nothing
+  really needs the wrapeprs to have a demand signature at all.  For now, however,
+  they still do, perhaps never really looked at.
+
+Note [Bare variables]
+~~~~~~~~~~~~~~~~~~~~~
+A very common case is an occurrence of a variable `x`, with no arguments;
+for example any lambda-bound or case-bound variable.  If `simplOutId` finds
+that no rule fires and `x` does not inline, there is usually nothing for
+`rebuildCall` to do: there are no arguments to simplify.  So we take a
+short cut straight to `rebuild`, and avoid building an ArgInfo.
+
+We must take the long way round, via `rebuildCall`, if
+  * `x` has rewrite rules, because `rebuildCall` tries the rules again:
+    Plan (AFTER) in Note [When to apply rewrite rules].
+  * `x` is a bottoming thunk, because `rebuildCall` trims the continuation:
+    see Note [Trimming the continuation for bottoming functions].
+
+A variable applied to arguments always goes via `rebuildCall` with a general
+`ArgInfo`, even if it has no rules, no unfolding, and a vanilla demand
+signature (e.g. a lambda-bound function).  We could use a `SimpleArgInfo` for
+such a call, as we do for a data constructor worker; but a `SimpleArgInfo`
+always uses Plan B in Note [Duplicating StrictArg], which loses the benefits
+of Plan A (e.g. call-pattern specialisation, #3116) for a recursive function
+called in its own right-hand side, where it has no unfolding.
 -}
 
 simplInId :: SimplEnv -> InId -> SimplCont -> SimplM (SimplFloats, OutExpr)
 simplInId env var cont
   | Just dc <- isDataConWorkId_maybe var  -- See Note [Simplifying data constructor applications]
   = if dataConRepIsLazy dc
-    then rebuild env (Var var) cont                              -- (SDC1)
+    then rebuild env (Var var) cont                                   -- (SDC1)
     else rebuildCall (zapSubstEnv env) (dataConArgInfo dc cont) cont  -- (SDC2)
 
   | otherwise
@@ -2368,18 +2399,10 @@ simplOutId env fun cont
 
 -- Normal case for (f e1 .. en)
 simplOutId env fun cont
-  = do { rule_base <- getSimplRules
-       ; let rules_for_me = getRules rule_base fun
-       ; if null rules_for_me && isSimpleFunId fun && not (contHasRules cont)
-         then -- A simple function: see Note [Simple functions]
-              rebuildCall env (simpleFunArgInfo fun) cont
-         else simplOutId_general env fun rules_for_me cont }
-
-simplOutId_general :: SimplEnvIS -> OutId -> [CoreRule] -> SimplCont
-                   -> SimplM (SimplFloats, OutExpr)
-simplOutId_general env fun rules_for_me cont
   = -- Try rewrite rules: Plan (BEFORE) in Note [When to apply rewrite rules]
-    do { let out_args     = contOutArgs env cont :: [OutExpr]
+    do { rule_base <- getSimplRules
+       ; let rules_for_me = getRules rule_base fun
+             out_args     = contOutArgs env cont :: [OutExpr]
        ; mb_match <- if not (null rules_for_me) &&
                         (isClassOpId fun || activeUnfolding (seMode env) fun)
                      then tryRules env rules_for_me fun out_args
@@ -2403,9 +2426,12 @@ simplOutId_general env fun rules_for_me cont
             Nothing ->
 
     -- Neither worked, so just rebuild
-    do { let arg_info = mkArgInfo env fun rules_for_me cont
-       ; rebuildCall env arg_info cont
-    } } } } }
+    if    not (hasArgs cont)                   -- No arguments
+       && null rules_for_me                    -- No rules to try AFTER
+       && not (isDeadEndSig (idDmdSig fun))    -- No continuation to trim
+    then rebuild env (Var fun) cont            -- See Note [Bare variables]
+    else rebuildCall env (mkArgInfo env fun rules_for_me cont) cont
+    } } } }
 
 ---------------------------------------------------------
 --      Dealing with a call site
@@ -2423,23 +2449,24 @@ rebuildCall :: SimplEnvIS -> ArgInfo -> SimplCont
 -- argument, which is measurable (e.g. compiler/perf/T9961).
 -- Similarly `go` loops over the [Demand] in the RemainingArgDmds; the
 -- Divergence (which says what happens when they run out) does not change.
----------- Data constructor workers and simple functions ------------
+---------- Data constructor workers and wrappers ------------
 -- A specialised, much simpler, version of the general case below
 -- See (SDC2) in Note [Simplifying data constructor applications]
--- and Note [Simple functions]
+-- and Note [Data constructor wrappers are lazy]
 rebuildCall env info@(SimpleArgInfo { ai_app = app0, ai_arg_cbvs = cbvs0 }) cont0
   = assertPpr (checkSimplEnvIS env) (pprBadSimplEnvIS env) $
     go app0 cbvs0 cont0
   where
     -- `app` is the function applied to the arguments so far
-    go :: OutExpr -> [ArgCbvInfo] -> SimplCont -> SimplM (SimplFloats, OutExpr)
+    go :: OutExpr -> Infinite ArgCbvInfo -> SimplCont -> SimplM (SimplFloats, OutExpr)
     go app cbvs (ApplyToTy { sc_arg_ty = arg_ty, sc_cont = cont })
       = go (App app (Type arg_ty)) cbvs cont
 
-    go app cbvs
+    go app cbvs@(Inf cbv cbvs')
        (ApplyToVal { sc_arg = arg, sc_hole_ty = fun_ty, sc_cont = cont })
-      | ArgCbv : _ <- cbvs        -- Strict field or unlifted arg; ArgRepPoly is lazy
-                                  -- See Note [ArgCbvInfo] in GHC.Core.DataCon
+      | ArgCbv <- cbv             -- Strict field or unlifted arg; ArgRepPoly is lazy
+                                  -- See Note [Strict arguments in ArgInfo]
+                                  -- in GHC.Core.Opt.Simplify.Utils
       , ContEx arg_env arg_expr arg_mco <- arg
       , seCaseCase env            -- Only when case-of-case is on.
                                   -- See Note [Case-of-case and full laziness]
@@ -2452,8 +2479,7 @@ rebuildCall env info@(SimpleArgInfo { ai_app = app0, ai_arg_cbvs = cbvs0 }) cont
 
       | otherwise
       = do  { arg' <- simplArg env fun_ty arg
-            ; go (App app arg') (drop 1 cbvs) cont }
-                 -- drop 1: if `cbvs` runs out, further args are lazy
+            ; go (App app arg') cbvs' cont }
 
     go app _ cont   -- Functions in SimpleArgInfo do not have RULES
       = rebuild env app cont
@@ -2462,37 +2488,38 @@ rebuildCall env info@(SimpleArgInfo { ai_app = app0, ai_arg_cbvs = cbvs0 }) cont
 ---------- The general case ------------
 rebuildCall env info@(ArgInfo { ai_fun_id = fun, ai_args = rev_args0, ai_rules = rules
                               , ai_encl = encl, ai_discs = discs0
+                              , ai_arg_cbvs = cbvs0
                               , ai_dmds = dmd_ty0@(DmdType { dt_env = dmd_env0
                                                            , dt_args = dmds0 }) })
             cont0
   = assertPpr (checkSimplEnvIS env) (pprBadSimplEnvIS env $$ ppr info) $
-    go rev_args0 dmds0 discs0 cont0
+    go rev_args0 dmds0 cbvs0 discs0 cont0
   where
-    go :: [ArgSpec] -> [Demand] -> Infinite Int -> SimplCont
+    go :: [ArgSpec] -> [Demand] -> Infinite ArgCbvInfo -> Infinite Int -> SimplCont
        -> SimplM (SimplFloats, OutExpr)
 
     ---------- Bottoming applications --------------
-    go rev_args [] _ cont
+    go rev_args [] _ _ cont
       | isDeadEndDiv (de_div dmd_env0)  -- c.f. splitArgDmd
       -- When we run out of demands, it means that the call is definitely bottom.
       -- See (TC2) in Note [Trimming the continuation for bottoming functions]
       = rebuild env (argInfoExpr fun rev_args) (mkBottomCont cont)
 
     ---------- Simplify type applications --------------
-    go rev_args dmds discs (ApplyToTy { sc_arg_ty = arg_ty, sc_hole_ty = hole_ty, sc_cont = cont })
-      = go (TyArg { as_arg_ty = arg_ty, as_hole_ty = hole_ty } : rev_args) dmds discs cont
+    go rev_args dmds cbvs discs (ApplyToTy { sc_arg_ty = arg_ty, sc_hole_ty = hole_ty, sc_cont = cont })
+      = go (TyArg { as_arg_ty = arg_ty, as_hole_ty = hole_ty } : rev_args) dmds cbvs discs cont
 
     ---------- Simplify value arguments --------------------
-    go rev_args dmds discs@(Inf _ discs')
+    go rev_args dmds cbvs@(Inf cbv cbvs') discs@(Inf _ discs')
        (ApplyToVal { sc_arg = arg, sc_hole_ty = fun_ty, sc_cont = cont })
       | ContEx arg_env arg_expr arg_mco <- arg
       , seCaseCase env            -- Only when case-of-case is on.
                                   -- See Note [Case-of-case and full laziness]
-      , isStrUsedDmd dmd          -- Strict arguments; c.f. isStrictArgInfo
-                                  -- NB: mkArgInfo makes unlifted args strict
+      , is_strict                 -- Strict arguments
       = simplExprF (arg_env `setInScopeFromE` env) arg_expr $
         addCastMCo arg_mco $
         StrictArg { sc_fun = info { ai_args = rev_args, ai_discs = discs
+                                  , ai_arg_cbvs = cbvs
                                   , ai_dmds = dmd_ty0 { dt_args = dmds } }
                   , sc_fun_ty = fun_ty
                   , sc_dup = NoDup
@@ -2513,7 +2540,7 @@ rebuildCall env info@(ArgInfo { ai_fun_id = fun, ai_args = rev_args0, ai_rules =
                       Stop (funArgTy fun_ty) (lazyArgCallCtxt encl discs)
                            (subDemandIfEvaluated dmd)   -- c.f. mkLazyArgStop
             ; go (ValArg { as_arg = arg', as_hole_ty = fun_ty, as_dmd = dmd } : rev_args)
-                 dmds' discs' cont }
+                 dmds' cbvs' discs' cont }
       where
         !(dmd, dmds') = case dmds of
                           dmd : dmds' -> (dmd, dmds')
@@ -2522,8 +2549,13 @@ rebuildCall env info@(ArgInfo { ai_fun_id = fun, ai_args = rev_args0, ai_rules =
                              -- so the default demand is topDmd
                           -- Bang: avoid allocating thunks for dmd and dmds'
 
+        -- See Note [Strict arguments in ArgInfo] in GHC.Core.Opt.Simplify.Utils
+        is_strict = case cbv of
+                      ArgCbv -> True               -- (SA1): unlifted argument
+                      _      -> isStrUsedDmd dmd   -- (SA2): strict function
+
     ---------- No further useful info, revert to generic rebuild ------------
-    go rev_arg_specs _ _ cont
+    go rev_arg_specs _ _ _ cont
       | null rules
       = rebuild env (argInfoExpr fun rev_arg_specs) cont
       | otherwise  -- Try rules again: Plan (AFTER) in Note [When to apply rewrite rules]
@@ -4272,7 +4304,7 @@ mkDupableContWithDmds env _
                , sc_fun_ty = fun_ty })
   -- NB: sc_dup /= OkToDup; that is caught earlier by contIsDupable
   | ArgInfo { ai_dmds = fun_dmds, ai_args = args } <- fun
-       -- A SimpleArgInfo (data constructors, simple functions) always uses
+       -- A SimpleArgInfo (data constructor workers and wrappers) always uses
        -- Plan B: see (DJ4) in Note [Duplicating join points]
   , thumbsUpPlanA cont
   = -- Use Plan A of Note [Duplicating StrictArg]
@@ -4402,6 +4434,7 @@ mkDupableStrictBind env arg_bndr join_rhs res_ty
              arg_info = ArgInfo { ai_fun_id = join_bndr
                                 , ai_rules  = [], ai_args = []
                                 , ai_encl   = False, ai_dmds = nopDmdType
+                                , ai_arg_cbvs = typeArgCbvInfos (idType join_bndr)
                                 , ai_discs  = Inf.repeat 0 }
        ; return ( addJoinFloats (emptyFloats env) $
                   unitJoinFloat                   $
@@ -4699,19 +4732,19 @@ To achieve this parsimonious inlining of join points, we do three things:
    this by giving all data constructor applications a `SimpleArgInfo`, which
    always uses Plan B (see the StrictArg case of mkDupableContWithDmds):
    * Workers: see (SDC2) in Note [Simplifying data constructor applications]
-   * Wrappers: see `mkArgInfo`.  A wrapper is not inlined until FinalPhase
-     (Note [Activation for data constructor wrappers]), but exprIsConApp_maybe
-     sees through it, so it behaves just like a worker.  For example, with
+     For example, with
         data T = MkT !Int Int
      consider
-        case $WMkT (case v of { A -> e1; B -> e2 }) x of MkT g y -> blah
+        case MkT (case v of { A -> e1; B -> e2 }) x of MkT g y -> blah
      Plan A would give
         join $j2 g y = blah
         in case v of { A -> $j2 e1 x; B -> $j2 e2 x }
      and `blah` can no longer see that `y` is `x`.  Plan B gives
-        join $j a = case $WMkT a x of MkT g y -> blah
+        join $j a = case MkT a x of MkT g y -> blah
         in case v of { A -> $j e1; B -> $j e2 }
      and the case-of-known-constructor in $j tells `blah` that `y` is `x`.
+   * Wrappers: the question does not arise, because we treat all the arguments
+     of a wrapper as lazy; see Note [Data constructor wrappers are lazy].
 
    That same Note [Duplicating StrictArg] explains why we sometimes want Plan A
    when the RHS of the new join point would be a non-data-constructor

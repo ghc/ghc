@@ -748,7 +748,13 @@ mkDataConRep :: Platform
              -> UniqSM (DataConRep, [HsImplBang], [StrictnessMark])
 mkDataConRep platform dc_bang_opts fam_envs wrap_name data_con
   | not wrapper_reqd
-  = return (NoDataConRep, arg_ibangs, rep_strs)
+  = return (NoDataConRep, arg_ibangs, dropList eq_spec rep_strs)
+      -- dropList eq_spec: with no wrapper, the equalities of a GADT-style
+      -- constructor are not arguments of the worker, so they get no
+      -- StrictnessMark.  This matters only for `type data` constructors, the
+      -- only wrapper-less ones that can have an eq_spec; see the NoDataConRep
+      -- case of GHC.Core.DataCon.dataConRepArgTys.  Each equality has exactly
+      -- one (lazy) mark, at the front of rep_strs.  Test: T28169c
 
   | otherwise
   = do { wrap_args <- mapM (newLocal (fsLit "conrep")) wrap_arg_tys

@@ -1626,9 +1626,9 @@ Wrinkles:
 Note [DmdAnal for DataCon wrappers]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 We give DataCon wrappers a (necessarily flat) demand signature in
-`GHC.Types.Id.Make.mkDataConRep`, so that passes such as the Simplifier can
-exploit it via the call to `GHC.Core.Opt.Simplify.Utils.isStrictArgInfo` in
-`GHC.Core.Opt.Simplify.Iteration.rebuildCall`. But during DmdAnal, we *ignore*
+`GHC.Types.Id.Make.mkDataConRep`.  The Simplifier used to exploit it, but no
+longer does: see Note [Data constructor wrappers are lazy] in
+GHC.Core.Opt.Simplify.Iteration.  And during DmdAnal, we *ignore*
 the demand signature of a DataCon wrapper, and instead analyse its unfolding at
 every call site.
 

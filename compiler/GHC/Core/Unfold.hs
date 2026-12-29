@@ -181,7 +181,7 @@ data CallCtxt
                         --   The continuation consumes the value in a non-trivial way
                         --   See Note [Call contexts for strict positions]
                         --   in GHC.Core.Opt.Simplify.Utils
-  | StrictFieldCtxt     -- Strict argument of a data constructor (or simple function)
+  | StrictFieldCtxt     -- Strict argument of a data constructor
                         --   A very boring consumer: INLINE things inline, but
                         --   an EvaldArg does not count as interesting.
                         --   See Note [Call contexts for strict positions]
