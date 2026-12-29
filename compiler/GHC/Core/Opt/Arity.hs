@@ -868,7 +868,7 @@ Wrinkles:
   * With -fno-do-lambda-eta-expansion, `tryEtaExpandRhs` records the arity and
     the bottoming signature on `f`, but leaves its right-hand side alone.
 
-  * A recursive, bottoming join point gets its arity from `findRhsArity`, and
+  * A bottoming join point gets its arity from `findRhsArity`, and
     hence from `safeArityType`, but join points are never eta-expanded; see
     Note [Do not eta-expand join points].
 
@@ -977,7 +977,7 @@ Here are the details:
                                  -- woo :: Int# -> Int -> a, diverges after 2 args
   Here `arityType` gives \(C?)(X?).⊥, and `safeArityType` trims it to \(C?).T.
 
-  See tests T28300c, T28300d, T28300h.
+  See tests T28300c, T28300d, T28300h, T28300j.
 
 (PB4) When `-fpedantic-bottoms` is ON, (PB3) may give a bottoming function an
   arity smaller than the depth of its demand signature:
@@ -1247,14 +1247,16 @@ findRhsArity :: ArityOpts -> RecFlag -> Id -> CoreExpr
 
 findRhsArity opts is_rec bndr rhs
   | isJoinId bndr
-  = (False, join_arity_type)
+  = (False, arity_type)
     -- False: see Note [Do not eta-expand join points]
     -- But do return the correct arity and bottom-ness, because
     -- these are used to set the bndr's IdInfo (#15517)
     -- Note [Invariants on join points] invariant 2b, in GHC.Core
+    -- Apart from that, join points are treated just like other bindings;
+    -- see Note [Arity for recursive join bindings]
 
   | otherwise
-  = (arity_increased, non_join_arity_type)
+  = (arity_increased, arity_type)
     -- arity_increased: eta-expand if the analysis finds a greater arity
     -- than exprArity, which already takes account of PAPs
   where
@@ -1262,26 +1264,17 @@ findRhsArity opts is_rec bndr rhs
       -- See Note [Do not eta-expand PAPs] in GHC.Core.Opt.Simplify.Utils
       -- We need not trim old_arity to the typeArity of bndr_ty (as
       -- exprArity would): we use it only to compare with the arity of
-      -- non_join_arity_type, which is already trimmed to that typeArity.
+      -- arity_type, which is already trimmed to that typeArity.
       -- If old_arity exceeds it, then arity_increased is False either way.
       -- So, purely as an optimisation, we use untrimmedExprArity
 
     init_env :: ArityEnv
     init_env = findRhsArityEnv opts (isJoinId bndr)
 
-    -- Non-join-points only
-    non_join_arity_type = case is_rec of
-                             Recursive    -> go 0 botArityType  -- See (AA3)
-                             NonRecursive -> step init_env
-    arity_increased = arityTypeArity non_join_arity_type > old_arity
-
-    -- Join-points only
-    -- See Note [Arity for non-recursive join bindings]
-    -- and Note [Arity for recursive join bindings]
-    join_arity_type = case is_rec of
-                         Recursive    -> go 0 botArityType
-                         NonRecursive -> cap_arity $
-                                         trimArityTypeTy bndr_ty (cheapArityType rhs)
+    arity_type = case is_rec of
+                    Recursive    -> go 0 botArityType  -- See (AA3)
+                    NonRecursive -> step init_env
+    arity_increased = arityTypeArity arity_type > old_arity
 
     bndr_ty        = idType bndr
     bndr_sig       = idDmdSig bndr
@@ -1721,24 +1714,6 @@ Obviously `f` should get arity 4.  But it's a bit tricky:
    we just want to know its arity.  So we have a flag am_no_eta,
    switched on when doing findRhsArity on a join point RHS. If
    the flag is on, we allow free join points, but not otherwise.
-
-
-Note [Arity for non-recursive join bindings]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-Note [Arity for recursive join bindings] deals with recursive join
-bindings. But what about /non-recursive/ones?  If we just call
-findRhsArity, it will call arityType.  And that can be expensive when
-we have deeply nested join points:
-  join j1 x1 = join j2 x2 = join j3 x3 = blah3
-                            in blah2
-               in blah1
-(e.g. test T18698b).
-
-So we call cheapArityType instead.  It's good enough for practical
-purposes.
-
-(Side note: maybe we should use cheapArity for the RHS of let bindings
-in the main arityType function.)
 -}
 
 
@@ -2027,7 +2002,17 @@ data ArityEnv
 
        , am_free_joins :: !Bool  -- True <=> free join points allowed
          -- Used /only/ to support assertion checks
+
+       , am_depth :: !Int
+         -- The number of enclosing right-hand sides of non-recursive lets
+         -- See (ATNR2) in Note [arityType for non-recursive let-bindings]
        }
+
+arityTypeDepthLimit :: Int
+-- `arityType` looks into the right-hand side of a non-recursive let
+-- only when it is nested less deeply than this
+-- See (ATNR2) in Note [arityType for non-recursive let-bindings]
+arityTypeDepthLimit = 2
 
 instance Outputable ArityEnv where
   ppr (AE { am_sigs = sigs, am_free_joins = free_joins })
@@ -2039,6 +2024,7 @@ findRhsArityEnv :: ArityOpts -> Bool -> ArityEnv
 findRhsArityEnv opts free_joins
   = AE { am_opts       = opts
        , am_free_joins = free_joins
+       , am_depth      = 0
        , am_sigs       = emptyVarEnv }
 
 freeJoinsOK :: ArityEnv -> Bool
@@ -2217,7 +2203,12 @@ arityType env (Let (NonRec b rhs) e)
   where
     id_ty    = idType b
     rhs_cost = exprCost env rhs (Just id_ty)
-    env'     = extendSigEnv env b (arityType env rhs)
+    env'     = extendSigEnv env b rhs_at
+    rhs_at | depth < arityTypeDepthLimit
+           = arityType (env { am_depth = depth + 1 }) rhs
+           | otherwise   -- See (ATNR2) in the Note
+           = envIdArityType env b
+    depth    = am_depth env
 
 arityType env (Let (Rec prs) e)
   = -- See Note [arityType for recursive let-bindings]
@@ -2607,7 +2598,8 @@ Wrinkles
 Note [arityType for non-recursive let-bindings]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 For non-recursive let-bindings, we just get the arityType of the RHS,
-and extend the environment.  That works nicely for things like this
+and extend the environment (but see (ATNR2)).  That works nicely for
+things like this
 (#18793):
   go = \ ds. case ds_a2CF of {
                []     -> id
@@ -2648,6 +2640,52 @@ that we can use that information in the A/C branch of the case.
     binder; and the result of `exprEtaExpandArity` need not be type-safe anyway.
     Trimming here would be expensive, because it walks the type of `b`, which
     may have many nested newtypes.  See Note [Arity trimming].
+
+(ATNR2) We look into the RHS of a non-recursive let only to a limited depth.
+  Why?  Consider deeply-nested bindings, each in the RHS of the one before
+  (#28383):
+      f = \x. let g1 = \y1. let g2 = \y2. let g3 = \y3. blah3
+                                         in blah2
+                            in blah1
+              in blah0
+  The Simplifier calls `findRhsArity` for `f`, and `arityType` looks into
+  the RHS of `g1`, and thence into those of `g2` and `g3`.  Then the
+  Simplifier calls `findRhsArity` for `g1`, and `arityType` again looks into
+  the RHSs of `g2` and `g3`; and so on.  That is quadratic in the depth of
+  nesting.
+
+  So the ArityEnv records (in `am_depth`) how many let-RHSs we are inside,
+  and when that reaches `arityTypeDepthLimit` we do not look into the RHS of
+  a let at all.  Instead we use the binder's `idArity` (via `envIdArityType`),
+  just as we do for recursive bindings; see Note [arityType for recursive
+  let-bindings].  Now each RHS is analysed at most `arityTypeDepthLimit`
+  times more than it would be anyway, so the analysis is linear.
+
+  * This is sound: an `idArity` is always safe (Note [SafeArityType]).
+
+  * It loses little.  `findRhsArity` is called on a RHS that the Simplifier
+    has already simplified, so every binder nested inside that RHS has had its
+    arity (and bottoming signature) set by its own call to `findRhsArity`.
+    What we lose is the cost flags and any lambdas beyond that safe arity,
+    which (ATNR1) would otherwise propagate; and, during the fixpoint iteration
+    for a recursive binding, a deeply-nested binder does not see the latest
+    ArityType of the binder being analysed, only the one from the previous
+    Simplifier iteration.
+
+  * In both examples above, the binding (`acc`, `j`) is at depth zero when
+    we analyse the function that encloses it, so a limit of 2 is ample.
+
+  * Only the right-hand sides of non-recursive lets count towards the depth.
+    A let nested in the /body/ of another let is not deeper; and we never
+    look into the RHS of a recursive let.
+
+  Deeply nested bindings are common for join points: a big `case` on string
+  literals makes a chain of several hundred, each in the RHS of the one
+  before (test T26425).  We used to dodge the quadratic behaviour by using a
+  cheaper analysis for non-recursive join points; but that was ad hoc, it
+  got poor arities for the join points, and it was wrong with
+  -fpedantic-bottoms (test T28300j).  The depth limit deals with join points
+  and ordinary bindings alike.  Test ArityLetDepth is quadratic without it.
 
 Note [arityType for recursive let-bindings]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

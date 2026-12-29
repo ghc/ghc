@@ -882,6 +882,13 @@ test ('T26425',
       compile,
       ['-O'])
 
+# Guards against quadratic behaviour in arity analysis of deeply-nested lets (#28383)
+# See (ATNR2) in Note [arityType for non-recursive let-bindings]
+test ('ArityLetDepth',
+      [ collect_compiler_stats('bytes allocated', 10) ],
+      compile,
+      ['-O'])
+
 test ('T26989',
       [ only_ways(['normal']),
         collect_compiler_stats('bytes allocated',1)

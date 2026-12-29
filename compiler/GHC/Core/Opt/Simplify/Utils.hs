@@ -3467,8 +3467,8 @@ to be supplied by the context.  Specifically:
 * Demand info (`idDemandInfo`), the demand that the join point's /use sites/
   place on it.  Its call demand counts `y` too: it might be C(1,C(1,L)),
   where the inner C(1,..) is for `y`.  After pushing in (ApplyTo arg), that
-  one-shot call card would apply to `z`.  For a recursive join point,
-  `findRhsArity` uses the call cards of the demand info (see
+  one-shot call card would apply to `z`.  Now `findRhsArity` uses the
+  call cards of the demand info (see
   `useSiteCallCards`), so it would wrongly treat \z as one-shot, and give the
   join point too large an arity; and that in turn could make an enclosing
   function look cheap, and so be eta-expanded over expensive work.

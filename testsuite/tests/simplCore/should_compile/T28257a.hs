@@ -6,8 +6,8 @@
 -- The early demand analysis (-fstrictness-before=1) gives `j` a call demand
 -- whose inner one-shot card is for `y`, the argument supplied by the context.
 -- Then `hide` inlines and the Simplifier pushes `arg` into j's RHS, which now
--- returns \z.  If the stale demand info survived, findRhsArity (which uses it
--- for recursive join points) would treat \z as one-shot, give `j` arity 2,
+-- returns \z.  If the stale demand info survived, findRhsArity (which uses
+-- it) would treat \z as one-shot, give `j` arity 2,
 -- and `f` would be eta-expanded to arity 3, recomputing `expensive` for every
 -- call of a partial application (f n p).  `f` should have arity 2.
 

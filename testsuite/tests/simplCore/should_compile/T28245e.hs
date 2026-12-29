@@ -5,8 +5,8 @@
 -- join point `j` is analysed in the context C(M,L).  `h2` calls its argument
 -- exactly once, so demand analysis sees that (j xs) diverges, and gives `j` a
 -- bottoming signature of depth 1.  But arity analysis does not see the
--- divergence of an argument of a strict function; and for a recursive join
--- point it uses the call cards of j's demand, C(S,C(M,L)), whose
+-- divergence of an argument of a strict function; and it uses
+-- the call cards of j's demand, C(S,C(M,L)), whose
 -- at-most-once card used to give `j` arity 2.  Now `findRhsArity` never
 -- gives `j` an arity greater than the depth of its bottoming signature.
 -- See (IDA1) in Note [idArity varies independently of dmdTypeDepth]
