@@ -2038,8 +2038,7 @@ forkProcess(HsStablePtr *entry
             // Any threads waiting on I/O or timers should have been
             // removed from I/O manager queues by deleteThread_ above.
             // TODO: but we could assert that here.
-            freeCapabilityIOManager(cap->iomgr);
-            initCapabilityIOManager(cap->iomgr);
+            reinitCapabilityIOManager(cap->iomgr);
 
             // Any suspended C-calling Tasks are no more, their OS threads
             // don't exist now:

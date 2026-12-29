@@ -331,15 +331,10 @@ CapIOManager *allocCapabilityIOManager(Capability *cap);
 /* Initialise the per-capability CapIOManager that lives in each Capability.
  * Called from initCapability(), which is done in the RTS startup in
  * initCapabilities(), and later at runtime via setNumCapabilities().
- *
- * This is separate from allocCapabilityIOManager so that we can re-initialise
- * I/O managers after forkProcess.
  */
 void initCapabilityIOManager(CapIOManager *iomgr);
 
-/* When shutting down a capability, or after forkProcess, free the resources
- * held by a CapIOManager to put it back into a state in which either it can be
- * re-initialised using initCapabilityIOManager, or the whole structure freed.
+/* When shutting down a capability, free the resources held by a CapIOManager.
  *
  * Note that this does not free the CapIOManager structure itself, just the
  * contents.
@@ -348,16 +343,28 @@ void initCapabilityIOManager(CapIOManager *iomgr);
  * when reducing the number of capabilities. Capabilities are disabled rather
  * than freed entirely: the I/O manager keeps running but threads that become
  * runnable are migrated away.
- *
- * It is also used after forkProcess.
  */
 void freeCapabilityIOManager(CapIOManager *iomgr);
 
+/* Re-initialise a CapIOManager in the child process after a fork(). Called
+ * from forkProcess() before running Haskell code. This is called for each
+ * capability. See also restartIOManager.
+ *
+ * This is guaranteed to be called with all unix signals masked: it can rely on
+ * this when doing and necessary adjustments to signal handling.
+ *
+ * This will typically do similar things to the combination of free+init, but
+ * in the knowledge of the context being a fork.
+ */
+void reinitCapabilityIOManager(CapIOManager *iomgr);
+
 /* CapIOManager life cycle:
  *
- * alloc -> init -> free -> free struct
- *           ^        |
- *           +--------+
+ * alloc -> init -> { normal use } -> free -> free struct
+ *                  |            ^
+ *              forkProcess      |
+ *                  |            |
+ *                  +-> reinit --+
  */
 
 /* Init hook: called from hs_init_ghc, very late in the startup after almost
@@ -366,18 +373,16 @@ void freeCapabilityIOManager(CapIOManager *iomgr);
 void startIOManager(void);
 
 
-/* Init hook: called from forkProcess in the child process on the surviving
- * capability.
+/* Restart the I/O manager in the child process after a fork(). Called from
+ * forkProcess once it is safe to run Haskell code. This is only called once,
+ * for the whole I/O manager, on the single surviving capability.
+ * See also reinitCapabilityIOManager.
  *
  * This is synchronous and can run Haskell code, so can change the given cap.
  * TODO: it would make for a cleaner API here if this were made asynchronous.
  */
 void restartIOManager(CapIOManager *iomgr,
           /* inout */ Capability  **pcap);
-
-/* TODO: rationalise initIOManager and initIOManagerAfterFork into a single
-         per-capability init function.
- */
 
 
 /* Called from setNumCapabilities.

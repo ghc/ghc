@@ -53,7 +53,8 @@
 #define TimeToLowResTimeRoundUp(t)   (t)
 #endif
 
-void initCapabilityIOManagerSelect(CapIOManager *iomgr)
+void initCapabilityIOManagerSelect(CapIOManager *iomgr,
+                                   bool after_fork STG_UNUSED)
 {
     iomgr->blocked_queue_hd = END_TSO_QUEUE;
     iomgr->blocked_queue_tl = END_TSO_QUEUE;
@@ -72,7 +73,8 @@ void initCapabilityIOManagerSelect(CapIOManager *iomgr)
 #endif
 }
 
-void freeCapabilityIOManagerSelect(CapIOManager *iomgr USED_IF_PREEMPTION)
+void freeCapabilityIOManagerSelect(CapIOManager *iomgr USED_IF_PREEMPTION,
+                                   bool after_fork STG_UNUSED)
 {
 #if defined(HAVE_PREEMPTION)
     closeFdWakeup(iomgr->interrupt_fd_r, iomgr->interrupt_fd_w);

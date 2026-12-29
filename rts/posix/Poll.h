@@ -14,8 +14,8 @@
 
 #if defined(IOMGR_ENABLED_POLL)
 
-void initCapabilityIOManagerPoll(CapIOManager *iomgr);
-void freeCapabilityIOManagerPoll(CapIOManager *iomgr);
+void initCapabilityIOManagerPoll(CapIOManager *iomgr, bool after_fork);
+void freeCapabilityIOManagerPoll(CapIOManager *iomgr, bool after_fork);
 
 /* Synchronous I/O and timer operations */
 IOSubmitResult syncIOWaitReadyPoll(CapIOManager *iomgr, StgTSO *tso,

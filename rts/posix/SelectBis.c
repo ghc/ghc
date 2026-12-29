@@ -124,7 +124,7 @@ static void processBadFds(CapIOManager *iomgr);
 static void reportSelectError(void) STG_NORETURN;
 
 
-void initCapabilityIOManagerSelectBis(CapIOManager *iomgr)
+void initCapabilityIOManagerSelectBis(CapIOManager *iomgr, bool after_fork STG_UNUSED)
 {
     initClosureTable(&iomgr->aiop_table, ClosureTableCompact);
     iomgr->timeout_queue = emptyTimeoutQueue();
@@ -146,7 +146,7 @@ void initCapabilityIOManagerSelectBis(CapIOManager *iomgr)
 }
 
 
-void freeCapabilityIOManagerSelectBis(CapIOManager *iomgr)
+void freeCapabilityIOManagerSelectBis(CapIOManager *iomgr, bool after_fork STG_UNUSED)
 {
     stgFree(iomgr->rfds);
     stgFree(iomgr->wfds);

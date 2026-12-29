@@ -136,7 +136,7 @@ static void removeFromTables(CapIOManager *iomgr, int i);
 static void reportPollError(int res, nfds_t nfds) STG_NORETURN;
 
 
-void initCapabilityIOManagerPoll(CapIOManager *iomgr)
+void initCapabilityIOManagerPoll(CapIOManager *iomgr, bool after_fork STG_UNUSED)
 {
     initClosureTable(&iomgr->aiop_table, ClosureTableCompact);
     iomgr->timeout_queue = emptyTimeoutQueue();
@@ -161,7 +161,7 @@ void initCapabilityIOManagerPoll(CapIOManager *iomgr)
 }
 
 
-void freeCapabilityIOManagerPoll(CapIOManager *iomgr)
+void freeCapabilityIOManagerPoll(CapIOManager *iomgr, bool after_fork STG_UNUSED)
 {
     stgFree(iomgr->full_poll_table);
 #if defined(HAVE_PREEMPTION)

@@ -408,19 +408,19 @@ void initCapabilityIOManager(CapIOManager *iomgr)
     switch (iomgr_type) {
 #if defined(IOMGR_ENABLED_SELECT)
         case IO_MANAGER_SELECT:
-            initCapabilityIOManagerSelect(iomgr);
+            initCapabilityIOManagerSelect(iomgr, false);
             break;
 #endif
 
 #if defined(IOMGR_ENABLED_SELECTBIS)
         case IO_MANAGER_SELECTBIS:
-            initCapabilityIOManagerSelectBis(iomgr);
+            initCapabilityIOManagerSelectBis(iomgr, false);
             break;
 #endif
 
 #if defined(IOMGR_ENABLED_POLL)
         case IO_MANAGER_POLL:
-            initCapabilityIOManagerPoll(iomgr);
+            initCapabilityIOManagerPoll(iomgr, false);
             break;
 #endif
 
@@ -447,21 +447,58 @@ void freeCapabilityIOManager(CapIOManager *iomgr)
     switch (iomgr_type) {
 #if defined(IOMGR_ENABLED_SELECT)
         case IO_MANAGER_SELECT:
-            freeCapabilityIOManagerSelect(iomgr);
+            freeCapabilityIOManagerSelect(iomgr, false);
             break;
 #endif
 
 #if defined(IOMGR_ENABLED_SELECTBIS)
         case IO_MANAGER_SELECTBIS:
-            freeCapabilityIOManagerSelectBis(iomgr);
+            freeCapabilityIOManagerSelectBis(iomgr, false);
             break;
 #endif
 
 #if defined(IOMGR_ENABLED_POLL)
         case IO_MANAGER_POLL:
-            freeCapabilityIOManagerPoll(iomgr);
+            freeCapabilityIOManagerPoll(iomgr, false);
             break;
 #endif
+        default:
+            break;
+    }
+}
+
+/* This is called for each capability. See also restartIOManager.
+ */
+void reinitCapabilityIOManager(CapIOManager *iomgr)
+{
+    switch (iomgr_type) {
+#if defined(IOMGR_ENABLED_SELECT)
+        case IO_MANAGER_SELECT:
+            freeCapabilityIOManagerSelect(iomgr, true);
+            initCapabilityIOManagerSelect(iomgr, true);
+            break;
+#endif
+
+#if defined(IOMGR_ENABLED_SELECTBIS)
+        case IO_MANAGER_SELECTBIS:
+            freeCapabilityIOManagerSelectBis(iomgr, true);
+            initCapabilityIOManagerSelectBis(iomgr, true);
+            break;
+#endif
+
+#if defined(IOMGR_ENABLED_POLL)
+        case IO_MANAGER_POLL:
+            freeCapabilityIOManagerPoll(iomgr, true);
+            initCapabilityIOManagerPoll(iomgr, true);
+            break;
+#endif
+
+#if defined(IOMGR_ENABLED_MIO_POSIX)
+        case IO_MANAGER_MIO_POSIX:
+            iomgr->control_fd = -1;
+            break;
+#endif
+
         default:
             break;
     }
@@ -527,7 +564,11 @@ void startIOManager(void)
 #endif
 }
 
-/* Called from forkProcess in the child process on the surviving capability.
+/* Called from forkProcess in the child process on the surviving capability,
+ * once we are ready to run Haskell code.
+ *
+ * This is only called once, for the whole I/O manager, on the single surviving
+ * capability. See also reinitCapabilityIOManager.
  */
 void
 restartIOManager(CapIOManager *iomgr, Capability **pcap)

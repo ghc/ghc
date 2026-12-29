@@ -13,8 +13,9 @@ typedef StgWord LowResTime;
 
 LowResTime getDelayTarget (HsInt us);
 
-void initCapabilityIOManagerSelect(CapIOManager *iomgr);
-void freeCapabilityIOManagerSelect(CapIOManager *iomgr);
+void initCapabilityIOManagerSelect(CapIOManager *iomgr, bool after_fork);
+void freeCapabilityIOManagerSelect(CapIOManager *iomgr, bool after_fork);
+
 void wakeupIOManagerSelect(CapIOManager *iomgr);
 
 bool awaitCompletedTimeoutsOrIOSelect(CapIOManager *iomgr, bool wait);

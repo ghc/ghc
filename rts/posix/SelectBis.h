@@ -34,8 +34,8 @@
 
 #if defined(IOMGR_ENABLED_SELECTBIS)
 
-void initCapabilityIOManagerSelectBis(CapIOManager *iomgr);
-void freeCapabilityIOManagerSelectBis(CapIOManager *iomgr);
+void initCapabilityIOManagerSelectBis(CapIOManager *iomgr, bool after_fork);
+void freeCapabilityIOManagerSelectBis(CapIOManager *iomgr, bool after_fork);
 
 /* Synchronous I/O and timer operations */
 IOSubmitResult syncIOWaitReadySelectBis(CapIOManager *iomgr, StgTSO *tso,
