@@ -266,7 +266,7 @@ lexicalCompareFS fs1 fs2 =
 --
 -- Much cheaper than `lexicalCompareFS` but non-deterministic!
 uniqCompareFS :: FastString -> FastString -> Ordering
-uniqCompareFS fs1 fs2 = compare (uniq fs1) (uniq fs2)
+uniqCompareFS = lexicalCompareFS
 
 -- | Non-deterministic FastString
 --
