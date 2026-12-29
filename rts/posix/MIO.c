@@ -70,9 +70,18 @@ void timerManagerNotifySignal(int sig, siginfo_t *info)
 #endif
 
 
-#if defined(THREADED_RTS)
-void
-ioManagerDie (void)
+#if defined(IOMGR_ENABLED_MIO_POSIX)
+void initCapabilityIOManagerMIO(CapIOManager *iomgr, bool after_fork STG_UNUSED)
+{
+    iomgr->control_fd = -1;
+}
+
+void freeCapabilityIOManagerMIO(CapIOManager *iomgr STG_UNUSED, bool after_fork STG_UNUSED)
+{
+    /* nothing for now */
+}
+
+void stopIOManagerMIO (void)
 {
     StgWord8 byte = (StgWord8)IO_MANAGER_DIE;
     uint32_t i;
@@ -101,20 +110,23 @@ ioManagerDie (void)
     }
 }
 
-void
-ioManagerStartCap (Capability **cap)
+void restartIOManagerMIO(Capability **cap)
 {
     rts_evalIO(cap,ensureIOManagerIsRunning_closure,NULL);
 }
 
-void
-ioManagerStart (void)
+void notifyIOManagerCapabilitiesChangedMIO(Capability **cap)
+{
+    rts_evalIO(cap, ioManagerCapabilitiesChanged_closure, NULL);
+}
+
+void startIOManagerMIO (void)
 {
     // Make sure the IO manager thread is running
     Capability *cap;
     if (SEQ_CST_LOAD(&timer_manager_control_wr_fd) < 0) {
         cap = rts_lock();
-        ioManagerStartCap(&cap);
+        restartIOManagerMIO(&cap);
         rts_unlock(cap);
     }
 }

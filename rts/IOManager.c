@@ -433,9 +433,10 @@ void initCapabilityIOManager(CapIOManager *iomgr)
 
 #if defined(IOMGR_ENABLED_MIO_POSIX)
         case IO_MANAGER_MIO_POSIX:
-            iomgr->control_fd = -1;
+            initCapabilityIOManagerMIO(iomgr, false);
             break;
 #endif
+
         default:
             break;
     }
@@ -462,6 +463,13 @@ void freeCapabilityIOManager(CapIOManager *iomgr)
             freeCapabilityIOManagerPoll(iomgr, false);
             break;
 #endif
+
+#if defined(IOMGR_ENABLED_MIO_POSIX)
+        case IO_MANAGER_MIO_POSIX:
+            freeCapabilityIOManagerMIO(iomgr, false);
+            break;
+#endif
+
         default:
             break;
     }
@@ -495,7 +503,8 @@ void reinitCapabilityIOManager(CapIOManager *iomgr)
 
 #if defined(IOMGR_ENABLED_MIO_POSIX)
         case IO_MANAGER_MIO_POSIX:
-            iomgr->control_fd = -1;
+            freeCapabilityIOManagerMIO(iomgr, true);
+            initCapabilityIOManagerMIO(iomgr, true);
             break;
 #endif
 
@@ -517,10 +526,7 @@ void startIOManager(void)
 
 #if defined(IOMGR_ENABLED_MIO_POSIX)
         case IO_MANAGER_MIO_POSIX:
-            /* Posix implementation in posix/Signals.c
-             * TODO: rename ioManagerStart to be less generic, impl specific
-             */
-            ioManagerStart();
+            startIOManagerMIO();
             break;
 #endif
 #if defined(IOMGR_ENABLED_MIO_WIN32)
@@ -577,9 +583,7 @@ restartIOManager(CapIOManager *iomgr, Capability **pcap)
     switch (iomgr_type) {
 #if defined(IOMGR_ENABLED_MIO_POSIX)
         case IO_MANAGER_MIO_POSIX:
-            /* Posix implementation in posix/Signals.c
-             *
-             * TODO: figure out if it is necessary for the threaded MIO case
+            /* TODO: figure out if it is necessary for the threaded MIO case
              * for the starting of the IO manager threads to be synchronous.
              * It would be simpler if it could start them asynchronously and
              * thus not have to have the pcap as an inout param, that could be
@@ -587,7 +591,7 @@ restartIOManager(CapIOManager *iomgr, Capability **pcap)
              * contexts where it is called (forkProcess), there is only a
              * single cap available.
              */
-            ioManagerStartCap(pcap);
+            restartIOManagerMIO(pcap);
             break;
 #endif
         /* The IO_MANAGER_SELECT needs no initialisation */
@@ -608,7 +612,7 @@ void notifyIOManagerCapabilitiesChanged(CapIOManager *iomgr, Capability **pcap)
     switch (iomgr_type) {
 #if defined(IOMGR_ENABLED_MIO_POSIX)
         case IO_MANAGER_MIO_POSIX:
-            rts_evalIO(pcap, ioManagerCapabilitiesChanged_closure, NULL);
+            notifyIOManagerCapabilitiesChangedMIO(pcap);
             break;
 #endif
         default:
@@ -628,7 +632,7 @@ stopIOManager(void)
             /* Posix implementation in posix/Signals.c
              * TODO: rename ioManagerDie to be less generic, impl specific
              */
-            ioManagerDie();
+            stopIOManagerMIO();
             break;
 #endif
 #if defined(IOMGR_ENABLED_MIO_WIN32) || defined(IOMGR_ENABLED_WINIO)
