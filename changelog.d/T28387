@@ -1,0 +1,6 @@
+section: compiler
+synopsis: Fix Core Lint error when RULES involve representation polymorphism
+issues: #28387
+mrs: !17269
+description: This makes sure we enforce the rules restrictiong representation
+  polymorphism in RULES.

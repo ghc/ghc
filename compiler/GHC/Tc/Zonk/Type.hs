@@ -440,6 +440,14 @@ commitFlexi NoFlexi tv zonked_kind
   = pprPanic "NoFlexi" (ppr tv <+> dcolon <+> ppr zonked_kind)
 
 commitFlexi (SkolemiseFlexi tvs_ref) tv zonked_kind
+  | isConcreteTyVar tv
+    -- We cannot quantify over concrete type variables (#28387),
+    -- transfer to the DefaultFlexi case, which will either default them
+    -- or raise an error.
+    -- (see Note [Un-unified unification variables] in GHC.Tc.Zonk.Env,
+    -- point SkolemiseFlexi; this is used only for RULES)
+  = commitFlexi DefaultFlexi tv zonked_kind
+  | otherwise
   = do { let skol_tv = mkTyVar (tyVarName tv) zonked_kind
        ; updTcRef tvs_ref (skol_tv :)
        ; return (mkTyVarTy skol_tv) }

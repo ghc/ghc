@@ -1,0 +1,10 @@
+T28387_fail.hs:18:11: error: [GHC-52083]
+    The argument ‘(f x)’ of ‘g’
+    cannot be assigned a fixed runtime representation, not even by defaulting.
+    Suggested fix: Add a type signature.
+
+T28387_fail.hs:18:11: error: [GHC-52083]
+    The argument ‘(f x)’ of ‘g’
+    cannot be assigned a fixed runtime representation, not even by defaulting.
+    Suggested fix: Add a type signature.
+

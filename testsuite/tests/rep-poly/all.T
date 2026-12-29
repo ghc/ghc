@@ -116,6 +116,9 @@ test('UnliftedNewtypesCoerceFail', normal, compile_fail, [''])
 test('UnliftedNewtypesLevityBinder', normal, compile_fail, [''])
 test('NoEtaRequired', normal, compile, [''])
 
+test('T28387', normal, compile, [''])
+test('T28387_fail', normal, compile_fail, [''])
+
 ###############################################################################
 ## The following tests require rewriting in RuntimeReps,                     ##
 ## i.e. PHASE 2 of the FixedRuntimeRep plan.                                 ##
