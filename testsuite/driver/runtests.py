@@ -472,7 +472,9 @@ for file in t_files:
         with io.open(file, encoding='utf8') as f:
             src = f.read()
 
-        exec(src)
+        # In Python 3.12.0-3.12.9, locals() can differ from globals() here, which
+        # would hide a file's variables from its functions (python/cpython#130809).
+        exec(src, globals())
     except Exception as e:
         traceback.print_exc()
         framework_fail(None, None, 'exception: %s' % e)
