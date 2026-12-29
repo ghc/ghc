@@ -1,0 +1,9 @@
+-- If step-out is "interrupted" by another breakpoint, a :step from that other
+-- breakpoint should not stop at the case continuation enabled by :stepout.
+:load StepOutContinue.hs
+:break 8
+:break 4
+main
+:stepout
+:step
+:step

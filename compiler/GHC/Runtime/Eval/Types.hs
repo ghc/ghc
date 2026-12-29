@@ -83,24 +83,26 @@ data EvalStep
 -- | Given a 'SingleStep' mode, whether the breakpoint was explicitly active,
 -- and the SrcSpan of a breakpoint we hit, return @True@ if we should stop at
 -- this breakpoint.
---
--- In particular, this will always be @False@ for @'RunToCompletion'@ and
--- @'RunAndLogSteps'@. We'd need further information e.g. about the user
--- breakpoints to determine whether to break in those modes.
 breakHere :: Bool       -- ^ Was this breakpoint explicitly active (in the @BreakArray@s)?
+          -> Bool       -- ^ Does this breakpoint head a case-continuation (inserted during cg for step-out)?
           -> SingleStep -- ^ What kind of stepping were we doing
           -> SrcSpan    -- ^ The span of the breakpoint we hit
           -> Bool       -- ^ Should we stop here then?
-breakHere b RunToCompletion _ = b
-breakHere b RunAndLogSteps  _ = b
-breakHere _ SingleStep      _ = True
-breakHere b step break_span   = case step of
-  LocalStep start_span  -> b || break_span `isSubspanOf` start_span
-  ModuleStep start_span -> b || srcSpanFileName_maybe start_span == srcSpanFileName_maybe break_span
+breakHere b cc step break_span = user_enabled || case step of
+  RunToCompletion       -> False
+  RunAndLogSteps        -> False
+  SingleStep            -> visible_brk
+  LocalStep  start_span -> visible_brk && break_span `isSubspanOf` start_span
+  ModuleStep start_span -> visible_brk && srcSpanFileName_maybe start_span == srcSpanFileName_maybe break_span
   StepOut Nothing       -> True
   StepOut (Just start)  ->
     -- See Note [Debugger: Filtering step-out stops]
     not (break_span `isSubspanOf` start)
+  where
+    -- if break was explicitly active (`b`) *and* this is a case continuation (`cc`),
+    -- then it must have been activated by :stepout, not by the user explicitly.
+    user_enabled = b && visible_brk
+    visible_brk  = not cc
 
 {-
 Note [Debugger: Filtering step-out stops]
@@ -132,17 +134,11 @@ The function which determines if we should stop at the current breakpoint is
 `breakHere`. For `StepOut`, `breakHere` will only return `True` if the
 breakpoint is not contained in the function from which step-out was initiated.
 
-Notably, this means we will ignore breakpoints enabled by the user if they are
-contained in the function we are stepping out of.
-
-If we had a way to distinguish whether a breakpoint was explicitly enabled (in
-`BreakArrays`) by the user vs by step-out we could additionally break on
-user-enabled breakpoints; however, it's not straightforward to determine this
-and arguably it may be uncommon for a user to use step-out to run until the
-next breakpoint in the same function. Of course, if a breakpoint in any other
-function is hit before returning to the continuation, we will still stop there
-(`breakHere` will be `True` because the break point is not within the initiator
-function).
+We distinguish whether a breakpoint was explicitly enabled (in `BreakArrays`)
+by the user vs by step-out by looking at whether the breakpoint heads a case
+continuation. If it heads a case continuation and is explicitly enabled, it
+could only have been enabled by step-out bc the user can't enable the "invisible"
+case-cont breakpoints.
 -}
 
 data ExecResult

@@ -1,0 +1,12 @@
+section: ghci
+synopsis: Fix stepping/resuming interaction with ``:stepout``-enabled breaks
+issues: #28381
+mrs: !17268
+description: {
+  - If during ``:stepout`` we hit a breakpoint before actually stepping out,
+    then ``:continue`` from there no longer stops at the case-cont breakpoint
+    that ``:stepout`` had enabled. Same for ``:step``, ``:steplocal`` and
+    ``:stepmodule``.
+  - If there is a user enabled breakpoint in the same function from which
+    step-out is initiated, it is no longer incorrectly ignored.
+}

@@ -1,0 +1,13 @@
+-- :stepout from the scrutinee of a case in f should stop at a breakpoint
+-- enabled by the user in one of the alternatives of f.
+:load StepOutUserBreak.hs
+:break 8 12
+:break 9
+g 10
+:stepout
+:continue
+-- Without the user breakpoint, :stepout goes straight to g.
+:disable 1
+g 10
+:stepout
+:continue

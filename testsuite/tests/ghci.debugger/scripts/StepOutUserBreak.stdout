@@ -1,0 +1,16 @@
+Breakpoint 0 activated at StepOutUserBreak.hs:8:12-14
+Breakpoint 1 activated at StepOutUserBreak.hs:9:12-16
+Stopped in Main.f, StepOutUserBreak.hs:8:12-14
+_result :: Bool = _
+x :: Int = 10
+Stopped in Main.f, StepOutUserBreak.hs:9:12-16
+_result :: Int = _
+x :: Int = 10
+22
+Stopped in Main.f, StepOutUserBreak.hs:8:12-14
+_result :: Bool = _
+x :: Int = 10
+Stopped in Main.g, StepOutUserBreak.hs:(14,7)-(16,12)
+_result :: Int = _
+y :: Int = 10
+22

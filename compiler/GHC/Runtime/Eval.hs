@@ -356,7 +356,7 @@ handleRunStatus step eval_opts expr bindings final_ids status history0 = do
     EvalBreak apStack_ref (Just eval_break) resume_ctxt ccs -> do
       let ibi = evalBreakpointToId eval_break
       let hug = hsc_HUG hsc_env
-      info_brks  <- liftIO $ readIModBreaks hug ibi
+      info_brks <- liftIO $ readIModBreaks hug ibi
       span <- liftIO $ getBreakLoc (readIModModBreaks hug) ibi info_brks
       decl <- liftIO $ intercalate "." <$> getBreakDecls (readIModModBreaks hug) ibi info_brks
 
@@ -368,9 +368,13 @@ handleRunStatus step eval_opts expr bindings final_ids status history0 = do
       apStack_fhv <- liftIO $ mkFinalizedHValue interp apStack_ref
       resume_ctxt_fhv   <- liftIO $ mkFinalizedHValue interp resume_ctxt
 
+      let is_case_cont = case cgb_tick_id (getInternalBreak ibi info_brks) of
+            CgSourceBreakId{} -> False
+            CgCaseContBreakId{} -> True
+
       -- This breakpoint is enabled or we mean to break here;
       -- we want to stop instead of just logging it.
-      if breakHere bactive step span then do
+      if breakHere bactive is_case_cont step span then do
         -- This function only returns control to ghci with 'ExecBreak' when it is really meant to break.
         -- Specifically, for :steplocal or :stepmodule, don't return control
         -- and simply resume execution from here until we hit a breakpoint we do want to stop at.
@@ -462,7 +466,7 @@ resumeExec step mbCnt r = do
               hist' = case mb_brkpt of
                  Nothing -> pure prevHistoryLst
                  Just bi
-                   | breakHere False step span -> do
+                   | breakHere False False step span -> do
                       hist1 <- liftIO (mkHistory hug apStack bi)
                       return $ hist1 `consBL` fromListBL 50 hist
                    | otherwise -> pure prevHistoryLst
