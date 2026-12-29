@@ -110,7 +110,7 @@ doing this is as follows:
       pattern HeadC x <- x:xs where
         HeadC x = [x]
 
-We can then use ``HeadC`` in both expression and pattern contexts. In a pattern
+We can then use ``HeadC`` in both pattern and expression contexts. In a pattern
 context it will match the head of any list with length at least one. In an
 expression context it will construct a singleton list.
 
