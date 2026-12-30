@@ -311,13 +311,36 @@ strictPlusUFM :: UniqFM key elt -> UniqFM key elt -> UniqFM key elt
 strictPlusUFM (UFM x) (UFM y) = UFM (MS.union y x)
 
 plusUFM_C :: (elt -> elt -> elt) -> UniqFM key elt -> UniqFM key elt -> UniqFM key elt
-plusUFM_C f (UFM x) (UFM y) = UFM (M.unionWith f x y)
+plusUFM_C f (UFM x) (UFM y)
+  | M.null x  = UFM y    -- See Note [Short cut for plusUFM_C]
+  | M.null y  = UFM x
+  | otherwise = UFM (M.unionWith f x y)
 
 strictPlusUFM_C :: (elt -> elt -> elt) -> UniqFM key elt -> UniqFM key elt -> UniqFM key elt
-strictPlusUFM_C f (UFM x) (UFM y) = UFM (MS.unionWith f x y)
+strictPlusUFM_C f (UFM x) (UFM y)
+  | M.null x  = UFM y    -- See Note [Short cut for plusUFM_C]
+  | M.null y  = UFM x
+  | otherwise = UFM (MS.unionWith f x y)
 
 strictPlusUFM_C_Directly :: (Unique -> elt -> elt -> elt) -> UniqFM key elt -> UniqFM key elt -> UniqFM key elt
-strictPlusUFM_C_Directly f (UFM x) (UFM y) = UFM (MS.unionWithKey (f . mkUniqueGrimily) x y)
+strictPlusUFM_C_Directly f (UFM x) (UFM y)
+  | M.null x  = UFM y    -- See Note [Short cut for plusUFM_C]
+  | M.null y  = UFM x
+  | otherwise = UFM (MS.unionWithKey (f . mkUniqueGrimily) x y)
+
+{- Note [Short cut for plusUFM_C]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+`M.unionWithKey f m1 m2` returns immediately if either map is empty.  But
+before it gets that far it allocates closures that capture the combining
+function `f` (120 bytes per call, in Dec 2026), even though `f` is never
+called.  (In contrast `M.union`, used by `plusUFM`, passes only static
+functions and allocates nothing.)
+
+Combining with an empty map is common; e.g. the occurrence analyser unions
+the (often empty) `ud_z_in_lam` fields of two UsageDetails at every
+application node.  So in plusUFM_C and friends we test for an empty map
+first.
+-}
 
 -- | `plusUFM_CD f m1 d1 m2 d2` merges the maps using `f` as the
 -- combinding function and `d1` resp. `d2` as the default value if
