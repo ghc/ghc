@@ -41,7 +41,7 @@ import GHC.Core
 import GHC.Core.Utils
 import GHC.Core.FVs
 import GHC.Core.Type
-import GHC.Core.Opt.Arity( exprBotStrictness_maybe )
+import GHC.Core.Opt.Arity( exprIsDeadEnd_maybe, annotateDeadEnd )
 
 import GHC.Types.Var
 import GHC.Types.Id
@@ -290,10 +290,7 @@ addExit in_scope join_arity rhs
     -- We set the signatures, but not the arity, of a bottoming exit join
     -- point, just as float-out does; see (BF8) in Note [Bottoming floats]
     -- in GHC.Core.Opt.SetLevels
-    exit_id2 | Just (_, str_sig, cpr_sig) <- exprBotStrictness_maybe rhs ty
-             = exit_id1 `setIdDmdSig` str_sig
-                        `setIdCprSig` cpr_sig
-             | otherwise = exit_id1
+    exit_id2 = annotateDeadEnd exit_id1 0 (exprIsDeadEnd_maybe rhs)
 
 {-
 Note [Interesting expression]

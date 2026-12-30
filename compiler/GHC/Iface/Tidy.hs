@@ -48,7 +48,7 @@ import GHC.Core.Unfold
 import GHC.Core.FVs
 import GHC.Core.Tidy
 import GHC.Core.Seq         ( seqBinds )
-import GHC.Core.Opt.Arity   ( exprArity, exprBotStrictness_maybe )
+import GHC.Core.Opt.Arity   ( exprArity, exprIsDeadEnd_maybe )
 import GHC.Core.InstEnv
 import GHC.Core.Type
 import GHC.Core.TyCon
@@ -71,7 +71,8 @@ import GHC.Types.Var
 import GHC.Types.Id
 import GHC.Types.Id.Info
 import GHC.Types.InlinePragma ( inlinePragmaActivation, isNeverActive )
-import GHC.Types.Demand  ( isNopSig, nopSig, isDeadEndSig, zapDmdEnvSig )
+import GHC.Types.Demand  ( isNopSig, nopSig, isDeadEndSig, zapDmdEnvSig, mkVanillaDmdSig )
+import GHC.Types.Cpr     ( mkCprSig, botCpr )
 import GHC.Types.Basic
 import GHC.Types.TyThing( implicitTyConThings )
 import GHC.Types.Name hiding (varName)
@@ -1289,7 +1290,7 @@ tidyTopIdInfo rhs_tidy_env name orig_ty orig_rhs tidy_rhs idinfo show_unfold
     -- when we are doing -fexpose-all-unfoldings
 
     --------- Strictness ------------
-    mb_bot_str = exprBotStrictness_maybe orig_rhs orig_ty
+    mb_bot_str = exprIsDeadEnd_maybe orig_rhs
 
     sig = dmdSigInfo idinfo
     final_sig | not (isNopSig sig)
@@ -1298,15 +1299,15 @@ tidyTopIdInfo rhs_tidy_env name orig_ty orig_rhs tidy_rhs idinfo show_unfold
 
               -- No demand signature, so try a
               -- cheap-and-cheerful bottom analyser
-              | Just (_, bot_str_sig, _) <- mb_bot_str
-              = bot_str_sig
+              | Just (n, div) <- mb_bot_str
+              = mkVanillaDmdSig n div
 
               -- No strictness info
               | otherwise = nopSig
 
     cpr = cprSigInfo idinfo
-    final_cpr | Just (_, _, bot_cpr_sig) <- mb_bot_str
-              = bot_cpr_sig
+    final_cpr | Just (n, _) <- mb_bot_str
+              = mkCprSig n botCpr
               | otherwise
               = cpr
 

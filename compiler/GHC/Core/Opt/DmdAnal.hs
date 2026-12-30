@@ -1382,8 +1382,14 @@ BUT see Note [Worker/wrapper arity and join points].
    So if a join point gets a bottoming signature, `dmdAnalRhsSig` trims its
    `idArity` to the depth of that signature.  That is sound, because it is
    always OK to decrease an arity; and it is what the Simplifier will do
-   anyway (see `cap_arity` in `findRhsArity`).  For a non-join-point there is
+   anyway (see `cap_arity` in `tryEtaExpandRhs`).  For a non-join-point there is
    nothing to do, because its signature has depth `idArity` to begin with.
+
+   The trimming may be based on a /provisional/ signature, in an early
+   iteration of `dmdFix`, which says "bottoming" only because some enclosing
+   recursive binder still has its initial `botSig`.  If a later iteration
+   finds a non-bottoming signature, the arity stays trimmed.  That is sound,
+   and harmless: the next run of the Simplifier recomputes the arity.
 
 Note [Worker/wrapper arity and join points]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

@@ -5,12 +5,17 @@ module T28333_A where
 import GHC.Exts
 import Control.Exception
 
--- No demand analysis in this module, so these functions get their
--- demand signatures from arity analysis: see `findRhsArity` in
--- GHC.Core.Opt.Arity, and `tryEtaExpandRhs` in GHC.Core.Opt.Simplify.Utils,
--- which turns the resulting ArityType into a demand signature.
--- They all throw a /precise/ exception, so the signature must say
--- `x` (exnDiv) not `b` (botDiv).
+-- No demand analysis in this module, so the only bottoming signatures come
+-- from `exprIsDeadEnd_maybe`: see Note [Bottoming bindings] in
+-- GHC.Core.Opt.Simplify.Utils.
+-- All these functions can throw a /precise/ exception, so none of them may
+-- get a signature that says `b` (botDiv):
+--   * f1 and f5 get `x` (exnDiv)
+--   * f2, f3 and f4 get no bottoming signature, because `exprIsDeadEnd_maybe`
+--     gives up on a case with alternatives; see (DE2) and (DE3) in
+--     Note [exprIsDeadEnd_maybe] in GHC.Core.Opt.Arity.  They guard against
+--     teaching it to look into case alternatives, and getting the
+--     Divergence wrong.
 
 type M a = State# RealWorld -> (# State# RealWorld, a #)
 

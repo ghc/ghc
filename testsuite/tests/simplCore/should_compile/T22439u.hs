@@ -1,9 +1,10 @@
 module T22439u where
 
 -- `x` is not visibly bottom: its scrutinee diverges, but only
--- in the branches of the inner case.  If arity analysis gives `x` a
--- bottoming signature, we get an empty case (case x of {}), and then
--- inlining `x` gives a Lint warning about an empty case whose
+-- in the branches of the inner case.  If the Simplifier gave `x` a
+-- bottoming signature before demand analysis (i.e. if `exprIsDeadEnd_maybe`
+-- looked into those branches), we'd get an empty case (case x of {}), and
+-- then inlining `x` would give a Lint warning about an empty case whose
 -- scrutinee is not visibly bottom.
 
 data T = A | B

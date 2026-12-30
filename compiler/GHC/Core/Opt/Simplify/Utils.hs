@@ -2398,25 +2398,24 @@ Wrinkles
 tryEtaExpandRhs
   :: SimplEnv -> BindContext -> OutId -> OutExpr
   -> SimplM ( ArityType
-            , IdInfo    -- New IdInfo for the binder: new arity, and maybe
-                        --   adjusted strictness/CPR sigs.  The caller sets it.
+            , OutId     -- The binder, perhaps with bottoming strictness/CPR
+                        --   sigs added.  The caller sets its arity, from the
+                        --   ArityType; see `addLetBndrInfo`
             , OutExpr ) -- Eta-expanded
 -- See Note [Eta-expanding at let bindings]
 tryEtaExpandRhs env bind_cxt bndr rhs
   | seEtaExpand env         -- If Eta-expansion is on
+  , not (isJoinBC bind_cxt) -- and it is not a join point; see GHC.Core.Opt.Arity
+                            --     Note [Do not eta-expand join points]
   , wantEtaExpansion rhs    -- and we'd like to eta-expand e
-  , do_eta_expand           -- and arity analysis finds a greater arity
+  , arity_increased         -- and arity analysis finds a greater arity
                             --     than (exprArity e); NB: not manifestArity
                             --     See Note [Do not eta-expand PAPs]
-                            --     (never true for join points)
   = -- Do eta-expansion.
-    assertPpr( not (isJoinBC bind_cxt) ) (ppr bndr) $
-       -- assert: this never happens for join points; see GHC.Core.Opt.Arity
-       --         Note [Do not eta-expand join points]
     case etaExpandAT in_scope arity_type rhs of
       Just (arity_type', rhs') -> do { tick (EtaExpansion bndr)
-                                     ; return (arity_type', mk_new_info arity_type', rhs') }
-      Nothing -> return (trimmed_at, mk_new_info trimmed_at, rhs)
+                                     ; return (arity_type', bndr1, rhs') }
+      Nothing -> return (trimmed_at, bndr1, rhs)
         where
           trimmed_at = trimArityType (exprArity (idType bndr) rhs) arity_type
         -- Nothing: we could not eta-expand at all, because of representation
@@ -2427,49 +2426,36 @@ tryEtaExpandRhs env bind_cxt bndr rhs
         --     arity of its RHS
 
   | otherwise
-  = -- no Eta-expansion
-    return ( arity_type
-           , mk_new_info arity_type
-           , rhs)
+  = -- Do no eta-expansion, but still return the computed arity_type
+    return (arity_type, bndr1, rhs)
 
   where
     in_scope   = getInScope env
     arity_opts = seArityOpts env
     is_rec     = bindContextRec bind_cxt
-    (do_eta_expand, arity_type) = findRhsArity arity_opts is_rec bndr rhs
 
-    -- Whether or not we eta-expand, add arity and bottoming information,
-    -- taken from the final ArityType.
-    -- We do not widen a (non-bottoming) demand signature if we eta-expand;
-    -- see Note [idArity varies independently of dmdTypeDepth] in GHC.Core.Opt.Arity
-    mk_new_info :: ArityType -> IdInfo
-    mk_new_info at = add_bot $ add_arity $ zap_call_arity info
+    -- Add dead-end strictness/CPR signatures if the RHS is visibly a dead
+    -- end; see Note [Bottoming bindings].  If `bndr` already has a bottoming
+    -- signature (e.g. from demand analysis) leave it alone: it is at least
+    -- as good.
+    bndr1 | isDeadEndId bndr = bndr
+          | otherwise        = annotateDeadEnd bndr 0 (exprIsDeadEnd_maybe rhs)
+
+    -- Arity analysis
+    (old_arity, uncapped_arity_type) = findRhsArity arity_opts is_rec bndr rhs
+    arity_type      = cap_arity uncapped_arity_type
+    arity_increased = arityTypeArity arity_type > old_arity
+
+    cap_arity :: ArityType -> ArityType
+    -- If the binder has a /bottoming/ demand signature (perhaps one we have
+    -- just added, in `bndr1`), never give it an arity greater than the depth
+    -- of that signature.  See (IDA1) in Note [idArity varies independently
+    -- of dmdTypeDepth] in GHC.Core.Opt.Arity
+    cap_arity at
+      | isDeadEndSig bndr_sig = trimArityType (dmdSigDepth bndr_sig) at
+      | otherwise             = at
       where
-        new_arity = arityTypeArity at
-
-        add_arity :: IdInfo -> IdInfo
-        -- Always pin on the new arity
-        add_arity info_so_far = info_so_far `setArityInfo` new_arity
-
-        add_bot :: IdInfo -> IdInfo
-        -- If `at` is bottoming, forget the existing strictness/CPR signatures
-        -- and overwrite with bottoming signatures. See Note [Bottoming bindings]
-        -- Otherwise leave the signatures alone.  In particular, if the existing
-        -- demand signature is bottoming, `findRhsArity` guarantees that
-        -- `new_arity` is no greater than its depth; see (IDA1) in
-        -- Note [idArity varies independently of dmdTypeDepth] in GHC.Core.Opt.Arity
-        add_bot info_so_far
-          | Just (ar, str_sig, cpr_sig) <- arityTypeBotSigs_maybe at
-          = assert (ar == new_arity) $
-            info_so_far `setDmdSigInfo` str_sig
-                        `setCprSigInfo` cpr_sig
-          | otherwise
-          = info_so_far
-
-    info = idInfo bndr
-
-    -- See Note [Zapping call arity] in GHC.Core.Opt.CallArity
-    zap_call_arity = zapCallArityInfo
+        bndr_sig = idDmdSig bndr1
 
 wantEtaExpansion :: CoreExpr -> Bool
 -- Mostly True; but False of trivial RHSs, and of PAPs at the top of the RHS
@@ -2594,10 +2580,19 @@ Then we'd like to drop the dead <alts> immediately.  So it's good to
 propagate the info that x's (or f's) RHS is bottom to x's (or f's)
 IdInfo as rapidly as possible.
 
-We use tryEtaExpandRhs on every binding, and it turns out that the
-arity computation it performs (via GHC.Core.Opt.Arity.findRhsArity) already
-does a simple bottoming-expression analysis.  So all we need to do
-is propagate that info to the binder's IdInfo.
+We use tryEtaExpandRhs on every binding, so that is where we do it.  If the
+binder does not already have a bottoming signature, we use `exprIsDeadEnd_maybe`
+(a cheap demand analysis; see GHC.Core.Opt.Arity) to see if the RHS is visibly
+a dead end, and if so use `annotateDeadEnd` to give the binder bottoming
+strictness and CPR signatures.
+
+We do /not/ use the ArityType computed by `findRhsArity` for this purpose, as
+we once did.  Arity analysis is about eta-expansion, not divergence; and it
+used to overwrite a better signature computed by demand analysis.
+
+`exprIsDeadEnd_maybe` is deliberately cheap: e.g. it gives up on a case
+expression with alternatives, even if all of them diverge.  That's fine: demand
+analysis will find such bottoms.
 
 This showed up in #12150; see comment:16.
 

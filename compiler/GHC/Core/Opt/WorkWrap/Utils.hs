@@ -37,6 +37,7 @@ import GHC.Core.TyCon
 import GHC.Core.TyCon.Set
 import GHC.Core.TyCon.RecWalk
 import GHC.Core.SimpleOpt( SimpleOpts )
+import GHC.Core.Opt.Arity( joinPointValArity )
 
 import GHC.Types.Id
 import GHC.Types.Id.Info
@@ -294,7 +295,7 @@ workWrapArity :: Id -> CoreExpr -> Arity
 -- See Note [Worker/wrapper arity and join points] in DmdAnal
 workWrapArity fn rhs
   = case idJoinPointHood fn of
-      JoinPoint join_arity -> count isId $ fst $ collectNBinders join_arity rhs
+      JoinPoint join_arity -> joinPointValArity join_arity rhs
       NotJoinPoint         -> idArity fn
 
 {-

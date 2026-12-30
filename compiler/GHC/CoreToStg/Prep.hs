@@ -715,7 +715,7 @@ it seems good for CorePrep to be robust.
 cpeJoinPair :: CorePrepEnv -> JoinId -> CoreExpr
             -> UniqSM (JoinId, CpeBody)
 -- Used for all join bindings
--- No eta-expansion: see Note [Do not eta-expand join points] in GHC.Core.Opt.Simplify.Utils
+-- No eta-expansion: see Note [Do not eta-expand join points] in GHC.Core.Opt.Arity
 cpeJoinPair env bndr rhs
   = assert (isJoinId bndr) $
     do { let join_arity = case idJoinPointHood bndr of

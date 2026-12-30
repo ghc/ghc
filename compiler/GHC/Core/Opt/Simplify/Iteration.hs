@@ -868,15 +868,15 @@ makeTrivial env top_lvl dmd occ_fs expr
 
         -- Now something very like completeBind,
         -- but without the postInlineUnconditionally part
-        ; (_, eta_info, expr2) <- tryEtaExpandRhs env (BC_Let top_lvl NonRecursive) var expr1
+        ; (arity_type, var1, expr2) <- tryEtaExpandRhs env (BC_Let top_lvl NonRecursive) var expr1
           -- Technically we should extend the in-scope set in 'env' with
           -- the 'floats' from prepareRHS; but they are all fresh, so there is
           -- no danger of introducing name shadowing in eta expansion
 
         ; unf <- mkLetUnfolding env top_lvl VanillaSrc
-                                (isDeadEndSig (dmdSigInfo eta_info)) False expr2
+                                (isDeadEndId var1) False expr2
 
-        ; let final_id = addLetBndrInfo var eta_info unf
+        ; let final_id = addLetBndrInfo var1 arity_type unf
               bind     = NonRec final_id expr2
 
         ; traceSmpl "makeTrivial" (vcat [text "final_id" <+> ppr final_id, text "rhs" <+> ppr expr2 ])
@@ -970,18 +970,19 @@ completeBind bind_cxt (old_bndr, unf_se) (new_bndr, new_rhs, env)
 
          -- Do eta-expansion on the RHS of the binding
          -- See Note [Eta-expanding at let bindings] in GHC.Core.Opt.Simplify.Utils
-      ; (new_arity, eta_info, eta_rhs) <- tryEtaExpandRhs env bind_cxt new_bndr new_rhs
+      ; (new_arity, new_bndr1, eta_rhs) <- tryEtaExpandRhs env bind_cxt new_bndr new_rhs
 
         -- Simplify the unfolding; see Note [Environment for simplLetUnfolding]
       ; new_unfolding <- simplLetUnfolding (unf_se `setInScopeFromE` env)
                             bind_cxt old_bndr
                             eta_rhs (idType new_bndr) new_arity
-                            (isDeadEndSig (dmdSigInfo eta_info)) old_unf
-                          -- isDeadEndSig: take the dead-end-ness from the new
-                          -- demand signature, which knows about divergence found
-                          -- by demand analysis as well as by arity analysis
+                            (isDeadEndId new_bndr1) old_unf
+                          -- isDeadEndId: take the dead-end-ness from the new
+                          -- demand signature, which tryEtaExpandRhs makes
+                          -- bottoming if the RHS is visibly a dead end; see
+                          -- Note [Bottoming bindings] in GHC.Core.Opt.Simplify.Utils
 
-      ; let final_bndr = addLetBndrInfo new_bndr eta_info new_unfolding
+      ; let final_bndr = addLetBndrInfo new_bndr1 new_arity new_unfolding
         -- See Note [In-scope set as a substitution]
 
       ; if postInlineUnconditionally env bind_cxt old_bndr final_bndr eta_rhs
@@ -1002,14 +1003,22 @@ completeBind bind_cxt (old_bndr, unf_se) (new_bndr, new_rhs, env)
 --                                             , text "eta_rhs" <+> ppr eta_rhs ]) $
              tryCastWorkerWrapper env bind_cxt old_bndr final_bndr eta_rhs }
 
-addLetBndrInfo :: OutId -> IdInfo -> Unfolding -> OutId
--- The IdInfo comes from tryEtaExpandRhs, and has arity and strictness already set.
--- We set the IdInfo of the binder just once here, to save allocation.
-addLetBndrInfo new_bndr info new_unf
+addLetBndrInfo :: OutId -> ArityType -> Unfolding -> OutId
+-- The binder and ArityType come from tryEtaExpandRhs; the binder already
+-- has bottoming strictness/CPR sigs, if appropriate.
+-- We set the IdInfo of the binder just once here, to save allocation:
+-- each `setXXXInfo` allocates a new IdInfo unless they are fused together
+addLetBndrInfo new_bndr new_arity_type new_unf
   = new_bndr `setIdInfo` info2
   where
+    -- Arity info: we set it regardless of the demand signature; see
+    -- Note [idArity varies independently of dmdTypeDepth] in GHC.Core.Opt.Arity
+    -- zapCallArity: see Note [Zapping call arity] in GHC.Core.Opt.CallArity
+    info0 = zapCallArityInfo (idInfo new_bndr)
+            `setArityInfo` arityTypeArity new_arity_type
+
     -- Unfolding info: Note [Setting the new unfolding]
-    info1 = info `setUnfoldingInfo` new_unf
+    info1 = info0 `setUnfoldingInfo` new_unf
 
     -- Demand info: Note [Setting the demand info]
     info2 | isEvaldUnfolding new_unf = lazifyDemandInfo info1 `orElse` info1
