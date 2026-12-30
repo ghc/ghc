@@ -429,7 +429,7 @@ data ArgInfo
   -- argument strictness is completely described by 'ai_arg_cbvs':
   -- a data constructor worker or wrapper.
   -- See Note [Simplifying data constructor applications]
-  -- and Note [Data constructor wrappers are lazy], both in
+  -- and Note [Data constructor wrappers are treated as lazy], both in
   -- GHC.Core.Opt.Simplify.Iteration.
   | SimpleArgInfo {
         ai_fun_id   :: OutId,        -- ^ The function
@@ -478,7 +478,7 @@ These two are recorded separately:
   `dataConArgInfo`.
 
 * A data constructor /wrapper/ is special: we treat all its arguments as lazy.
-  See Note [Data constructor wrappers are lazy] in GHC.Core.Opt.Simplify.Iteration.
+  See Note [Data constructor wrappers are treated as lazy] in GHC.Core.Opt.Simplify.Iteration.
 
 `rebuildCall` gives an argument the StrictArg treatment if either says so.
 
@@ -893,7 +893,7 @@ dataConWrapArgInfo :: Id -> ArgInfo
 -- it does not diverge, so we use a SimpleArgInfo.
 --
 -- We treat /all/ its arguments as lazy, even banged and unlifted ones:
--- see Note [Data constructor wrappers are lazy] in GHC.Core.Opt.Simplify.Iteration
+-- see Note [Data constructor wrappers are treated as lazy] in GHC.Core.Opt.Simplify.Iteration
 dataConWrapArgInfo wrap_id
   = SimpleArgInfo { ai_fun_id   = wrap_id
                   , ai_app      = Var wrap_id
@@ -934,7 +934,7 @@ listToInfCbvs (cbv:cbvs) = Inf cbv cbvs'
 
 mkArgInfo :: SimplEnv -> Id -> [CoreRule] -> SimplCont -> ArgInfo
 mkArgInfo env fun rules_for_fun cont
-  | isDataConWrapId fun           -- See Note [Data constructor wrappers are lazy]
+  | isDataConWrapId fun           -- See Note [Data constructor wrappers are treated as lazy]
   = dataConWrapArgInfo fun        -- in GHC.Core.Opt.Simplify.Iteration
 
   | not (saturatedCont (idArity fun) cont)   -- Note [Unsaturated functions]

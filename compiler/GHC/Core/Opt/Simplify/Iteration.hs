@@ -2236,8 +2236,8 @@ Wrinkle
 
 (DCW2) So, as documented in this Note, the Simplifier deliberately ignores the
   wrapper's demand signature.  And so does the demand analyser!  See
-  [DmdAnal for DataCon wrappers] in GHC.Core.Opt.DmdAnal.  So maybe nothing
-  really needs the wrapeprs to have a demand signature at all.  For now, however,
+  Note [DmdAnal for DataCon wrappers] in GHC.Core.Opt.DmdAnal.  So maybe nothing
+  really needs the wrappers to have a demand signature at all.  For now, however,
   they still do, perhaps never really looked at.
 
 Note [Bare variables]
@@ -2452,7 +2452,7 @@ rebuildCall :: SimplEnvIS -> ArgInfo -> SimplCont
 ---------- Data constructor workers and wrappers ------------
 -- A specialised, much simpler, version of the general case below
 -- See (SDC2) in Note [Simplifying data constructor applications]
--- and Note [Data constructor wrappers are lazy]
+-- and Note [Data constructor wrappers are treated as lazy]
 rebuildCall env info@(SimpleArgInfo { ai_app = app0, ai_arg_cbvs = cbvs0 }) cont0
   = assertPpr (checkSimplEnvIS env) (pprBadSimplEnvIS env) $
     go app0 cbvs0 cont0
@@ -4744,7 +4744,7 @@ To achieve this parsimonious inlining of join points, we do three things:
         in case v of { A -> $j e1; B -> $j e2 }
      and the case-of-known-constructor in $j tells `blah` that `y` is `x`.
    * Wrappers: the question does not arise, because we treat all the arguments
-     of a wrapper as lazy; see Note [Data constructor wrappers are lazy].
+     of a wrapper as lazy; see Note [Data constructor wrappers are treated as lazy].
 
    That same Note [Duplicating StrictArg] explains why we sometimes want Plan A
    when the RHS of the new join point would be a non-data-constructor
