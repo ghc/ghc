@@ -85,9 +85,9 @@ setIrredIfWanted :: CtEvidence -> SwapFlag -> CtEvidence -> TcS ()
 setIrredIfWanted ev_dest swap ev_source
   | CtWanted (WantedCt { ctev_dest = dest }) <- ev_dest
   = case dest of
-      HoleDest hole -> setWantedEq dest $
+      HoleDest {} -> setWantedEq dest $
                        CPH { cph_co    = maybeSymCo swap (ctEvCoercion ev_source)
-                           , cph_holes = unitCoHoleSet hole }
+                           , cph_holes = ctEvCoHoleSet ev_source }
 
       EvVarDest {} -> assertPpr (swap==NotSwapped) (ppr ev_dest $$ ppr ev_source) $
                          -- findMatchingIrreds only returns IsSwapped for equalities
