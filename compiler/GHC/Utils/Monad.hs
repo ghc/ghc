@@ -394,24 +394,65 @@ function might be required. For example in FCode we use:
       where
         FCode m = FCode' $ oneShot (\cgInfoDown -> oneShot (\state ->m cgInfoDown state))
 
-Note [INLINE pragmas and (>>)]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-A nasty gotcha is described in #20008.  In brief, be careful if you get (>>) via
-its default method:
+Note [Explicit (>>) and (*>)]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+A nasty gotcha is described in #20008.  In brief: if you get (>>) and (*>)
+from their default methods, they may not benefit from the one-shot trick.
+So define them explicitly, using the smart constructor or pattern synonym:
 
     instance Applicative M where
       pure a = MkM (\s -> (s, a))
       (<*>)  = ap
+      m *> k = MkM (\s -> case unM m s of (s', _) -> unM k s')
 
-    instance Monad UM where
-      {-# INLINE (>>=) #-}
-      m >>= k  = MkM (\s -> blah)
+    instance Monad M where
+      (>>)    = (*>)
+      m >>= k = MkM (\s -> blah)
 
-Here we define (>>), via its default method, in terms of (>>=). If you do this,
-be sure to put an INLINE pragma on (>>=), as above.  That tells it to inline
-(>>=) in the RHS of (>>), even when it is applied to only two arguments, which
-in turn conveys the one-shot info from (>>=) to (>>).  Lacking the INLINE, GHC
-may eta-expand (>>), and with a non-one-shot lambda.  #20008 has more discussion.
+What goes wrong with the default methods?
+
+* (>>).  The default method is
+      m >> k = m >>= \_ -> k
+  The call to (>>=) is not saturated: it lacks the state argument.  So, unless
+  (>>=) is very small, GHC does not inline it here.  Instead GHC eta-expands
+  (>>), based on the arity of (>>=), thus
+      (>>) = \m k s -> (>>=) m (\_ -> k) s
+  and the new lambda `\s` is /not/ one-shot.  Now (>>=) is saturated, and does
+  inline; but its `oneShot` disappears when we beta-reduce, leaving the
+  non-one-shot `\s`.  So every statement of a `do` block that does not bind a
+  result loses the benefit of the trick.
+
+* (*>).  The default method is
+      a1 *> a2 = (id <$ a1) <*> a2
+  which goes via (<$) and `ap`.  It never gets one-shot lambdas.  Yet (*>) is
+  used a lot: explicitly, and by functions like `traverse_` and `for_`.
+
+Wrinkles
+
+(EX1) An alternative for (>>) is to put an INLINE pragma on (>>=).  That makes
+  GHC inline (>>=) in the RHS of the default method for (>>), even though it
+  is applied to only two arguments, which conveys the one-shot info from (>>=)
+  to (>>).  We prefer the explicit definitions, because
+    - they are robust: they do not rely on GHC inlining (>>=) at a
+      partial application, and it is easy to see that they are right;
+    - the INLINE pragma does nothing for (*>);
+    - the pragma makes GHC inline (>>=) at every call, however big it is.
+  (Of course you may want an INLINE pragma on (>>=) for other reasons.)
+
+(EX2) Define (>>) = (*>), not the other way round: (*>) = (>>) provokes a
+  warning from -Wnoncanonical-monad-instances.
+
+(EX3) How to check.  Compile the module with -ddump-simpl (and without
+  -dsuppress-idinfo, which hides the one-shot info), and look at the bindings
+  for the (*>) field of the Applicative dictionary and the (>>) field of the
+  Monad dictionary.  Their state lambdas should be marked [OS=OneShot].  But
+  note that
+    - A (>>) that comes from the default method has an INLINE pragma, so it is
+      its /unfolding/ that GHC inlines at a saturated call.  So look at the
+      lambdas of the unfolding, as well as those of the RHS.
+    - GHC treats every lambda of type (State# s -> blah) as one-shot regardless.
+      See Note [The state-transformer hack] in GHC.Core.Opt.Arity.  It is
+      the /other/ state lambdas that you need to look at.
 
 Derived instances
 ~~~~~~~~~~~~~~~~~

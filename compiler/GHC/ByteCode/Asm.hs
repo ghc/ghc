@@ -578,8 +578,12 @@ instance Applicative InspectAsm where
                                                               (# s', f' #) ->
                                                                 case x a s' of
                                                                   (# s'', x' #) -> (# s'', f' x' #)
+  -- See Note [Explicit (>>) and (*>)] in GHC.Utils.Monad
+  m *> k = InspectAsm $ \a b -> case runInspectAsm m a b of
+                                  (# s', _ #) -> runInspectAsm k a s'
 
 instance Monad InspectAsm where
+  (>>) = (*>)   -- See Note [Explicit (>>) and (*>)] in GHC.Utils.Monad
   (InspectAsm m) >>= f = InspectAsm $ \ a b -> case m a b of
                                                 (# s', a' #) -> runInspectAsm (f a') a s'
 
