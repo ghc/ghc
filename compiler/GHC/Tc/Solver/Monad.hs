@@ -1050,8 +1050,11 @@ mkTcS f = TcS (oneShot f)
 instance Applicative TcS where
   pure x = mkTcS $ \_ -> return x
   (<*>) = ap
+  m *> k = mkTcS $ \ebs -> unTcS m ebs >> unTcS k ebs
+           -- See Note [Explicit (>>) and (*>)] in GHC.Utils.Monad
 
 instance Monad TcS where
+  (>>) = (*>)   -- See Note [Explicit (>>) and (*>)] in GHC.Utils.Monad
   m >>= k   = mkTcS $ \ebs -> do
     unTcS m ebs >>= (\r -> unTcS (k r) ebs)
 

@@ -2141,10 +2141,13 @@ instance Functor UM where
 instance Applicative UM where
       pure a = UM (\s -> pure (s, a))
       (<*>)  = ap
+      -- See Note [Explicit (>>) and (*>)] in GHC.Utils.Monad
+      m *> k = UM (\state ->
+                    do { (state', _) <- unUM m state
+                       ; unUM k state' })
 
 instance Monad UM where
-  {-# INLINE (>>=) #-}
-  -- See Note [INLINE pragmas and (>>)] in GHC.Utils.Monad
+  (>>) = (*>)   -- See Note [Explicit (>>) and (*>)] in GHC.Utils.Monad
   m >>= k  = UM (\state ->
                   do { (state', v) <- unUM m state
                      ; unUM (k v) state' })

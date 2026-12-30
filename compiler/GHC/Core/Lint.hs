@@ -3431,8 +3431,14 @@ instance Applicative LintM where
       pure x = LintM $ \ _ errs -> LResult (JustUB x) errs
                                    --(Just x, errs)
       (<*>) = ap
+      -- See Note [Explicit (>>) and (*>)] in GHC.Utils.Monad
+      m *> k = LintM (\ env errs ->
+                        case unLintM m env errs of
+                          LResult (JustUB _) errs' -> unLintM k env errs'
+                          LResult NothingUB  errs' -> LResult NothingUB errs')
 
 instance Monad LintM where
+  (>>) = (*>)   -- See Note [Explicit (>>) and (*>)] in GHC.Utils.Monad
   m >>= k  = LintM (\ env errs ->
                        let res = unLintM m env errs in
                          case res of

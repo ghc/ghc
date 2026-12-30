@@ -76,6 +76,7 @@ mkRewriteM f = RewriteM (oneShot f)
 {-# INLINE mkRewriteM #-}
 
 instance Monad RewriteM where
+  (>>) = (*>)   -- See Note [Explicit (>>) and (*>)] in GHC.Utils.Monad
   m >>= k  = mkRewriteM $ \env ->
              do { a  <- runRewriteM m env
                 ; runRewriteM (k a) env }
@@ -83,6 +84,8 @@ instance Monad RewriteM where
 instance Applicative RewriteM where
   pure x = mkRewriteM $ \_ -> pure x
   (<*>) = ap
+  m *> k = mkRewriteM $ \env -> runRewriteM m env >> runRewriteM k env
+           -- See Note [Explicit (>>) and (*>)] in GHC.Utils.Monad
 
 instance Functor RewriteM where
   fmap f (RewriteM x) = mkRewriteM $ \env -> fmap f (x env)
