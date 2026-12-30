@@ -1,0 +1,4 @@
+section: compiler
+synopsis: Fix a loop in a typechecker involving irreducible Wanted equalities.
+issues: #28391
+mrs: !17274

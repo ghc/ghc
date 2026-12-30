@@ -774,6 +774,7 @@ test('T19052', normal, compile, [''])
 test('LocalGivenEqs', normal, compile, [''])
 test('LocalGivenEqs2', normal, compile_fail, [''])
 test('T18891', normal, compile, [''])
+test('T28391', normal, compile, [''])
 
 test('TyAppPat_Existential', normal, compile, [''])
 test('TyAppPat_ExistentialMulti', normal, compile, [''])
