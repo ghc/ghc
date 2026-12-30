@@ -639,6 +639,10 @@ test('T28245b', normal, compile, ['-O -dcore-lint'])
 test('T28245c', normal, compile, ['-O -fno-worker-wrapper -fno-full-laziness -dcore-lint'])
 test('T28245e', normal, compile, ['-O -fno-worker-wrapper -fno-full-laziness -dcore-lint'])
 test('T28245g', normal, compile, ['-O -fno-full-laziness -dcore-lint'])
+# T28245h: a local thunk with a bottoming signature deeper than its arity
+test('T28245h', normal, compile, ['-O -fno-full-laziness -fpedantic-bottoms -dcore-lint'])
+# T28245i: a bottoming CPR signature deeper than the arity reaches worker/wrapper
+test('T28245i', normal, compile, ['-O -fno-cpr-anal -dcore-lint'])
 
 # T28257: the call-arity dump comes after the Simplifier has pushed the
 # continuation into the join point, but before demand analysis runs again.

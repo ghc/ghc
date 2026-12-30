@@ -6,7 +6,7 @@
 -- called with two arguments.  The Simplifier trims the recursive call
 -- (f ys y) to (case f ys of {}).  But arity analysis cannot see that the RHS
 -- of `f`, namely (g (j1 xs)), diverges; and the call demand suggests arity 2.
--- So `findRhsArity` must not give `f` an arity greater than the depth of its
+-- So `tryEtaExpandRhs` must not give `f` an arity greater than the depth of its
 -- bottoming signature, else (f ys) becomes a partial application.  See (IDA1)
 -- in Note [idArity varies independently of dmdTypeDepth] in GHC.Core.Opt.Arity.
 

@@ -12,7 +12,7 @@
 -- looks up `j2` with `idArityType`, which now says "does not diverge".  So
 -- the RHS of `f` no longer looks like a dead end, and with the call demand
 -- from (h f) the Simplifier used to eta-expand `f` to arity 2.  Now
--- `findRhsArity` never gives `f` an arity greater than the depth of its
+-- `tryEtaExpandRhs` never gives `f` an arity greater than the depth of its
 -- bottoming signature, so `f` keeps arity 1.  See (IDA1) in
 -- Note [idArity varies independently of dmdTypeDepth] in GHC.Core.Opt.Arity.
 -- T28245d shows that eta-expanding `f` is not just pointless, but wrong.

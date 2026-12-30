@@ -5,7 +5,7 @@
 -- diverges, and gives `f` a bottoming signature of depth 1.  But arity
 -- analysis does not see the divergence of an argument of a strict function,
 -- so with the call demand from (h f) the Simplifier used to eta-expand `f`
--- to arity 2.  Now `findRhsArity` never gives `f` an arity greater than the
+-- to arity 2.  Now `tryEtaExpandRhs` never gives `f` an arity greater than the
 -- depth of its bottoming signature, so `f` keeps arity 1.  See (IDA1) in
 -- Note [idArity varies independently of dmdTypeDepth] in GHC.Core.Opt.Arity.
 

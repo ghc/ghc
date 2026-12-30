@@ -624,7 +624,12 @@ tryWW ww_opts is_rec fn_id rhs
                     | otherwise = id
         -- See Note [Don't w/w join points for CPR]
 
-    is_fun     = notNull wrap_dmds || is_join
+    is_fun     = is_join || (idArity fn_id > 0 && notNull wrap_dmds)
+       -- (idArity fn_id > 0): a binder with arity zero is a thunk, even if
+       -- its demand signature has arguments.  That can happen for a bottoming
+       -- signature, whose depth may exceed the `idArity`: see
+       -- Note [idArity varies independently of dmdTypeDepth]
+       -- in GHC.Core.Opt.Arity.  Test: T28245h
     is_thunk   = not (exprIsHNF rhs)
                  && not (isUnliftedType (idType fn_id))
 
@@ -827,7 +832,13 @@ splitFun ww_opts fn_id rhs
     cpr_ty = cprSigType (cprSigInfo fn_info)
     -- Arity of the CPR sig should match idArity when it's not a join point.
     -- See Note [Arity trimming for CPR signatures] in GHC.Core.Opt.CprAnal
-    cpr = assertPpr (isJoinId fn_id || cpr_ty == topCprType || ct_arty cpr_ty == arityInfo fn_info)
+    -- Exception: a bottoming CPR sig set by `annotateDeadEnd`, whose arity may
+    -- exceed the idArity, just like the bottoming demand signature; it survives
+    -- to here only with -fno-cpr-anal, and is harmless because we do no CPR
+    -- worker/wrapper for botCpr.  Test: T28245i
+    cpr = assertPpr (isJoinId fn_id || cpr_ty == topCprType
+                     || ct_arty cpr_ty == arityInfo fn_info
+                     || (ct_cpr cpr_ty == botCpr && ct_arty cpr_ty > arityInfo fn_info))
                     (ppr fn_id <> colon <+> text "ct_arty:" <+> int (ct_arty cpr_ty)
                       <+> text "arityInfo:" <+> ppr (arityInfo fn_info)) $
           ct_cpr cpr_ty

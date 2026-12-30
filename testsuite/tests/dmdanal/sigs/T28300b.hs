@@ -5,7 +5,7 @@
 -- g = f is really  g = \d. f ($fExceptionExceptionWithContext d),
 -- and the dictionary application is not cheap.  So arityType gives
 -- g an expensive lambda before the dead end, and safeArityType used to trim
--- it, giving g arity 1 and no divergence; but exprBotStrictness_maybe saw
+-- it, giving g arity 1 and no divergence; but exprIsDeadEnd_maybe saw
 -- divergence after 3 args, hence the warning.  Now g gets arity 3 and a
 -- bottoming signature.  See Note [Eta expansion of bottoming functions]
 -- in GHC.Core.Opt.Arity.

@@ -1083,13 +1083,15 @@ Join points must follow these invariants:
 
 (JP2b) The Arity (in the IdInfo) of a join point varies independently of the
   join-arity. For example, we could have
-      j x = case x of { T -> \y.y; F -> \y.3 }
+      joinrec j x = case x of { T -> \y.y; F -> j T }
   Its join-arity is 1, but its idArity is 2; and we do not eta-expand
   join points: see Note [Do not eta-expand join points] in
                    GHC.Core.Opt.Arity.
 
   Allowing the idArity to be bigger than the join-arity is important in
-  arityType; see GHC.Core.Opt.Arity Note [Arity for recursive join bindings].
+  arityType, for recursive join points; see GHC.Core.Opt.Arity
+  Note [Arity for recursive join bindings].  For a non-recursive join point
+  we don't bother; see Note [Arity for non-recursive join bindings].
 
   Historical note: see #17294.
 

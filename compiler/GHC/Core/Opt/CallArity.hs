@@ -423,7 +423,7 @@ now we do not do that.
 
 The simplifier never eta-expands join points
 (see Note [Do not eta-expand join points] in GHC.Core.Opt.Arity).
-But the call arity annotation on a join point is still used:
+But the call arity annotation on a /recursive/ join point is still used:
 `findRhsArity` consults it (via `useSiteCallCards`) when computing the
 join point's `idArity`, which may exceed its join arity; see Note [Arity for
 recursive join bindings] in GHC.Core.Opt.Arity.

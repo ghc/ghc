@@ -813,10 +813,9 @@ mkUnsafeCoercePrimPair _old_id old_expr
              -- Set arity to 0, because the RHS of the binding is the stub
              -- (see Note [Patching magic definitions]), which has arity 0.
              -- Also its argument is representation-polymorphic, so it cannot
-             -- be eta-expanded; see (AIB2) in Note [Arity invariants for
-             -- bindings] in GHC.Core.Opt.Arity.  It doesn't matter that
-             -- unsafeCoerce# has arity 0 because it is inlined compulsorily
-             -- in any case.
+             -- be eta-expanded; see (AIB2) in Note [Arity invariants for bindings]
+             -- in GHC.Core.Opt.Arity.  It doesn't matter that unsafeCoerce# has
+             -- arity 0 because it is inlined compulsorily in any case.
              arity = 0
 
              concs = mkRepPolyIdConcreteTyVars

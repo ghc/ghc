@@ -88,7 +88,7 @@ import GHC.Prelude
 import GHC.Core
 import GHC.Core.Opt.Monad ( FloatOutSwitches(..) )
 import GHC.Core.Utils
-import GHC.Core.Opt.Arity   ( exprBotStrictness_maybe, idBotStrictness_maybe, isOneShotBndr )
+import GHC.Core.Opt.Arity   ( exprIsDeadEnd_maybe, annotateDeadEnd, isOneShotBndr )
 import GHC.Core.FVs     -- all of it
 import GHC.Core.Subst
 import GHC.Core.TyCo.Subst( lookupTyVar )
@@ -110,15 +110,13 @@ import GHC.Types.Unique.Set   ( nonDetStrictFoldUniqSet )
 import GHC.Types.Unique.DSet  ( getUniqDSet )
 import GHC.Types.Var.Env
 import GHC.Types.Literal      ( litIsTrivial )
-import GHC.Types.Demand       ( DmdSig, prependArgsDmdSig )
-import GHC.Types.Cpr          ( CprSig, prependArgsCprSig )
 import GHC.Types.Name         ( getOccName )
 import GHC.Types.Name.Occurrence ( occNameFS )
 import GHC.Types.Unique       ( hasKey )
 import GHC.Types.Tickish      ( tickishIsCode )
 import GHC.Types.Unique.Supply
 import GHC.Types.Unique.DFM
-import GHC.Types.Basic  ( Arity, RecFlag(..), isRec )
+import GHC.Types.Basic  ( RecFlag(..), isRec )
 
 import GHC.Builtin.KnownKeys      ( runRWKey )
 import GHC.Builtin.WiredIn.Types.Box ( RuntimeRepBoxingInfo(..), repBoxingInfo )
@@ -637,7 +635,7 @@ lvlMFE env strict_ctxt ann_expr
                               is_bot_lam NotJoinPoint ann_expr
                   -- Treat the expr just like a right-hand side
        ; var <- newLvlVar expr1 NotJoinPoint
-       ; let var2 = annotateBotStr var float_n_lams mb_bot_str
+       ; let var2 = annotateDeadEnd var float_n_lams mb_bot_str
        ; return (Let (NonRec (TB var2 (FloatMe dest_lvl)) expr1)
                      (mkVarApps (Var var2) abs_vars)) }
 
@@ -670,7 +668,7 @@ lvlMFE env strict_ctxt ann_expr
     fvs_ty       = tyCoVarsOfType expr_ty
     is_bot_lam   = isJust mb_bot_str   -- True of bottoming thunks too!
     is_function  = isFunction ann_expr
-    mb_bot_str   = exprBotStrictness_maybe expr expr_ty
+    mb_bot_str   = exprIsDeadEnd_maybe expr
                            -- See Note [Bottoming floats] (BF2)
     expr_ok_for_spec = exprOkForSpeculation expr
     abs_vars = abstractVars dest_lvl env fvs
@@ -726,7 +724,7 @@ lvlMFE env strict_ctxt ann_expr
                                  [Alt DEFAULT [] (mkConApp box_dc [Var ubx_bndr `mk_cast` canon_co])]
 
            ; var <- newLvlVar float_rhs NotJoinPoint
-           ; let var2     = annotateBotStr var float_n_lams mb_bot_str
+           ; let var2     = annotateDeadEnd var float_n_lams mb_bot_str
                  l1u      = incMinorLvlFrom env
                  use_expr = Case (mkVarApps (Var var2) abs_vars)
                                  (stayPut l1u bx_bndr) expr_ty use_alts
@@ -1129,33 +1127,20 @@ As ever, we need to be careful:
     makes it plain to Lint that the empty case is OK.  Test: T22439i.
     See (NAL1) in Note [No alternatives lint check] in GHC.Core.Lint
 
-(BF7) We use `exprBotStrictness_maybe`, and hence `cheapArityType`, to decide
-    whether a floated expression is bottoming, and to give the new binder its
-    bottoming signature.  But Lint uses `exprIsDeadEnd` to check that the
-    scrutinee of an empty case is bottom.  So if `exprIsDeadEnd e` holds,
-    `cheapArityType e` must say that `e` is bottoming too; otherwise
+(BF7) We use `exprIsDeadEnd_maybe` to decide whether a floated expression is
+    bottoming, and to give the new binder its bottoming signature.  And Lint
+    uses `exprIsDeadEnd` to check that the scrutinee of an empty case is
+    bottom.  The two must agree: if `exprIsDeadEnd e` holds, then
+    `exprIsDeadEnd_maybe e` must say that `e` is bottoming too; otherwise
         case scc<x> (let y = g 1 in error y) of {}
     (which Lint accepts) might become
         lvl = let y = g 1 in error y    -- No bottoming signature
         ...case scc<x> lvl of {}...     -- Lint rejects this
-    That is why `cheapArityType` looks through a let whose body is a dead end,
-    just as `exprIsDeadEnd` does.
-
-    There is one exception: a code tick around a bottoming function that is
-    then applied, e.g. ((scc<c> err) arg).  `exprIsDeadEnd` looks through
-    all ticks, and says True; but `cheapArityType` gives up.  So if we float
-    such an expression, the new binder gets no bottoming signature, and Lint
-    may warn; see (NAL6) in Note [No alternatives lint check] in GHC.Core.Lint.
-    See also (ATE1) in Note [Arity of ticked expressions] in GHC.Core.Opt.Arity
-
-    `exprBotStrictness_maybe` also trims the result of `cheapArityType` to the
-    arity of the expression's type; see Note [Arity trimming] in GHC.Core.Opt.Arity.
-    That does not affect an expression that satisfies `exprIsDeadEnd`, because
-    its ArityType has no lambdas to trim.
-    See (NAL1) in Note [No alternatives lint check] in GHC.Core.Lint
+    They agree by construction, because `exprIsDeadEnd` is defined using
+    `exprIsDeadEnd_maybe`.
 
 (BF8) When we float a bottoming expression, we set the strictness (and CPR)
-  signature of the new bottoming Id, via `annotateBotStr`, *immediately*,
+  signature of the new bottoming Id, via `annotateDeadEnd`, *immediately*,
   for these reasons:
 
   * To avoid spuriously tripping the Lint check for a case with empty alternatives.
@@ -1183,14 +1168,14 @@ As ever, we need to be careful:
     thing is based on the cheap-and-cheerful exprIsDeadEnd, I'm not sure
     that it'll nail all such cases.
 
-  But `annotateBotStr` does /not/ set the arity of the new Id; it leaves that
+  But `annotateDeadEnd` does /not/ set the arity of the new Id; it leaves that
   to the Simplifier.  None of the reasons above needs it, provided the
   Simplifier runs before the next demand analysis, as it does unless you say
   -fstrictness-before: demand analysis analyses a top-level function at its
   `idArity`, so with arity 0 it would discard the bottoming signature.  And
-  `exprBotStrictness_maybe` takes no account of -fpedantic-bottoms, so the
-  arity it returns may be too big when that flag is on; see (PB4) in
-  Note [Pedantic bottoms] in GHC.Core.Opt.Arity.
+  `exprIsDeadEnd_maybe` takes no account of -fpedantic-bottoms, so the depth of
+  the signature it returns may be bigger than the right arity when that flag is
+  on; see (PB4) in Note [Pedantic bottoms] in GHC.Core.Opt.Arity.
 
   Exitification does the same thing, for the same reason; see `addExit` in
   GHC.Core.Opt.Exitify.
@@ -1214,18 +1199,6 @@ either, so fusion will happen.  It can be a big effect, esp in some
 artificial benchmarks (e.g. integer, queens), but there is no perfect
 answer.
 -}
-
-annotateBotStr :: Id -> Arity -> Maybe (Arity, DmdSig, CprSig) -> Id
--- See Note [Bottoming floats] (BF8) for why we want to add
--- bottoming information right now, and why we do not set the arity
---
--- n_extra are the number of extra value arguments added during floating
-annotateBotStr id n_extra mb_bot_str
-  | Just (_, str_sig, cpr_sig) <- mb_bot_str
-  = id `setIdDmdSig` prependArgsDmdSig n_extra str_sig
-       `setIdCprSig` prependArgsCprSig n_extra cpr_sig
-  | otherwise
-  = id
 
 notWorthFloating :: CoreExpr -> [Var] -> Bool
 --  See Note [notWorthFloating]
@@ -1400,11 +1373,11 @@ lvlBind env (AnnNonRec bndr rhs)
     abs_vars   = abstractVars dest_lvl env bind_fvs
     dest_lvl   = destLevel env bind_fvs ty_fvs (isFunction rhs) is_bot_lam
 
-    is_bot_lam = not is_join && isJust (idBotStrictness_maybe bndr)
+    is_bot_lam = not is_join && isDeadEndId bndr
     -- We use bndr's existing demand signature, from demand analysis or
     -- from the Simplifier (see Note [Bottoming bindings] in
     -- GHC.Core.Opt.Simplify.Utils).  That is cheaper than calling
-    -- exprBotStrictness_maybe, and more accurate after demand analysis.
+    -- exprIsDeadEnd_maybe, and more accurate after demand analysis.
     -- The floated binder keeps that signature; see cloneLetVars and newPolyBndrs.
     -- is_bot_lam: looks like (\xy. bot), maybe zero lams
     -- NB: not isBottomThunk!  See Note [Bottoming floats] point (BF3)

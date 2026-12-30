@@ -12,7 +12,7 @@
 -- If we eta-expanded `f` to arity 2, then (f ys) would be a partial
 -- application, which returns to the empty alternatives of that case.  In
 -- practice `j2` got a PAP when it expected an Int, and we printed "c".
--- So `findRhsArity` must never give `f` an arity greater than the depth of
+-- So `tryEtaExpandRhs` must never give `f` an arity greater than the depth of
 -- its bottoming signature.  See (IDA1) in
 -- Note [idArity varies independently of dmdTypeDepth] in GHC.Core.Opt.Arity.
 --

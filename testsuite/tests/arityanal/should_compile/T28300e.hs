@@ -6,7 +6,7 @@ module T28300e where
 -- f to arity 2, and Core Lint complained that the bottoming signature
 -- was shallower than the arity (#28300).
 --
--- Nowadays `findRhsArity` would not give f an arity greater than the depth
+-- Nowadays `tryEtaExpandRhs` would not give f an arity greater than the depth
 -- of its bottoming signature (see `cap_arity`), so Lint would not complain
 -- even if arity analysis missed the divergence.  We check that `f` keeps
 -- arity 1 and signature <B>b.  See (EBF2) in

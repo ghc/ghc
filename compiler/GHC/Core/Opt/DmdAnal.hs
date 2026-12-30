@@ -1343,10 +1343,15 @@ Another win for join points!  #13543.
 BUT see Note [Worker/wrapper arity and join points].
 
 (DAJ1) A join point may get a demand signature that has
-    /fewer/ demands than even the visible arity of the binding. For example:
-           join j x = \p q r -> blah in ...
+    /fewer/ demands than the `idArity` of the binding. For example:
+           joinrec j xs = case xs of { []     -> \p q r. blah
+                                     ; (_:ys) -> j ys }
+           in ...
     in a context with demand Top.  In this case we'll end up with a demand
-    signature with a dmdTypeDepth=1, but the (full) arity of `j` is 4.
+    signature with a dmdTypeDepth=1, but the `idArity` of `j` is 4; see
+    Note [Arity for recursive join bindings] in GHC.Core.Opt.Arity.
+    (A /non-recursive/ join point gets an `idArity` no bigger than its
+    join-arity; see Note [Arity for non-recursive join bindings].)
 
 (DAJ2) A join point may also get a demand signature that has
    /more/ demands than the arity of the join point.  Example
@@ -1382,8 +1387,14 @@ BUT see Note [Worker/wrapper arity and join points].
    So if a join point gets a bottoming signature, `dmdAnalRhsSig` trims its
    `idArity` to the depth of that signature.  That is sound, because it is
    always OK to decrease an arity; and it is what the Simplifier will do
-   anyway (see `cap_arity` in `findRhsArity`).  For a non-join-point there is
+   anyway (see `cap_arity` in `tryEtaExpandRhs`).  For a non-join-point there is
    nothing to do, because its signature has depth `idArity` to begin with.
+
+   The trimming may be based on a /provisional/ signature, in an early
+   iteration of `dmdFix`, which says "bottoming" only because some enclosing
+   recursive binder still has its initial `botSig`.  If a later iteration
+   finds a non-bottoming signature, the arity stays trimmed.  That is sound,
+   and harmless: the next run of the Simplifier recomputes the arity.
 
 Note [Worker/wrapper arity and join points]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~

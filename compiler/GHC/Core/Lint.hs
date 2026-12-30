@@ -63,7 +63,7 @@ import GHC.Core.Coercion.Axiom
 import GHC.Core.FamInstEnv( compatibleBranches )
 import GHC.Core.Unify
 import GHC.Core.Opt.Arity    ( typeArity, manifestArity, exprIsDeadEndOrEmpty
-                             , exprBotStrictness_maybe )
+                             , exprIsDeadEnd_maybe )
 
 
 import GHC.Types.Literal
@@ -610,9 +610,10 @@ lintLetBind top_lvl rec_flag binder rhs rhs_ty
        -- Warn if the RHS is visibly bottoming, but the demand signature
        -- does not say so.  See Note [Checking for missed bottoms]
        ; when (lf_check_missed_bottoms flags && isTopLevel top_lvl) $
-         case exprBotStrictness_maybe rhs rhs_ty of
-           Just (bot_arity, _, _)
-             | not (isDeadEndAppSig dmd_sig bot_arity)
+         case exprIsDeadEnd_maybe rhs of
+           Just (bot_arity, _)
+             | bot_arity <= typeArity binder_ty  -- See (MB3)
+             , not (isDeadEndAppSig dmd_sig bot_arity)
              -> addWarnL $
                 hang (text "Missed bottom:" <+> ppr binder)
                    2 (text "diverges when applied to" <+> int bot_arity
@@ -775,10 +776,10 @@ Note [Checking for missed bottoms]
 Suppose we have a top-level binding
     f = \x y. error (g x y)        -- Signature <L><L>
 whose demand signature does not say that `f` diverges, although the cheap
-and cheerful `exprBotStrictness_maybe` can see that it does.  That means that
-demand analysis has missed a divergence which arity analysis can see; it is
-not unsound, but it is suspicious (see e.g. #28300, Problem 3).  So Lint
-warns about it.
+and cheerful `exprIsDeadEnd_maybe` can see that it does.  That means that
+the demand analyser has missed a divergence which a much simpler analysis
+can see; it is not unsound, but it is suspicious (see e.g. #28300,
+Problem 3).  So Lint warns about it.
 
 It is only a warning, not an error, because there are legitimate ways in
 which it can happen; see (MB1) and (MB2) below.
@@ -787,14 +788,14 @@ We make this check only
   * In the output of CoreTidy.  Earlier in the pipeline the demand signature
     may legitimately lag behind the RHS: the RHS may have become simpler since
     demand analysis last ran (e.g. by eliminating case branches), and
-    `exprBotStrictness_maybe` sees the up-to-date RHS.  But the last pass
+    `exprIsDeadEnd_maybe` sees the up-to-date RHS.  But the last pass
     before CoreTidy is a final run of the demand analyser, so there the
     signature is fresh.
 
   * When demand analysis is on (-fstrictness), so that there /is/ such a
     final run.  Without it the signatures come only from the Simplifier,
     float-out, and CoreTidy itself.  CoreTidy does install the signature that
-    `exprBotStrictness_maybe` finds (see GHC.Iface.Tidy.tidyTopIdInfo), but
+    `exprIsDeadEnd_maybe` finds (see GHC.Iface.Tidy.tidyTopIdInfo), but
     it looks at the RHS /before/ tidying, in which the occurrences of
     the binders of a recursive group may carry out-of-date signatures;
     whereas Lint looks at the tidied RHS, in which every occurrence has the
@@ -805,13 +806,13 @@ We make this check only
     deliberately gives
         f = \x. case check x of v -> \y. error (g v y)
     arity 1, and demand analysis computes a signature of depth 1, which cannot
-    say "diverges when applied to two arguments".  But `exprBotStrictness_maybe`
+    say "diverges when applied to two arguments".  But `exprIsDeadEnd_maybe`
     takes no account of -fpedantic-bottoms, and says just that.
     See Note [Pedantic bottoms] in GHC.Core.Opt.Arity.
 
   * For top-level bindings.  A nested binding has more ways to get a
     signature that is shallower than the divergence that
-    `exprBotStrictness_maybe` sees: e.g. a join point is analysed at the depth
+    `exprIsDeadEnd_maybe` sees: e.g. a join point is analysed at the depth
     of its join-arity; see (DAJ1) in Note [Demand analysis for join points]
     in GHC.Core.Opt.DmdAnal.
 
@@ -819,7 +820,7 @@ The check is controlled by `lf_check_missed_bottoms`, which is set in
 GHC.Driver.Config.Core.Lint.perPassFlags.
 
 Even so, tiresomely, the signature may /still/ fail to say that the binding
-diverges, although `exprBotStrictness_maybe` can see that it does:
+diverges, although `exprIsDeadEnd_maybe` can see that it does:
 
 (MB1) Stable unfoldings.  If the binding has a stable unfolding, demand
   analysis combines the demand type of the RHS with that of the unfolding
@@ -834,8 +835,8 @@ diverges, although `exprBotStrictness_maybe` can see that it does:
   not visibly diverge.  Lint cannot simply skip bindings that have a stable
   unfolding, because CoreTidy discards the unfoldings that it does not expose.
 
-(MB2) Out-of-date arity.  Demand analysis gives a (non-join-point) binding a
-  signature whose depth is its `idArity`, which was fixed by the last run of
+(MB2) Out-of-date arity.  Demand analysis always gives a (non-join-point) binding
+  a signature whose depth is its `idArity`, which was fixed by the last run of
   the Simplifier.  Suppose the final run of demand analysis is the first to
   discover that `g` diverges when applied to three arguments, and we have
       f = \y. g y (expensive y)
@@ -843,10 +844,28 @@ diverges, although `exprBotStrictness_maybe` can see that it does:
   was last simplified, so the work in the argument stopped us eta-expanding
   it; see Note [Eta expansion of bottoming functions] in GHC.Core.Opt.Arity.
   A signature of depth 1 cannot say "diverges when applied to two arguments";
-  but `exprBotStrictness_maybe` says just that.
+  but `exprIsDeadEnd_maybe` says just that.
 
-Because of (MB1) and (MB2) Lint only warns when the test fails.  but such warnings
-are rare, and worth investigating.
+(MB3) Divergence deeper than `typeArity` allows. `exprIsDeadEnd_maybe` looks
+  through casts and ticks; see (DE1) in Note [exprIsDeadEnd_maybe] in
+  GHC.Core.Opt.Arity.  But `idArity` is limited to `typeArity`, and
+  the demand analyser is limited to `idArity` (cf (MB2)). Two examples:
+
+  * Casts.  With   type instance F Int = Int -> Int   we may have
+        f :: Int -> F Int
+        f = \x. (\y. error (g x y)) |> co
+    The `idArity` of `f` cannot exceed 1, the `typeArity` of its type; see
+    (AIB1) in Note [Arity invariants for bindings] in GHC.Core.Opt.Arity.
+    So Lint does not warn if the divergence is deeper than the `typeArity`.
+
+  * Code ticks.  With -fhpc, say, we may have
+        f = \x. hpc<..> (\y. error (g x y))
+    and arity analysis deliberately does not look under a code tick,
+    so `f` has arity 1.  Lint does not check for this case, so it
+    warns.
+
+Because of (MB1), (MB2) and (MB3) Lint only warns when the test fails.  But
+such warnings are rare, and worth investigating.
 
 Note [Checking for representation polymorphism]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1674,7 +1693,7 @@ checkCaseAlts e scrut scrut_ty alts
        -- Check for empty alternatives: see  Note [No alternatives lint check]
        -- A case expression with no alternatives is legitimate only
        -- if the scrutinee is definitely diverging.
-       -- Only a warning: see (NAL4), (NAL5), (NAL6)
+       -- Only a warning: see (NAL4), (NAL5)
        ; checkWarnL (not (null alts) || exprIsDeadEndOrEmpty scrut scrut_ty) $
          hang (text "Empty case with a scrutinee that is not visibly bottom")
             2 (ppr scrut_ty $$ ppr e)
@@ -1788,7 +1807,7 @@ hold (see Note [Bottoming expressions] in GHC.Core.Opt.Arity):
 
 We make Lint check (#10180, #22439) for both these things using
 `exprIsDeadEndOrEmpty`.  It's only a warning, not an error, because of
-(NAL4-6) below.
+(NAL4) and (NAL5) below.
 
 For the Lint check to work well, we want the following property:
 
@@ -1800,7 +1819,7 @@ Seems simple. If `exprIsDeadEndOrEmpty` can see that `e` throws an exception
 or diverges, then surely simplifying `e` (making it simpler!) should also
 allow `exprIsDeadEndOrEmpty` to see its divergence!  But it is harder than it
 seems.   Here are the stumbling blocks.  (NAL1,2,3) are dealt with
-but (NAL4,5,6) remain open.
+but (NAL4,5) remain open.
 
 (NAL1) Suppose we have
          ... (let { -- DmdSig = <dx>b; botfun = \x. blah }
@@ -1893,8 +1912,7 @@ head-scratching than it deserves.  Here are the loopholes I know about:
     But an INLINE pragma (albeit peculiar for a bottoming function) overrides
     this choice.
 
-(NAL5) Arity analysis (`arityType`) looks into the branches
-  of a case, so it can see that
+(NAL5) Demand analysis looks into the branches of a case, so it can see that
        x = (case b of { True -> err1; False -> err2 }) "a"
   is bottom, where `err1` and `err2` are bottoming functions.  So `x` gets a
   bottoming signature, and the Simplifier rewrites (case x of alts) to
@@ -1910,18 +1928,6 @@ head-scratching than it deserves.  Here are the loopholes I know about:
   branches, and all is well.  We could fix this by extending (COC2) to push
   value arguments too, when they are followed by an empty case, but it does
   not seem worth the trouble.
-
-(NAL6) `exprIsDeadEnd` looks through all ticks, so it sees that
-       case (scc<c> err) arg of {}      -- err is a bottoming function
-  has a bottoming scrutinee.  (-fprof-callers generates such expressions.)
-  But if float-out floats the scrutinee to top level
-       lvl = (scc<c> err) arg
-       ...case lvl of {}...
-  it uses `cheapArityType` to give `lvl` a bottoming signature; and
-  `cheapArityType` gives up on a code tick around a function.  So `lvl` gets
-  no bottoming signature, and Lint complains.  See (BF7) in
-  Note [Bottoming floats] in GHC.Core.Opt.SetLevels, and (ATE1) in
-  Note [Arity of ticked expressions] in GHC.Core.Opt.Arity.
 
 --- Historical note ---
 We used to check that exprIsHNF is False for a no-alternative case;
