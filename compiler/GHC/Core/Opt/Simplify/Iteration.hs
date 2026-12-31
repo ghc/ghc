@@ -30,7 +30,7 @@ import GHC.Core.Coercion.Opt    ( optCoercion )
 import GHC.Core.Type hiding ( substCo, substTy, substTyVar, extendTvSubst, extendCvSubst )
 import GHC.Core.TyCo.Compare( eqType )
 import GHC.Core.TyCo.Subst( isEmptyTvSubst )
-import GHC.Core.FamInstEnv      ( FamInstEnv, topNormaliseType_maybe )
+import GHC.Core.FamInstEnv      ( topNormaliseType_maybe )
 import GHC.Core.DataCon
 import GHC.Core.Ppr     ( pprCoreExpr )
 import GHC.Core.Unfold
@@ -386,13 +386,22 @@ simplAuxBind :: SimplEnv
 -- The binder comes from a case expression (case binder or alternative)
 -- and so does not have rules, unfolding, inline pragmas etc.
 --
--- Precondition: rhs satisfies the let-can-float invariant
+-- Preconditions (both checked by assertions):
+--   * bndr is an Id, and not a JoinId
+--   * rhs satisfies the let-can-float invariant, even if bndr is dead
+--     (we must not discard, say, a diverging RHS of unlifted type)
 
 simplAuxBind env bndr new_rhs
   | assertPpr (isId bndr && not (isJoinId bndr)) (ppr bndr) $
-    isDeadBinder bndr   -- Not uncommon; e.g. case (a,b) of c { (p,q) -> p }
+    assertPpr (not (needsCaseBinding (exprType new_rhs) new_rhs))
+              (text "simplAuxBind: let-can-float" <+> ppr bndr $$ ppr new_rhs) $
+    False   -- This guard just checks the preconditions
+  = absurd
+
+  | isDeadBinder bndr   -- Not uncommon; e.g. case (a,b) of c { (p,q) -> p }
   = return (emptyFloats env, env)    --  Here c is dead, and we avoid
                                      --  creating the binding c = (a,b)
+
 
   -- Next we have a fast-path for cases that would be inlined unconditionally by
   -- completeBind: but it seems not uncommon, and it turns to be a little more
@@ -422,6 +431,8 @@ simplAuxBind env bndr new_rhs
                                              (bndr, env) (new_bndr, rhs1, env1)
 
         ; return (rhs_floats `addFloats` bind_float, env2) }
+  where
+    absurd = panic "simplAuxBind"  -- The guard is always False
 
 
 
@@ -3521,13 +3532,25 @@ We want to bind x' to x, and not to a duplicated (a,b)).
 ---------------------------------------------------------
 --      Eliminate the case if possible
 
-rebuildCase
+rebuildCase, rebuildCase1, rebuildCase2
    :: (SimplAltFlag, SimplEnv)
    -> OutExpr          -- Scrutinee
    -> InId             -- Case binder
    -> [InAlt]          -- Alternatives (increasing order)
    -> SimplCont
    -> SimplM (SimplFloats, OutExpr)
+-- These three functions are really one: think of them as a single sequence
+-- of equations, tried in order.
+--   rebuildCase:  (1,2) try to eliminate the case altogether
+--   rebuildCase1: (3,4) try to improve a case that we can't eliminate
+--   rebuildCase2: (5)   actually rebuild the case expression
+--
+-- Why three functions?  Because of monadic fall-through.  A pattern guard
+-- that fails falls through to the next equation; but sometimes we discover
+-- that an equation does not apply only after doing some monadic work (e.g.
+-- trySeqRules in (2) finds no rule that fires). By then we are committed to
+-- that equation's right-hand side, so the only way to "fall through" is to
+-- call a function that embodies the remaining equations.
 
 --------------------------------------------------
 --      1. Eliminate the case if there's a known constructor
@@ -3580,43 +3603,60 @@ rebuildCase (saf,env) scrut case_bndr alts@[Alt _ bndrs rhs] cont
   = do { mb_rule <- trySeqRules env scrut rhs cont
        ; case mb_rule of
            Just (rm, ass, rcont) -> fireRuleAFTER env rm ass rcont
-           Nothing               -> reallyRebuildCase (saf,env) scrut case_bndr alts cont }
+           Nothing               -> rebuildCase1 (saf,env) scrut case_bndr alts cont }
 
   where
     all_dead_bndrs = all isDeadBinder bndrs       -- bndrs are [InId]
     is_plain_seq   = all_dead_bndrs && isDeadBinder case_bndr -- Evaluation *only* for effect
 
-rebuildCase (saf,env) scrut case_bndr alts cont
+rebuildCase saf_env scrut case_bndr alts cont
+  = rebuildCase1 saf_env scrut case_bndr alts cont
+
+--------------------------------------------------
+--      rebuildCase1
+--
+-- At this point we have decided that we can't eliminate the case
+--------------------------------------------------
+
+rebuildCase1 (saf,env) scrut case_bndr alts cont
 --------------------------------------------------
 --      3. Primop-related case-rules
 --------------------------------------------------
 
   | Just (scrut', case_bndr', alts') <- caseRules2 (sePlatform env) scrut case_bndr alts
-  = reallyRebuildCase (saf,env) scrut' case_bndr' alts' cont
+  = rebuildCase2 (saf,env) scrut' case_bndr' alts' cont
 
 --------------------------------------------------
---      4. Catch-all case
+--      4. Improving seq: see Note [Improving seq]
 --------------------------------------------------
+
+  | [Alt DEFAULT _ rhs] <- alts
+  , Just (Reduction co ty2) <- topNormaliseType_maybe (seFamEnvs env) (idType case_bndr)
+  = do { case_bndr' <- newId (fsLit "nt") (idMult case_bndr) ty2
+       ; let -- The transformation is done entirely on InExprs, except for
+             -- the scrutinee which is an OutExpr; hence the substCo
+             -- For SAF_Out, the alternatives are OutAlts, but the substitution
+             -- is empty, so all is well; the let is left for the next iteration
+             scrut' = scrut `mkCast` substCo env co
+                      -- mkCast: merge with any cast already on `scrut`, so that
+                      -- scrutOkForBinderSwap can still see (v |> co)
+             rhs' | isDeadBinder case_bndr = rhs
+                  | otherwise = Let (NonRec case_bndr (Var case_bndr' `Cast` mkSymCo co)) rhs
+       ; rebuildCase2 (saf,env) scrut' case_bndr' [Alt DEFAULT [] rhs'] cont }
 
   | otherwise
-  = reallyRebuildCase (saf,env) scrut case_bndr alts cont
+  = rebuildCase2 (saf,env) scrut case_bndr alts cont
 
 --------------------------------------------------
---      reallyRebuildCase
+--      rebuildCase2
+--
+--      5. Catch-all case: rebuild the case expression
 --
 -- At this point we have decided to reconstruct
 -- a case-expression in the returned syntax tree
 --------------------------------------------------
 
-reallyRebuildCase
-   :: (SimplAltFlag, SimplEnv)
-   -> OutExpr          -- Scrutinee
-   -> InId             -- Case binder
-   -> [InAlt]          -- Alternatives (increasing order)
-   -> SimplCont
-   -> SimplM (SimplFloats, OutExpr)
-
-reallyRebuildCase (SAF_Out, env) scrut case_bndr alts cont
+rebuildCase2 (SAF_Out, env) scrut case_bndr alts cont
   -- In this case we actually have case_bndr::OutId and alts::[OutAlt]
   -- The alternatives are already simplified: do not push `cont` into them.
   -- See Note [Rebuilding a case with simplified alternatives]
@@ -3625,7 +3665,7 @@ reallyRebuildCase (SAF_Out, env) scrut case_bndr alts cont
        ; case_expr  <- mkCase (seMode env) in_scope scrut case_bndr (contHoleType cont) alts'
        ; rebuild env case_expr cont }
 
-reallyRebuildCase (SAF_In, env) scrut case_bndr alts cont
+rebuildCase2 (SAF_In, env) scrut case_bndr alts cont
   = do { (imposs_deflt_cons, in_alts) <- prepareAlts scrut case_bndr1 alts1
            -- NB: it's possible that the returned in_alts is empty: this is handled
            --     by the caller (rebuildCase) in the missingAlt function
@@ -3633,21 +3673,17 @@ reallyRebuildCase (SAF_In, env) scrut case_bndr alts cont
            --     See Note [Shadowing in prepareAlts] in GHC.Core.Opt.Simplify.Utils
 
        ; (env1, case_bndr2) <- simplNonRecBndr env case_bndr1
-       ; let case_bndr3 = case_bndr2 `setIdUnfolding` evaldUnfolding
+       ; let case_bndr3 = case_bndr2 `setIdUnfolding` caseAltEvaldUnfolding
              env2       = modifyInScope env1 case_bndr3
              -- See Note [Case binder evaluated-ness]
-             -- and Note [Evaluated-ness on case binders] in GHC.Core
+             -- and (LU3) in Note [Case-local unfoldings] in GHC.Core
 
-       ; (alt_env, scrut', case_bndr') <- improveSeq (seFamEnvs env) env2 scrut
-                                                     case_bndr1 case_bndr3 in_alts
        ; case in_alts of
-           [in_alt] -> rebuildSingleAltCase alt_env scrut' case_bndr'
-                                            imposs_deflt_cons bndr_swap cont in_alt
-           _        -> rebuildMultiAltCase alt_env scrut' case_bndr'
-                                           imposs_deflt_cons bndr_swap cont in_alts }
+           [in_alt] -> rebuildSingleAltCase env2 scrut case_bndr3
+                                            imposs_deflt_cons cont in_alt
+           _        -> rebuildMultiAltCase env2 scrut case_bndr3
+                                           imposs_deflt_cons cont in_alts }
   where
-    bndr_swap = scrutOkForBinderSwap scrut
-
     -- The alternatives absorb `cont`, so they must be scaled by its
     -- hole scaling: see Note [Scaling in case-of-case]
     holeScaling = contHoleScaling cont
@@ -3657,16 +3693,16 @@ reallyRebuildCase (SAF_In, env) scrut case_bndr alts cont
 rebuildSingleAltCase :: SimplEnv
                      -> OutExpr -> OutId       -- Scrutinee and case binder
                      -> [AltCon]               -- Constructors impossible in the DEFAULT alt
-                     -> BinderSwapDecision
                      -> SimplCont
                      -> InAlt
                      -> SimplM (SimplFloats, OutExpr)
--- The arguments are prepared by reallyRebuildCase
+-- The arguments are prepared by rebuildCase2
 -- We return the case as a FloatCase float, so that the floats from its RHS
 -- are not trapped inside it.  See Note [Floating single-alternative cases]
 -- There is only one alternative, so no need to make `cont` dupable
-rebuildSingleAltCase alt_env scrut' case_bndr' imposs_deflt_cons bndr_swap cont in_alt
-  = do { (con, bs', alt_floats, rhs') <- simplAlt alt_env (Just scrut') imposs_deflt_cons
+rebuildSingleAltCase alt_env scrut' case_bndr' imposs_deflt_cons cont in_alt
+  = do { let bndr_swap = scrutOkForBinderSwap scrut'
+       ; (con, bs', alt_floats, rhs') <- simplAlt alt_env (Just scrut') imposs_deflt_cons
                                                   case_bndr' bndr_swap cont in_alt
        ; let case_float = addCaseFloat (emptyFloats alt_env) scrut' case_bndr' con bs'
                -- addCaseFloat makes a let-float if it can, e.g. when prepareAlts
@@ -3678,15 +3714,16 @@ rebuildSingleAltCase alt_env scrut' case_bndr' imposs_deflt_cons bndr_swap cont 
 rebuildMultiAltCase :: SimplEnv
                     -> OutExpr -> OutId       -- Scrutinee and case binder
                     -> [AltCon]               -- Constructors impossible in the DEFAULT alt
-                    -> BinderSwapDecision
                     -> SimplCont
                     -> [InAlt]
                     -> SimplM (SimplFloats, OutExpr)
--- The arguments are prepared by reallyRebuildCase
-rebuildMultiAltCase alt_env scrut' case_bndr' imposs_deflt_cons bndr_swap cont in_alts
-  = do { -- NB: pass alt_env, not the env before simplNonRecBndr, to mkDupableCaseCont,
+-- The arguments are prepared by rebuildCase2
+rebuildMultiAltCase alt_env scrut' case_bndr' imposs_deflt_cons cont in_alts
+  = do { let bndr_swap = scrutOkForBinderSwap scrut'
+
+         -- NB: pass alt_env, not the env before simplNonRecBndr, to mkDupableCaseCont,
          -- so that the case binder stays in scope in env'
-         (floats, env', cont') <- mkDupableCaseCont alt_env in_alts cont
+       ; (floats, env', cont') <- mkDupableCaseCont alt_env in_alts cont
        ; traceSmpl "rebuildMultiAltCase" (vcat [ ppr case_bndr'
                                                , text "cont':" <+> ppr cont'
                                                , text "in_scope" <+> ppr (seInScope env') ])
@@ -3759,10 +3796,15 @@ We'd like to transform
         case e of (x :: F Int) { DEFAULT -> rhs }
 ===>
         case e `cast` co of (x'::Int)
-           I# x# -> let x = x' `cast` sym co
-                    in rhs
+           DEFAULT -> let x = x' `cast` sym co
+                      in rhs
 
-so that 'rhs' can take advantage of the form of x'.  Notice that Note
+so that 'rhs' can take advantage of the form of x'.  We do this in
+`rebuildCase`, making an auxiliary let-binding for `x` (omitted if `x` is
+dead). Everything except the scrutinee is an InExpr, so the regular
+`rebuildCase2` then does the rest: `prepareAlts` refines the DEFAULT to
+(I# x#) right away, and the trivial binding for `x` is inlined at its
+occurrences.  It's a cold path, so there's no need for anything cleverer.  Notice that Note
 [Case of cast] (in OccurAnal) may then apply to the result.
 
 We'd also like to eliminate empty types (#13468). So if
@@ -3830,7 +3872,7 @@ computed in the continuation (with function `contHoleScaling`).
 
 Note [Floating single-alternative cases]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-When reallyRebuildCase finds a single-alternative case (after prepareAlts)
+When rebuildCase2 finds a single-alternative case (after prepareAlts)
    case e of b { (# a, c #) -> let x1 = .. in ... let xn = .. in (# e1, e2 #) }
 it does not return the case expression; instead it returns a FloatCase
   * floats:  [FloatCase e b (# a,c #) [a,c], x1 = .., ..., xn = ..]
@@ -3844,23 +3886,6 @@ calls mkCase when we eventually wrap the FloatCase around an expression, so we
 still get case-merging, identity-case elimination, caseRules, etc.
 See Note [Wrapping case-floats with mkCase] in GHC.Core.Opt.Simplify.Utils.
 -}
-
-------------------------------------
-improveSeq :: (FamInstEnv, FamInstEnv)
-           -> SimplEnv
-           -> OutExpr -> InId -> OutId -> [InAlt]
-           -> SimplM (SimplEnv, OutExpr, OutId)
--- Note [Improving seq]
-improveSeq fam_envs env scrut case_bndr case_bndr1 [Alt DEFAULT _ _]
-  | Just (Reduction co ty2) <- topNormaliseType_maybe fam_envs (idType case_bndr1)
-  = do { case_bndr2 <- newId (fsLit "nt") ManyTy ty2
-        ; let rhs  = DoneEx (Var case_bndr2 `Cast` mkSymCo co) NotJoinPoint
-              env2 = extendIdSubst env case_bndr rhs
-        ; return (env2, scrut `Cast` co, case_bndr2) }
-
-improveSeq _ env scrut _ case_bndr1 _
-  = return (env, scrut, case_bndr1)
-
 
 ------------------------------------
 simplAltC :: SimplEnv -> Maybe OutExpr -> [AltCon] -> OutId
@@ -4011,10 +4036,12 @@ adjustFieldsIdInfo scrut case_bndr bndr_swap con vs
                 | otherwise  -> zap_occ v
 
     -- The four different possibilities; each modifies the IdInfo once
+    -- EvaldUnfolding: see (LU2) in Note [Case-local unfoldings]
+    --                 in GHC.Core
     nop               v = v
-    set_evald         v = v `setIdUnfolding` evaldUnfolding
+    set_evald         v = v `setIdUnfolding` EvaldUnfolding
     zap_occ           v = zapIdOccInfo v
-    set_evald_zap_occ v = modifyIdInfo (\info -> info `setUnfoldingInfo` evaldUnfolding
+    set_evald_zap_occ v = modifyIdInfo (\info -> info `setUnfoldingInfo` EvaldUnfolding
                                                       `setOccInfo`       noOccInfo) v
 
 fieldOccInfoStable :: OutId -> BinderSwapDecision -> Bool
@@ -4078,7 +4105,7 @@ addAltUnfoldings env case_bndr bndr_swap con bndrs
 
     -- Force the opts, so that the whole SimplEnv isn't retained
     !opts = seUnfoldingOpts env
-    mk_simple_unf = mkSimpleUnfolding opts
+    mk_simple_unf = mkCaseAltUnfolding opts
 
 addBinderUnfolding :: SimplEnv -> Id -> Unfolding -> SimplEnv
 addBinderUnfolding env bndr unf
@@ -4137,7 +4164,7 @@ only `mkDupableCont` makes Select with sc_env=Simplified, and it always
 has a Stop contintuaion.
 
 This "just rebuild a simplified Select" story is implemented in the `SAF_Out`
-case of `reallyRebuildCase`.
+case of `rebuildCase2`.
 
 Note [Case binder evaluated-ness]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -4255,13 +4282,21 @@ knownConCase_maybe env scrut case_bndr alts cont
         -- Works when the scrutinee is a variable with a known unfolding
         -- as well as when it's an explicit constructor application
   , let env0 = setInScopeSet env in_scope'
+        -- case_bndr_rhs: see Note [Do not duplicate constructor applications]
+        case_bndr_rhs | exprIsTrivial scrut = scrut
+                      | otherwise           = con_app
+        con_app = Var (dataConWorkId con) `mkTyApps` ty_args
+                                          `mkApps`   other_args
+  , isDeadBinder case_bndr
+    || definitelyLiftedType (idType case_bndr)
+    || exprOkForSpeculation case_bndr_rhs
+        -- We are going to let-bind case_bndr to case_bndr_rhs, so the
+        --   latter must satisfy the let-can-float invariant;
+        --   see Note [knownCon and the let-can-float invariant]
+        -- We use definitelyLiftedType in case (idType case_bndr) is rep-poly;
+        --    see Note [Dark corner with representation polymorphism]
   = Just $
     do  { tick (KnownBranch case_bndr)
-        ; let -- case_bndr_unf: see Note [Do not duplicate constructor applications]
-              case_bndr_rhs | exprIsTrivial scrut = scrut
-                            | otherwise           = con_app
-              con_app = Var (dataConWorkId con) `mkTyApps` ty_args
-                                                `mkApps`   other_args
           -- The wfloats scope over the result
           -- See Note [FloatBinds from constructor wrappers]
         ; addFloatBinds hole_scaling wfloats $
@@ -4270,10 +4305,26 @@ knownConCase_maybe env scrut case_bndr alts cont
             Just (Alt DEFAULT bs rhs) -> simpl_rhs env0 case_bndr_rhs bs rhs
             Just (Alt _       bs rhs) -> knownCon env0 scrut con other_args
                                                   case_bndr bs rhs cont }
-
   | otherwise
   = Nothing
   where
+    simpl_rhs env case_bndr_rhs bs rhs
+      | assert (null bs) $
+        isDeadBinder case_bndr
+      = -- Discard the scrutinee entirely and return rhs
+        -- The scrutinee is a literal or a constructor application,
+        -- and `wfloats` evaluates any strict fields.
+        simplExprF env rhs cont
+
+      | otherwise
+      = -- Let-bind case_bndr = case_bndr_rhs (via simplAuxBind),
+        -- and return rhs. We know that `case_bndr_rhs` satisfies the let-can-float
+        -- invariant, becuase of the needsCaseBinding guard above.
+        -- See Note [knownCon and the let-can-float invariant]
+        do { (floats1, env') <- simplAuxBind env case_bndr case_bndr_rhs
+           ; (floats2, expr') <- simplExprF env' rhs cont
+           ; return (floats1 `addFloats` floats2, expr') }
+
     hole_scaling = idMult case_bndr `mkMultMul` contHoleScaling cont
      -- See Note [Scaling in case-of-case]
      -- This is the contHoleScaling of the original Select continuation
@@ -4292,14 +4343,6 @@ knownConCase_maybe env scrut case_bndr alts cont
      -- Which is ill-typed with respect to linearity. So it needs to be a
      -- case[Many].
 
-    simpl_rhs env case_bndr_rhs bs rhs
-      = assert (null bs) $
-        do { (floats1, env') <- simplAuxBind env case_bndr case_bndr_rhs
-               -- scrut is a constructor application,
-               -- hence satisfies let-can-float invariant
-           ; (floats2, expr') <- simplExprF env' rhs cont
-           ; return (floats1 `addFloats` floats2, expr') }
-
 addFloatBinds :: Mult -> FloatBinds
               -> SimplM (SimplFloats, a) -> SimplM (SimplFloats, a)
 -- (addFloatBinds scaling fbs thing_inside) adds `fbs` outside the floats
@@ -4314,11 +4357,12 @@ addFloatBinds scaling fbs thing_inside
   = do { (floats, res) <- thing_inside
        ; return (fmap scale_float fbs `addFloatBindsF` floats, res) }
   where
-    scale_float (FloatCase scrut b con vars)
-      = FloatCase scrut (scale_id b) con (map scale_id vars)
-    scale_float flt = flt
+    scale_float (FloatCase scrut b con vars) = FloatCase scrut (scale_id b)
+                                                         con (map scale_id vars)
+    scale_float flt                          = flt
 
     scale_id id = scaleVarBy scaling id
+
 
 knownCon :: SimplEnv
          -> OutExpr                                  -- The scrutinee
@@ -4387,6 +4431,71 @@ knownCon env scrut dc dc_args case_bndr alt_bndrs rhs cont
       = do { (env1, case_bndr1) <- simplNonRecBndr env case_bndr
            ; simplLazyBind NotTopLevel NonRecursive
                            (case_bndr,env) (case_bndr1,env1) (con_app,env) }
+             -- con_app satisfies the let-can-float invariant: see
+             -- Note [knownCon and the let-can-float invariant]
+
+{- Note [knownCon and the let-can-float invariant]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Consider (#28389, T20749)
+    type SP :: Type -> Type -> UnliftedType
+    data SP a b = SP !a !b
+
+    case SP x y of u { DEFAULT -> ...u...u... }
+
+The scrutinee is a constructor application, so case-of-known-constructor
+would like to eliminate the case, binding `u` with a `let`
+    let u = SP x y in ...u...u...
+But `u` has an unlifted type, so that `let` must satisfy the let-can-float
+invariant (see GHC.Core): its RHS must be ok-for-speculation.  And (SP x y) is
+/not/ ok-for-speculation if, say, `x` is lambda-bound: SP has strict fields, so
+building (SP x y) evaluates `x`, which might diverge.  So we must not make that
+`let` (doing so trigged #28389)
+
+Hence the guard in `knownConCase_maybe`.  We decline to do
+case-of-known-constructor at all if
+  * the case binder is alive, so we must bind it; and
+  * the expression to which we would bind it, `case_bndr_rhs`, does not
+    satisfy the let-can-float invariant: that is, the case binder is not
+    definitely lifted, and `case_bndr_rhs` is not ok-for-speculation.
+    (This is `needsCaseBinding`, except that we use `definitelyLiftedType`
+    because the type might be representation-polymorphic; see
+    Note [Dark corner with representation polymorphism].)
+
+Wrinkles
+
+(KLF0) We test `case_bndr_rhs`, built from the result of `exprIsConApp_maybe`,
+  not the original scrutinee.  That matters.  For a strict field,
+  `exprIsConApp_maybe` returns the argument unchanged if it is a value;
+  otherwise it returns a fresh case binder, with a FloatCase to evaluate the
+  argument (see (SFC2) in Note [Strict fields in Core] in GHC.Core).  E.g.
+      exprIsConApp_maybe (SP x y) = Just ([case x of x' {DEFAULT->}], SP, [x',y])
+  Now
+   - (SP x' y) is not ok-for-speculation, because x' is a case binder; see
+     Note [exprOkForSpeculation and evaluated variables] in GHC.Core.Utils.
+     So we decline.
+   - But (SP a b), where `a` and `b` are let-bound to values (or are
+     themselves values), /is/ ok-for-speculation, and it stays that way when
+     `simplLazyBind` ANF-ises it.  So we fire, binding  u = SP a b.
+
+(KLF1) The test does not depend on whether the alternative is DEFAULT or
+  (SP a b).  We could, for the latter, bind `a` and `b`, and leave a case
+     case SP x y of u { DEFAULT -> ... }
+  but `prepareAlts` would refine that DEFAULT back to (SP _ _), and round we
+  would go again.  Simpler just to leave the case alone.  The (small) cost
+  is that `a` and `b` stay bound by the pattern, rather than being
+  replaced by `x` and `y`.
+
+(KLF2) If the case binder is dead, there is nothing to bind, and we can fire,
+  discarding the scrutinee altogether: it is a constructor application, and
+  the `wfloats` returned by `exprIsConApp_maybe` evaluate its strict fields.
+  But we must not use `simplAuxBind` to discard it (see `simpl_rhs`), because
+  of (KLF3).
+
+(KLF3) `simplAuxBind` has a precondition that the RHS satisfies the
+  let-can-float invariant, and checks it with an assertion.  The precondition
+  applies even if the binder is dead, when `simplAuxBind` discards the RHS:
+  we would not want to discard (foo 77 :: Int#) if it might diverge.
+-}
 
 -------------------
 missingAlt :: SimplEnv -> Id -> [InAlt] -> SimplCont
@@ -4808,7 +4917,7 @@ mkDupableAlt env case_bndr jfloats (Alt con alt_bndrs alt_rhs_in)
               abstract_binders _ _ = pprPanic "abstrict_binders - failed to abstract" (ppr $ Alt con alt_bndrs alt_rhs_in)
 
               filtered_binders = map fst abstracted_binders
-              -- We want to make any binder with an evaldUnfolding strict in the rhs.
+              -- We want to make any evaluated binder strict in the rhs.
               -- See Note [Call-by-value for worker args] (which also applies to join points)
               rhs_with_seqs = mkStrictFieldSeqs abstracted_binders alt_rhs_in
 
@@ -5489,6 +5598,7 @@ simplStableUnfolding env bind_cxt id rhs_ty id_arity unf
       NoUnfolding   -> return unf
       BootUnfolding -> return unf
       OtherCon {}   -> return unf
+      EvaldUnfolding -> return unf
 
       DFunUnfolding { df_bndrs = bndrs, df_con = con, df_args = args }
         -> do { (env', bndrs') <- simplBinders unf_env bndrs

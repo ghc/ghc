@@ -1810,6 +1810,7 @@ interestingArg env clo
        | otherwise  -- n==0, no value arguments; look for an interesting unfolding
        = case idUnfolding v of
            OtherCon [] -> EvaldArg     -- It's evaluated, but that's all we know
+           EvaldUnfolding -> EvaldArg  -- Ditto
            OtherCon _  -> ValueArg     -- Evaluated and we know it isn't these constructors
                                        -- See (IA2) in Note [Interesting arguments]
            DFunUnfolding {} -> ValueArg   -- We know that idArity=0

@@ -140,7 +140,7 @@ T18013.$wmapMaybeRule [InlPrag=NOINLINE]
 [GblId[StrictWorker([!])],
  Arity=2,
  Str=<1L><1C(L,C(1,C(1,P(L,1L))))>,
- Unf=OtherCon []]
+ Unf=Evald]
 T18013.$wmapMaybeRule
   = \ (@a) (@b) (@s) (ww :: s) (ww1 :: s -> a -> IO (Result s b)) ->
       case ww of ww2 { __DEFAULT ->

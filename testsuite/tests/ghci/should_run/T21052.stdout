@@ -5,7 +5,7 @@ BCO_toplevel :: GHC.Internal.Types.IO [GHC.Internal.Types.Any]
     {} \u []
         let {
           _sat :: [GHC.Internal.Types.Any]
-          [LclId, Unf=OtherCon []] =
+          [LclId, Unf=Evald] =
               :! [GHC.Internal.Tuple.() GHC.Internal.Types.[]];
         } in  GHC.Internal.Base.returnIO _sat;
 

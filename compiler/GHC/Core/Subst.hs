@@ -529,16 +529,17 @@ substUnfolding subst df@(DFunUnfolding { df_bndrs = bndrs, df_args = args })
     args'           = map (substExpr subst') args
 
 substUnfolding subst unf@(CoreUnfolding { uf_tmpl = tmpl, uf_src = src })
-  -- Retain stable unfoldings
-  | not (isStableSource src)  -- Zap an unstable unfolding, to save substitution work
-  = NoUnfolding
-  | otherwise                 -- But keep a stable one!
+  | isStableSource src        -- Retain stable unfoldings
   = seqExpr new_tmpl `seq`
     unf { uf_tmpl = new_tmpl }
   where
     new_tmpl = substExpr subst tmpl
 
-substUnfolding _ unf = unf      -- NoUnfolding, OtherCon
+substUnfolding _ unf = trimUnfolding unf
+  -- General case: includes unstable CoreUnfoldings, which we zap to save
+  -- substitution work.  But `trimUnfolding` retains evaluated-ness, so that
+  -- the let-can-float invariant is not broken by substitution.
+  -- See (LU4) in Note [Case-local unfoldings] in GHC.Core
 
 ------------------
 substIdOcc :: Subst -> Id -> Id

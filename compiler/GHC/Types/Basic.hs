@@ -74,7 +74,7 @@ module GHC.Types.Basic (
         SwapFlag(..), flipSwap, unSwap, notSwapped, isSwapped, pickSwap,
 
         UnfoldingSource(..), isStableSource, isStableUserSource,
-        isStableSystemSource, isCompulsorySource,
+        isStableSystemSource, isCompulsorySource, isCaseAltSource,
 
         SuccessFlag(..), succeeded, failed, successIf,
 
@@ -1075,6 +1075,17 @@ data UnfoldingSource
                     -- (see "GHC.Types.Id.Make", calls to mkCompulsoryUnfolding).
                     -- Inline absolutely always, however boring the context.
 
+  | CaseAltSrc      -- An unfolding that holds only in a particular case alternative
+                    --    case x of y { K a b -> rhs }
+                    -- In `rhs` the Simplifier gives `y` (and `x`) the unfolding (K a b)
+                    -- Such an unfolding does not hold throughout the scope of `x`, so
+                    -- it must not be used to justify the let-can-float invariant.
+                    -- See Note [Case-local unfoldings] in GHC.Core
+
+isCaseAltSource :: UnfoldingSource -> Bool
+isCaseAltSource CaseAltSrc = True
+isCaseAltSource _          = False
+
 isStableUserSource :: UnfoldingSource -> Bool
 isStableUserSource StableUserSrc = True
 isStableUserSource _             = False
@@ -1092,6 +1103,7 @@ isStableSource CompulsorySrc   = True
 isStableSource StableSystemSrc = True
 isStableSource StableUserSrc   = True
 isStableSource VanillaSrc      = False
+isStableSource CaseAltSrc      = False
 
 instance NFData UnfoldingSource where
   rnf = \case
@@ -1099,12 +1111,14 @@ instance NFData UnfoldingSource where
     StableUserSrc -> ()
     StableSystemSrc -> ()
     VanillaSrc -> ()
+    CaseAltSrc -> ()
 
 instance Outputable UnfoldingSource where
   ppr CompulsorySrc     = text "Compulsory"
   ppr StableUserSrc     = text "StableUser"
   ppr StableSystemSrc   = text "StableSystem"
   ppr VanillaSrc        = text "<vanilla>"
+  ppr CaseAltSrc        = text "CaseAlt"
 
 {-
 ************************************************************************

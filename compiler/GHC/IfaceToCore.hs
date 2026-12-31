@@ -1923,6 +1923,8 @@ tcUnfolding toplvl name _ info (IfCoreUnfold src cache if_guidance if_expr)
     -- Strictness should occur before unfolding!
     is_top_bottoming = isTopLevel toplvl && isDeadEndSig (dmdSigInfo info)
 
+tcUnfolding _ _ _ _ IfEvaldUnfold = return EvaldUnfolding
+
 tcUnfolding _toplvl name dfun_ty _ (IfDFunUnfold bs ops)
   = bindIfaceBndrs bs $ \ bs' ->
     do { ops1 <- forkM doc $ mapM tcIfaceExpr ops

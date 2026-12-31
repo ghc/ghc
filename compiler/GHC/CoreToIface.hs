@@ -567,10 +567,13 @@ toIfUnfolding lb (DFunUnfolding { df_bndrs = bndrs, df_args = args })
       -- No need to serialise the data constructor;
       -- we can recover it from the type of the dfun
 
+toIfUnfolding lb EvaldUnfolding = Just (HsUnfold lb IfEvaldUnfold)
+  -- Importing modules need to know that the Id is evaluated, so that
+  -- exprOkForSpeculation gives the same answer as it does in this module
+  -- See Note [Case-local unfoldings] in GHC.Core
+
 toIfUnfolding _ (OtherCon {}) = Nothing
-  -- The binding site of an Id doesn't have OtherCon, except perhaps
-  -- where we have called trimUnfolding; and that evald'ness info is
-  -- not needed by importing modules
+  -- The binding site of an Id doesn't have OtherCon
 
 toIfUnfolding _ BootUnfolding = Nothing
   -- Can't happen; we only have BootUnfolding for imported binders

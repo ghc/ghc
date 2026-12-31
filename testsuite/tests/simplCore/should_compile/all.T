@@ -707,3 +707,4 @@ test('T28169b', [extra_files(['T28169bA.hs']), grep_errmsg(r'mwaTrimZeroes#|bigN
 
 # T28164S: the idea is there should be only one 'case k' in 'step'
 test('T28164S', grep_errmsg(r'case k'), compile, ['-O2 -ddump-simpl'])
+test('T28389', normal, compile, ['-O -dcore-lint'])

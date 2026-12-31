@@ -7,7 +7,7 @@ module GHC.Core.Unfold.Make
    , mkCoreUnfolding
    , mkFinalUnfolding
    , mkFinalUnfolding'
-   , mkSimpleUnfolding
+   , mkSimpleUnfolding, mkCaseAltUnfolding
    , mkWorkerUnfolding
    , mkInlineUnfoldingWithArity, mkInlineUnfoldingNoArity
    , mkInlinableUnfolding
@@ -81,6 +81,12 @@ mkCompulsoryUnfolding expr
 mkSimpleUnfolding :: UnfoldingOpts -> CoreExpr -> Unfolding
 mkSimpleUnfolding !opts rhs
   = mkVanillaUnfolding opts VanillaSrc False False rhs Nothing
+
+mkCaseAltUnfolding :: UnfoldingOpts -> CoreExpr -> Unfolding
+-- Like mkSimpleUnfolding, but for an unfolding that holds only
+-- in a case alternative; see `CaseAltSrc`
+mkCaseAltUnfolding !opts rhs
+  = mkVanillaUnfolding opts CaseAltSrc False False rhs Nothing
 
 mkDFunUnfolding :: [Var] -> DataCon -> [CoreExpr] -> Unfolding
 mkDFunUnfolding bndrs con ops

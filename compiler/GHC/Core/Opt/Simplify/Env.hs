@@ -978,19 +978,18 @@ isEmptyJoinFloats = isNilOL
 
 addLetFloat :: SimplFloats -> OutBind -> SimplFloats
 -- Add a non-join binding to the let-floats, and extend the in-scope set.
--- If the binding does not satisfy the let-can-float invariant, it
--- makes a FloatCase.
+-- Precondition: the binding satisfies the let-can-float invariant
 -- See Note [Using FloatBinds in SimplFloats]
 addLetFloat floats bind
   = assert (all (not . isJoinId) (bindersOf bind)) $
     add_float floats (mkLetFloat bind)
 
 mkLetFloat :: OutBind -> FloatBind
+-- Precondition: the binding satisfies the let-can-float invariant
 mkLetFloat bind
   | NonRec bndr rhs <- bind
   , needsCaseBinding (idType bndr) rhs
-  = -- This should never happen, but currently does because of #27910
-    FloatCase rhs bndr DEFAULT []
+  = pprPanic "mkLetFloat: binding violates let-can-float" (ppr bind)
   | otherwise
   = FloatLet bind
 

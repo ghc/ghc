@@ -14,7 +14,7 @@ f13 :: Int -> Int -> Int -> Int
                  case x of { GHC.Types.I# x2 ->
                  join {
                    $j [Occ=Once2!T[1]] :: GHC.Prim.Int# -> Int
-                   [LclId[JoinId(1)(Nothing)], Arity=1, Str=<L>, Unf=OtherCon []]
+                   [LclId[JoinId(1)(Nothing)], Arity=1, Str=<L>, Unf=Evald]
                    $j (y1 [Occ=Once1, OS=OneShot] :: GHC.Prim.Int#) = GHC.Types.I# (GHC.Prim.+# x1 y1) } in
                  case GHC.Prim.># x2 0# of {
                    __DEFAULT -> case y of { GHC.Types.I# y1 [Occ=Once1] -> jump $j y1 };
@@ -28,7 +28,7 @@ f13
       case x of { GHC.Types.I# x2 ->
       join {
         $j [Dmd=1C(1,!P(L))] :: GHC.Prim.Int# -> Int
-        [LclId[JoinId(1)(Nothing)], Arity=1, Str=<L>, Unf=OtherCon []]
+        [LclId[JoinId(1)(Nothing)], Arity=1, Str=<L>, Unf=Evald]
         $j (y1 [OS=OneShot] :: GHC.Prim.Int#) = GHC.Types.I# (GHC.Prim.+# x1 y1) } in
       case GHC.Prim.># x2 0# of {
         __DEFAULT -> case y of { GHC.Types.I# y1 -> jump $j y1 };

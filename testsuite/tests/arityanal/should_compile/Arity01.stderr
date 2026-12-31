@@ -10,7 +10,7 @@ F1.f2 = GHC.Internal.Bignum.Integer.IS 1#
 Rec {
 -- RHS size: {terms: 24, types: 6, coercions: 0, joins: 0/0}
 F1.f1_h1 [Occ=LoopBreaker] :: Integer -> Integer -> Integer -> Integer
-[GblId, Arity=3, Str=<1L><1L><SL>, Unf=OtherCon []]
+[GblId, Arity=3, Str=<1L><1L><SL>, Unf=Evald]
 F1.f1_h1
   = \ (n :: Integer) (x [OS=OneShot] :: Integer) (eta [OS=OneShot] :: Integer) ->
       case x of x1 { __DEFAULT ->

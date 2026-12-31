@@ -4,13 +4,13 @@ Result size of Tidy Core = {terms: 64, types: 40, coercions: 0, joins: 0/0}
 
 -- RHS size: {terms: 17, types: 7, coercions: 0, joins: 0/0}
 stuff [InlPrag=NOINLINE] :: Int -> [Int]
-[GblId, Arity=1, Str=<1L>, Unf=OtherCon []]
+[GblId, Arity=1, Str=<1L>, Unf=Evald]
 stuff = \ (i :: Int) -> case i of i1 { GHC.Types.I# ipv -> GHC.Types.: @Int i1 (GHC.Types.: @Int (GHC.Types.I# (GHC.Prim.+# ipv 1#)) (GHC.Types.: @Int (GHC.Types.I# (GHC.Prim.+# ipv 2#)) (GHC.Types.[] @Int))) }
 
 Rec {
 -- RHS size: {terms: 23, types: 11, coercions: 0, joins: 0/0}
 T18793.$wgo1 [InlPrag=[2], Occ=LoopBreaker] :: [Int] -> GHC.Prim.Int# -> GHC.Prim.Int#
-[GblId[StrictWorker([!])], Arity=2, Str=<1L><L>, Unf=OtherCon []]
+[GblId[StrictWorker([!])], Arity=2, Str=<1L><L>, Unf=Evald]
 T18793.$wgo1
   = \ (ds :: [Int]) (ww :: GHC.Prim.Int#) ->
       case ds of {

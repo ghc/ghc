@@ -5,7 +5,7 @@ Result size of Tidy Core
 
 -- RHS size: {terms: 5, types: 2, coercions: 0, joins: 0/0}
 T7360.$wfun1 [InlPrag=NOINLINE] :: Foo -> (# #)
-[GblId[StrictWorker([!])], Arity=1, Str=<1A>, Unf=OtherCon []]
+[GblId[StrictWorker([!])], Arity=1, Str=<1A>, Unf=Evald]
 T7360.$wfun1
   = \ (x :: Foo) ->
       case x of { __DEFAULT -> GHC.Internal.Types.(##) }
@@ -64,32 +64,32 @@ fun2
 
 -- RHS size: {terms: 1, types: 0, coercions: 0, joins: 0/0}
 $trModule1 :: GHC.Internal.Prim.Addr#
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 $trModule1 = "main"#
 
 -- RHS size: {terms: 2, types: 0, coercions: 0, joins: 0/0}
 $trModule2 :: GHC.Internal.Types.TrName
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 $trModule2 = GHC.Internal.Types.TrNameS $trModule1
 
 -- RHS size: {terms: 1, types: 0, coercions: 0, joins: 0/0}
 $trModule3 :: GHC.Internal.Prim.Addr#
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 $trModule3 = "T7360"#
 
 -- RHS size: {terms: 2, types: 0, coercions: 0, joins: 0/0}
 $trModule4 :: GHC.Internal.Types.TrName
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 $trModule4 = GHC.Internal.Types.TrNameS $trModule3
 
 -- RHS size: {terms: 3, types: 0, coercions: 0, joins: 0/0}
 T7360.$trModule [InlPrag=[~]] :: GHC.Internal.Types.Module
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 T7360.$trModule = GHC.Internal.Types.Module $trModule2 $trModule4
 
 -- RHS size: {terms: 3, types: 1, coercions: 0, joins: 0/0}
 $krep :: GHC.Internal.Types.KindRep
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 $krep
   = GHC.Internal.Types.KindRepTyConApp
       GHC.Internal.Types.$tcInt
@@ -97,17 +97,17 @@ $krep
 
 -- RHS size: {terms: 1, types: 0, coercions: 0, joins: 0/0}
 $tcFoo1 :: GHC.Internal.Prim.Addr#
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 $tcFoo1 = "Foo"#
 
 -- RHS size: {terms: 2, types: 0, coercions: 0, joins: 0/0}
 $tcFoo2 :: GHC.Internal.Types.TrName
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 $tcFoo2 = GHC.Internal.Types.TrNameS $tcFoo1
 
 -- RHS size: {terms: 7, types: 0, coercions: 0, joins: 0/0}
 T7360.$tcFoo [InlPrag=[~]] :: GHC.Internal.Types.TyCon
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 T7360.$tcFoo
   = GHC.Internal.Types.TyCon
       1581370841583180512#Word64
@@ -119,24 +119,24 @@ T7360.$tcFoo
 
 -- RHS size: {terms: 3, types: 1, coercions: 0, joins: 0/0}
 $krep1 :: GHC.Internal.Types.KindRep
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 $krep1
   = GHC.Internal.Types.KindRepTyConApp
       T7360.$tcFoo (GHC.Internal.Types.[] @GHC.Internal.Types.KindRep)
 
 -- RHS size: {terms: 1, types: 0, coercions: 0, joins: 0/0}
 $tc'Foo4 :: GHC.Internal.Prim.Addr#
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 $tc'Foo4 = "'Foo1"#
 
 -- RHS size: {terms: 2, types: 0, coercions: 0, joins: 0/0}
 $tc'Foo5 :: GHC.Internal.Types.TrName
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 $tc'Foo5 = GHC.Internal.Types.TrNameS $tc'Foo4
 
 -- RHS size: {terms: 7, types: 0, coercions: 0, joins: 0/0}
 T7360.$tc'Foo1 [InlPrag=[~]] :: GHC.Internal.Types.TyCon
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 T7360.$tc'Foo1
   = GHC.Internal.Types.TyCon
       3986951253261644518#Word64
@@ -148,17 +148,17 @@ T7360.$tc'Foo1
 
 -- RHS size: {terms: 1, types: 0, coercions: 0, joins: 0/0}
 $tc'Foo6 :: GHC.Internal.Prim.Addr#
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 $tc'Foo6 = "'Foo2"#
 
 -- RHS size: {terms: 2, types: 0, coercions: 0, joins: 0/0}
 $tc'Foo7 :: GHC.Internal.Types.TrName
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 $tc'Foo7 = GHC.Internal.Types.TrNameS $tc'Foo6
 
 -- RHS size: {terms: 7, types: 0, coercions: 0, joins: 0/0}
 T7360.$tc'Foo2 [InlPrag=[~]] :: GHC.Internal.Types.TyCon
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 T7360.$tc'Foo2
   = GHC.Internal.Types.TyCon
       17325079864060690428#Word64
@@ -170,22 +170,22 @@ T7360.$tc'Foo2
 
 -- RHS size: {terms: 3, types: 0, coercions: 0, joins: 0/0}
 $krep2 :: GHC.Internal.Types.KindRep
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 $krep2 = GHC.Internal.Types.KindRepFun $krep $krep1
 
 -- RHS size: {terms: 1, types: 0, coercions: 0, joins: 0/0}
 $tc'Foo8 :: GHC.Internal.Prim.Addr#
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 $tc'Foo8 = "'Foo3"#
 
 -- RHS size: {terms: 2, types: 0, coercions: 0, joins: 0/0}
 $tc'Foo9 :: GHC.Internal.Types.TrName
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 $tc'Foo9 = GHC.Internal.Types.TrNameS $tc'Foo8
 
 -- RHS size: {terms: 7, types: 0, coercions: 0, joins: 0/0}
 T7360.$tc'Foo3 [InlPrag=[~]] :: GHC.Internal.Types.TyCon
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 T7360.$tc'Foo3
   = GHC.Internal.Types.TyCon
       3674231676522181654#Word64

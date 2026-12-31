@@ -2543,13 +2543,15 @@ instance Binary UnfoldingSource where
     put_ bh StableUserSrc   = putByte bh 1
     put_ bh StableSystemSrc = putByte bh 2
     put_ bh VanillaSrc      = putByte bh 3
+    put_ bh CaseAltSrc      = putByte bh 4
     get bh = do
         h <- getByte bh
         case h of
             0 -> return CompulsorySrc
             1 -> return StableUserSrc
             2 -> return StableSystemSrc
-            _ -> return VanillaSrc
+            3 -> return VanillaSrc
+            _ -> return CaseAltSrc
 
 instance Binary TypeOrConstraint where
   put_ bh = \case

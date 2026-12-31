@@ -542,13 +542,21 @@ trimId :: Bool -> Id -> Id
 trimId do_trim id
   | do_trim, not (isImplicitId id)
   = id `setIdInfo`      vanillaIdInfo
-       `setIdUnfolding` idUnfolding id
-       -- We respect the final unfolding chosen by tidyTopIdInfo.
-       -- We have already trimmed it if we don't want it for -O0;
-       -- see also Note [Always expose compulsory unfoldings]
+       `setIdUnfolding` trimmed_unf
+       -- Discard all IdInfo, except for a compulsory unfolding;
+       -- see Note [Always expose compulsory unfoldings] in GHC.HsToCore.
+       -- With -fomit-interface-pragmas, tidyTopIdInfo has already trimmed
+       -- every other unfolding to (at most) EvaldUnfolding, which it retains
+       -- for the code generator, just like arity and strictness. We don't
+       -- want that in the interface file either: it would make importing
+       -- modules recompile when only the RHS of the binding changes (#16608).
 
   | otherwise   -- No trimming
   = id
+  where
+    unf = idUnfolding id
+    trimmed_unf | isCompulsoryUnfolding unf = unf
+                | otherwise                 = noUnfolding
 
 {- Note [Drop wired-in things]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
@@ -1347,7 +1355,8 @@ tidyTopIdInfo rhs_tidy_env name orig_ty orig_rhs tidy_rhs idinfo show_unfold
 tidyTopUnfolding :: TidyEnv -> CoreExpr -> Unfolding -> Unfolding
 tidyTopUnfolding _ _ NoUnfolding   = NoUnfolding
 tidyTopUnfolding _ _ BootUnfolding = BootUnfolding
-tidyTopUnfolding _ _ (OtherCon {}) = evaldUnfolding
+tidyTopUnfolding _ _ (OtherCon {}) = caseAltEvaldUnfolding
+tidyTopUnfolding _ _ EvaldUnfolding = EvaldUnfolding
 
 tidyTopUnfolding tidy_env _ df@(DFunUnfolding { df_bndrs = bndrs, df_args = args })
   = df { df_bndrs = bndrs', df_args = map (tidyExpr tidy_env') args }

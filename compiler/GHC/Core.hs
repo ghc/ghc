@@ -57,13 +57,14 @@ module GHC.Core (
         Unfolding(..),  UnfoldingCache(..), UnfoldingGuidance(..), JoinFlavour(..), UnfoldingSource(..),
 
         -- ** Constructing 'Unfolding's
-        noUnfolding, bootUnfolding, evaldUnfolding, mkOtherCon,
+        noUnfolding, bootUnfolding, caseAltEvaldUnfolding, mkOtherCon,
         unSaturatedOk, needSaturated, boringCxtOk, boringCxtNotOk,
 
         -- ** Predicates and deconstruction on 'Unfolding'
         expandUnfolding_maybe, expandUnfolding_always,
         maybeUnfoldingTemplate, otherCons,
-        isValueUnfolding, isEvaldUnfolding, isCheapUnfolding,
+        isValueUnfolding, isEvaldUnfolding, isScopedEvaldUnfolding, trimUnfolding,
+        isCheapUnfolding,
         isExpandableUnfolding, isConLikeUnfolding, isCompulsoryUnfolding,
         isStableUnfolding, isStableUserUnfolding, isStableSystemUnfolding,
         isInlineUnfolding, isBootUnfolding, isBetterUnfoldingThan,
@@ -1518,7 +1519,7 @@ We classify binders into
     Arity                Yes     No       No
     Call-arity           Yes     No       No
     Rules (RuleInfo)     Yes     No       No
-    Unfolding            Yes     No(CBI1) evaldUnfolding only (CBI2)
+    Unfolding            Yes     No(CBI1) evaluated-ness only (CBI2)
     Demand info          Yes     Yes      Yes
     One-shot             No      Yes      No
     ------------------------------------------------
@@ -1549,7 +1550,7 @@ Places that must take care to maintain these invariants (#27965):
 
 
 (CBI1) Based on #17530 and #21496 we never attach unfoldings of any kind to lambda
-       binders, not even `evaldUnfolding`.
+       binders, not even `caseAltEvaldUnfolding`.
 
        It's just too easy for the call site to change and invalidate the unfolding.
        E.g. the caller of the lambda drops a seq (e.g. because the lambda is strict
@@ -1560,77 +1561,13 @@ Places that must take care to maintain these invariants (#27965):
        them off if we e.g. float out an expression while abstracting over some
        arguments.
 
-(CBI2) See Note [Evaluated-ness on case binders]
+(CBI2) See (LU2) and (LU3) in Note [Case-local unfoldings]
 
 (CBI3) Note that /occurrences/ may have IdInfo that is not present on the binder.
    Notably, consider  case e of r { Just x -> ..r...; Nothing -> ...r... }
    The occurrence of `r` in the (Just x) branch will have an unfolding `Just x`,
    and similarly in the `Nothing` branch.  But the /binder/ of `r` has only
-   `evaldUnfolding` See Note [Evaluated-ness on case binders]
-
-Note [Evaluated-ness on case binders]
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-The binding site of an Id in a case expression (case-binder or case alternative) may
-carry an `OtherCon []` (aka `evaldUnfolding`).  meaning "this variable is certainly
-evaluated".  Specifically:
-
-* Case binders are always evaluated.  `GHC.Core.Opt.Simplify.Iteration.simplAlts` and
-  CorePrep add `evaldUnfolding` to every case binder.
-
-* Case-alternative binders for strict constructor fields
-      data T = MkT !Int Int
-      case x of MkT y z -> ...
-  `y` gets an evaldUnfolding.
-
-  This is done by `GHC.Core.Utils.dataConRepFSInstPat` (used by the interface-file loader,
-  among others), `GHC.Core.SimpleOpt`, the Simplifier (`adjustFieldsIdInfo`), and
-  worker/wrapper (for the argument and CPR result binders it makes;
-  see Note [Record evaluated-ness in worker/wrapper] in GHC.Core.Opt.WorkWrap.Utils).
-
-Why is this information on the /binder/?  Within the Simplifier it is not
-needed: in each case alternative the Simplifier adds a more precise unfolding
-for the case binder (and evaluated-ness for strict-field binders) to its
-in-scope set, and refreshes every occurrence from that.  But many other passes
-rebuild variable occurrences /from the binder/: substitution-based passes
-(SimpleOpt, Specialise, SpecConstr, CSE), SetLevels/FloatOut, the binder swap in
-the occurrence analyser, CoreTidy, and CorePrep.  After such a pass, an
-occurrence knows that the variable is evaluated only if the binder does.
-
-That knowledge is used, mainly via `exprIsHNF`/`varIsHNF` (not by
-`exprOkForSpeculation`; see Note [exprOkForSpeculation and evaluated variables]
-in GHC.Core.Utils), by:
-
-* CorePrep: deciding whether a let-binding is a value (allocate directly) or
-  a thunk, e.g. `let x = Box y` where `y` is a strict field.
-  See Note [Pin evaluatedness on floats] in GHC.CoreToStg.Prep.  CorePrep runs
-  just after CoreTidy, which propagates binder IdInfo to occurrences.
-
-* SetLevels/FloatOut: floating single-alternative cases out of loops, when the
-  scrutinee is evaluated; see Note [Floating single-alternative cases] in
-  GHC.Core.Opt.SetLevels.  Also the call-by-value marks given to abstracted
-  variables (`GHC.Types.Id.transferPolyIdInfo`).
-
-* Worker/wrapper: `move_transit_vars` avoids an unboxed 1-tuple for a single
-  evaluated transit variable (test T18109); and the CPR result binders of the
-  wrapper remain evaluated (tests T13077a, #13027).  The latter matters because
-  the fields of an unboxed tuple are all lazy, so the Simplifier's
-  `adjustFieldsIdInfo` does not mark their binders as evaluated (except for
-  `seq#`); they get evaluated-ness only from the binder.
-
-* SimpleOpt: eliminating a case on an evaluated variable, and `mkFieldSeqFloats`.
-
-* Minor heuristic uses: FloatIn (the late FloatIn runs after FloatOut and CSE
-  with no Simplifier in between) and occurrences created by CSE or the binder
-  swap, until the next Simplifier run.
-
-Core Lint does /not/ depend on this information.  Nor does anything in STG or
-tag inference.
-
-Removing the information from the binders would require these passes to track
-evaluated-ness in an environment instead (as SpecConstr already does with its
-ValueEnv), which they currently don't.  So we allow an OtherCon unfolding (and
-only that) on case binders and case-alternative binders:
-see the table in Note [Core binder IdInfo invariants]
+   `caseAltEvaldUnfolding` See (LU3) in Note [Case-local unfoldings]
 
 
 
@@ -2017,8 +1954,7 @@ How the producers of FloatCases maintain the invariant:
     unpacking a sum: e.g. in containers,
         data MoveResult a = MoveResult {-# UNPACK #-} !(Maybe a) !(BStack a)
     the worker's first field is a strict (# (# #) | a #).)
-  * The Simplifier's addCaseFloat uses mkFloatCase; and addLetFloat makes a
-    FloatCase only for a binding that needsCaseBinding (see #27910).
+  * The Simplifier makes a FloatCase only in addCaseFloat, which uses mkFloatCase.
 -}
 
 emptyFloatBinds :: FloatBinds
@@ -2057,16 +1993,16 @@ data Unfolding
                        -- See Note [Inlining and hs-boot files] in "GHC.CoreToIface"
                        -- for what this is used for.
 
+  | EvaldUnfolding     -- ^ The variable is bound to a value (something in HNF), and
+                       -- that is all we know.  It holds /throughout the scope/ of the
+                       -- variable: a let-bound variable, or one bound by a strict
+                       -- field in a case pattern.
+                       -- Contrast with 'OtherCon'.
+                       -- See Note [Case-local unfoldings]
+
   | OtherCon [AltCon]  -- ^ It ain't one of these constructors.
-                       -- @OtherCon xs@ also indicates that something has been evaluated
-                       -- and hence there's no point in re-evaluating it.
-                       -- @OtherCon []@ is used even for non-data-type values
-                       -- to indicated evaluated-ness.  Notably:
-                       --
-                       -- > data C = C !(Int -> Int)
-                       -- > case x of { C f -> ... }
-                       --
-                       -- Here, @f@ gets an @OtherCon []@ unfolding.
+                       -- An @OtherCon@ unfolding always comes from an enclosing case
+                       -- expression.  See Note [Case-local unfoldings]
 
   | DFunUnfolding {     -- The Unfolding of a DFunId
                         -- See Note [DFun unfoldings]
@@ -2193,10 +2129,109 @@ The `UnfJoin ConAppJoin` guidance is also used by the identity-case
 optimisation: see (EIC4) in Note [Eliminate Identity Case] in
 GHC.Core.Opt.Simplify.Utils.  Looking at the guidance is very cheap, unlike
 looking at the unfolding template, which is lazily occurrence-analysed.
--}
 
-{- Note [UnfoldingCache]
-~~~~~~~~~~~~~~~~~~~~~~~~
+Note [Case-local unfoldings]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+In a case-expression we learn information about a variable that is only
+true in part of the code.  Example:
+    data C = Red Int | Blue | Greeen
+    case x of r {  Red z -> e1;  DEFAULT -> e2 }
+Inside `e1` we know that `r` (and `x`) are `Red z`; while in `e2` we know
+they are /not/ `Red`.  To convey this information we add locally add an
+unfolding to `r` (and `x`) to say so:
+  * in `e1`:  CoreUnfolding { src = CaseAltSrc, tmpl = Red z }
+  * in `e2`:  OtherCon [Red]
+
+That local knowledge is used, mainly via exprIsHNF/varIsHNF/exprOkForSpeculation,
+for many purposes:
+
+* Simplifier: calls exprIsHNF, exprOkForForSpeculation directly.
+
+* CorePrep: deciding whether a let-binding is a value (allocate directly) or
+  a thunk, e.g. `let x = Box y` where `y` is a strict field.
+  See Note [Pin evaluatedness on floats] in GHC.CoreToStg.Prep.  CorePrep runs
+  just after CoreTidy, which propagates binder IdInfo to occurrences.
+
+* SetLevels/FloatOut: floating single-alternative cases out of loops, when the
+  scrutinee is evaluated; see Note [Floating single-alternative cases] in
+  GHC.Core.Opt.SetLevels.  Also the call-by-value marks given to abstracted
+  variables (`GHC.Types.Id.transferPolyIdInfo`).
+
+* Worker/wrapper: `move_transit_vars` avoids an unboxed 1-tuple for a single
+  evaluated transit variable (test T18109); and the CPR result binders of the
+  wrapper remain evaluated (tests T13077a, #13027).  The latter matters because
+  the fields of an unboxed tuple are all lazy, so the Simplifier's
+  `adjustFieldsIdInfo` does not mark their binders as evaluated (except for
+  `seq#`); they get evaluated-ness only from the binder.
+
+* SimpleOpt: eliminating a case on an evaluated variable, and `mkFieldSeqFloats`.
+
+* Minor heuristic uses: FloatIn (the late FloatIn runs after FloatOut and CSE
+  with no Simplifier in between) and occurrences created by CSE or the binder
+  swap, until the next Simplifier run.
+
+Core Lint does not depend on this information, nor does anything in STG or
+tag inference.
+
+But because these unfoldings are /local/ they interact poorly with the
+let-can-float invariant, as described in GHC.Core.Utils
+Note [exprOkForSpeculation and evaluated variables]
+
+So we are careful to distinguish
+  * Unfoldings that hold only locally:
+      OtherCon cons, and CoreUnfolding with src = CaseAltSrc
+  * Unfoldings that hold throughout the scope of a binder:
+      all other Unfoldings
+
+This is /the/ reason that `CaseAltSrc` exists: to identify case-local
+unfoldings.  (In effect, `OtherCon` also has an UnfoldingSourc of `CaseAltSrc`.)
+Only exprOkForSpeculation treats these local CaseAltSrc specially, but it is a
+very important function because it drives the let-can-float invariant: see
+Note [exprOkForSpeculation and evaluated variables] in GHC.Core.Utils. In
+brief: it can rely on EvaldUnfolding, and on a CoreUnfolding for a value, but not
+on OtherCon or a CaseAltSrc unfolding.  `isScopedEvaldUnfolding` makes this test.
+
+Wrinkles:
+
+(LU1) Note that OtherCon [], aka `caseAltEvaldUnfolding` makes perfect sense:
+  it means we know (locally) that the variables is evaluated, but no constructors
+  are excluded.  This is what happens to `x` in `rhs`:
+      case x of { DEFAULT -> rhs }
+  This works even if `x` is not a data type; e.g. it might be a function.
+
+(LU2) A pattern-bound variable for a strict field of a constructor
+  gets EvaldUnfolding: it is evaluated throughout its scope.  Example:
+         data K a = MkK !a !a
+         case e of K a b -> ...
+  Here `a` and `b` get EvaldUnfolding -- not OtherCon []
+
+  Setting this unfolding for pattern-bound variables is done by
+  `GHC.Core.Utils.dataConRepFSInstPat` (used by the interface-file loader),
+  and by worker/wrapper for the argument binders it makes), and by the Simplifier
+  (`adjustFieldsIdInfo`).
+
+(LU3) Case binders are a tricky case: they are evaluated thought their scope
+  BUT they carry only OtherCon [] and NOT EvaldUndfolding.
+
+  Why `OtherCon []` and not `EvaldUnfolding`?  Because a case binder is just a
+  local alias for the scrutinee, valid only inside the case, so we must not
+  trust it in `exprOkForSpeculation`.  Consider (#28389)
+      case x of x' { DEFAULT -> let u::SP = SP x' y in ... }
+  where SP is an unlifted data type with strict fields.  If `x'` had an
+  `EvaldUnfolding`, (SP x' y) would be ok-for-speculation, so the `let` would
+  satisfy the let-can-float invariant.  But the reverse binder-swap in
+  SetLevels replaces `x'` by `x`, and can then float (let u = SP x y) out of
+  the case, where `x` is not evaluated at all.
+
+  NB: case binders are the /only/ binders that carry
+      OtherCon [] at their binding site
+
+(LU4) When tidying or substituting we often want to discard the unfolding, via
+  `trimUnfolding`. Then we are careful to maintain the case-local-ness of the
+  unfolding.  See `trimUnfolding`.
+
+Note [UnfoldingCache]
+~~~~~~~~~~~~~~~~~~~~~
 The UnfoldingCache field of an Unfolding holds four (strict) booleans,
 all derived from the uf_tmpl field of the unfolding.
 
@@ -2272,11 +2307,15 @@ boringCxtNotOk = False
 ------------------------------------------------
 noUnfolding :: Unfolding
 -- ^ There is no known 'Unfolding'
-evaldUnfolding :: Unfolding
--- ^ This unfolding marks the associated thing as being evaluated
 
-noUnfolding    = NoUnfolding
-evaldUnfolding = OtherCon []
+caseAltEvaldUnfolding :: Unfolding
+-- ^ This unfolding marks the associated thing as being evaluated,
+-- by an enclosing case expression.  Use it for case-bound variables.
+-- For let-bound variables, use 'EvaldUnfolding'
+-- See Note [Case-local unfoldings]
+
+noUnfolding           = NoUnfolding
+caseAltEvaldUnfolding = OtherCon []
 
 -- | There is no known 'Unfolding', because this came from an
 -- hi-boot file.
@@ -2318,9 +2357,29 @@ isValueUnfolding _                                    = False
 isEvaldUnfolding :: Unfolding -> Bool
         -- Returns True for OtherCon
 isEvaldUnfolding (OtherCon _)                         = True
+isEvaldUnfolding EvaldUnfolding                       = True
 isEvaldUnfolding (DFunUnfolding {})                   = True
 isEvaldUnfolding (CoreUnfolding { uf_cache = cache }) = uf_is_value cache
 isEvaldUnfolding _                                    = False
+
+-- | Like 'isEvaldUnfolding', but returns @True@ only if the variable is
+-- bound to a value /throughout its scope/; not if it is merely known to be
+-- evaluated in a particular case alternative.
+-- See Note [Case-local unfoldings]
+isScopedEvaldUnfolding :: Unfolding -> Bool
+isScopedEvaldUnfolding EvaldUnfolding     = True
+isScopedEvaldUnfolding (DFunUnfolding {}) = True
+isScopedEvaldUnfolding (CoreUnfolding { uf_cache = cache, uf_src = src })
+  = uf_is_value cache && not (isCaseAltSource src)
+isScopedEvaldUnfolding _ = False   -- NoUnfolding, BootUnfolding, OtherCon
+
+-- | Squash all unfolding info, preserving only evaluated-ness
+-- See (LU4) in Note [Case-local unfoldings]
+trimUnfolding :: Unfolding -> Unfolding
+trimUnfolding unf | isScopedEvaldUnfolding unf = EvaldUnfolding
+                  | isEvaldUnfolding unf       = caseAltEvaldUnfolding
+                  | otherwise                  = noUnfolding
+
 
 -- | @True@ if the unfolding is a constructor application, the application
 -- of a CONLIKE function or 'OtherCon'
@@ -2426,10 +2485,18 @@ isBetterUnfoldingThan :: Unfolding -> Unfolding -> Bool
 isBetterUnfoldingThan NoUnfolding   _ = False
 isBetterUnfoldingThan BootUnfolding _ = False
 
+isBetterUnfoldingThan EvaldUnfolding unf2
+  = case unf2 of
+      CoreUnfolding {uf_cache = uc} -> not (uf_is_value uc)
+      NoUnfolding                   -> True
+      BootUnfolding                 -> True
+      _                             -> False
+
 isBetterUnfoldingThan (CoreUnfolding {uf_cache = uc1}) unf2
   = case unf2 of
       CoreUnfolding {uf_cache = uc2} -> uf_is_value uc1 && not (uf_is_value uc2)
       OtherCon _                     -> uf_is_value uc1
+      EvaldUnfolding                 -> uf_is_value uc1
       _                              -> True
          -- Default case: CoreUnfolding better than NoUnfolding etc
          -- Better than DFunUnfolding? I don't care.
@@ -2445,6 +2512,7 @@ isBetterUnfoldingThan (OtherCon cs1) unf2
 
       OtherCon cs2     -> not (null cs1) && null cs2  -- A bit crude
       DFunUnfolding {} -> False
+      EvaldUnfolding   -> not (null cs1)
       NoUnfolding      -> True
       BootUnfolding    -> True
 
@@ -2454,7 +2522,7 @@ An unfolding is "fragile" if it mentions free variables (and hence would
 need substitution) or might be affected by optimisation.  The non-fragile
 ones are
 
-   NoUnfolding, BootUnfolding
+   NoUnfolding, BootUnfolding, EvaldUnfolding
 
    OtherCon {}    If we know this binder (say a lambda binder) will be
                   bound to an evaluated thing, we want to retain that

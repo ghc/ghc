@@ -369,7 +369,8 @@ tidyLetBndr rec_tidy_env env@(tidy_env, var_env) id
 tidyNestedUnfolding :: TidyEnv -> Unfolding -> Unfolding
 tidyNestedUnfolding _ NoUnfolding   = NoUnfolding
 tidyNestedUnfolding _ BootUnfolding = BootUnfolding
-tidyNestedUnfolding _ (OtherCon {}) = evaldUnfolding
+tidyNestedUnfolding _ (OtherCon {}) = caseAltEvaldUnfolding
+tidyNestedUnfolding _ EvaldUnfolding = EvaldUnfolding
 
 tidyNestedUnfolding tidy_env df@(DFunUnfolding { df_bndrs = bndrs, df_args = args })
   = df { df_bndrs = bndrs', df_args = map (tidyExpr tidy_env') args }
@@ -386,8 +387,7 @@ tidyNestedUnfolding tidy_env
             -- them)
 
   -- Discard unstable unfoldings, but see Note [Preserve evaluatedness]
-  | uf_is_value cache = evaldUnfolding
-  | otherwise = noUnfolding
+  | otherwise = trimUnfolding unf
 
   where
     seqIt unf = seqUnfolding unf `seq` unf

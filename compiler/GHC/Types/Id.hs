@@ -103,7 +103,7 @@ module GHC.Types.Id (
         alwaysActiveUnfoldingFun, whenActiveUnfoldingFun, noUnfoldingFun,
 
         -- ** Writing 'IdInfo' fields
-        setIdUnfolding, zapIdUnfolding, setCaseBndrEvald,
+        setIdUnfolding, zapIdUnfolding, setCaseBndrEvald, setFieldBndrEvald,
         mkCaseBndrFromLetBndr, mkLamBndrFromLetBndr,
         setIdArity,
         setIdCallArity,
@@ -145,7 +145,7 @@ import qualified GHC.Types.Var as Var
 
 import GHC.Core ( CoreExpr, CoreRule, Unfolding(..), IdUnfoldingFun
                 , isStableUnfolding, isCompulsoryUnfolding, isEvaldUnfolding
-                , hasSomeUnfolding, noUnfolding, evaldUnfolding )
+                , hasSomeUnfolding, noUnfolding, caseAltEvaldUnfolding )
 import GHC.Core.Type
 import GHC.Core.Predicate( isCoVarType )
 import GHC.Core.DataCon
@@ -879,13 +879,21 @@ removeCbvCandidate id =
   in maybeModifyIdDetails details id
 
 setCaseBndrEvald :: StrictnessMark -> Id -> Id
--- Used for variables bound by a case expressions, both the case-binder
--- itself, and any pattern-bound variables that are argument of a
--- strict constructor.  It just marks the variable as already-evaluated,
+-- Used for the case-binder of a case expression.
+-- It just marks the variable as already-evaluated,
 -- so that (for example) a subsequent 'seq' can be dropped
--- See Note [Evaluated-ness on case binders] in GHC.Core
+-- See Note [Case-local unfoldings] in GHC.Core
 setCaseBndrEvald str id
-  | isMarkedStrict str = id `setIdUnfolding` evaldUnfolding
+  | isMarkedStrict str = id `setIdUnfolding` caseAltEvaldUnfolding
+  | otherwise          = id
+
+setFieldBndrEvald :: StrictnessMark -> Id -> Id
+-- Used for a pattern-bound variable of a case alternative, that binds the
+-- argument of a strict constructor.  Like `setCaseBndrEvald`, but it uses
+-- `EvaldUnfolding` rather than `OtherCon []`
+-- See Note [Case-local unfoldings] in GHC.Core
+setFieldBndrEvald str id
+  | isMarkedStrict str = id `setIdUnfolding` EvaldUnfolding
   | otherwise          = id
 
 -- | Just like `mkLamBndrFromLetBndr` but in addition
@@ -893,7 +901,7 @@ setCaseBndrEvald str id
 -- See Note [Core binder IdInfo invariants] in GHC.Core
 mkCaseBndrFromLetBndr :: Id -> Id
 mkCaseBndrFromLetBndr id
-  = mkLamBndrFromLetBndr id `setIdUnfolding` evaldUnfolding
+  = mkLamBndrFromLetBndr id `setIdUnfolding` caseAltEvaldUnfolding
 
 -- | Make a lambda binder from a binder that might have been let-bound, e.g.
 --      let x = rhs in body   ==>   (\x. body) rhs
@@ -951,10 +959,11 @@ lamBndrInfoOK id
   where
     info = idInfo id
 
-    -- See Note [Evaluated-ness on case binders] in GHC.Core
-    unf_ok NoUnfolding   = True
-    unf_ok (OtherCon []) = True
-    unf_ok _             = False
+    -- See Note [Case-local unfoldings] in GHC.Core
+    unf_ok NoUnfolding    = True
+    unf_ok (OtherCon [])  = True   -- Case binders
+    unf_ok EvaldUnfolding = True   -- Case-alternative binders for strict fields
+    unf_ok _              = False
 
 setIdSpecialisation :: Id -> RuleInfo -> Id
 setIdSpecialisation id spec_info = modifyIdInfo (`setRuleInfo` spec_info) id

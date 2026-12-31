@@ -5,7 +5,7 @@ T14895.go
      (a -> b)
      -> GHC.Internal.Data.Either.Either GHC.Internal.Base.String a
      -> GHC.Internal.Data.Either.Either GHC.Internal.Base.String b
-[GblId, Arity=2, Str=<MC(1,L)><1L>, Unf=OtherCon []] =
+[GblId, Arity=2, Str=<MC(1,L)><1L>, Unf=Evald] =
     {} \r [f ds]
         case ds of wild {
           GHC.Internal.Data.Either.Left e [Occ=Once1] -> wild<TagVal[TagEPT]>;

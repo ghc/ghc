@@ -546,7 +546,7 @@ mkDataConWorkId wkr_name data_con
     alg_wkr_info = noCafIdInfo
                    `setArityInfo`          wkr_arity
                    `setInlinePragInfo`     wkr_inline_prag
-                   `setUnfoldingInfo`      evaldUnfolding  -- Record that it's evaluated,
+                   `setUnfoldingInfo`      EvaldUnfolding  -- Record that it's evaluated,
                                                            -- even if arity = 0
                    `setDmdSigInfo`         wkr_sig
                       -- Workers eval their strict fields

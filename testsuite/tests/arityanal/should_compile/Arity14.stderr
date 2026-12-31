@@ -23,7 +23,7 @@ f14
         lvl = fromInteger @t $dNum F14.f2 } in
       letrec {
         f3 [Occ=LoopBreaker, Dmd=SC(S,C(1,L))] :: t -> t -> t -> t
-        [LclId, Arity=2, Str=<L><L>, Unf=OtherCon []]
+        [LclId, Arity=2, Str=<L><L>, Unf=Evald]
         f3
           = \ (n :: t) (x [OS=OneShot] :: t) ->
               case < @t $dOrd x n of {

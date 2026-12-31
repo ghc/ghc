@@ -203,7 +203,7 @@ nospecIdName      = mkWiredInIdName gHC_MAGIC (fsLit "nospec")         nospecIdK
 proxyHashId :: Id
 proxyHashId
   = pcMiscPrelId proxyName ty
-       (noCafIdInfo `setUnfoldingInfo` evaldUnfolding) -- Note [evaldUnfoldings]
+       (noCafIdInfo `setUnfoldingInfo` EvaldUnfolding) -- Note [evaldUnfoldings]
   where
     -- proxy# :: forall {k} (a:k). Proxy# k a
     --
@@ -684,7 +684,7 @@ Things to note
      case seq# x s of (# _, x' #) -> ... x' ... case x' of __DEFAULT -> ...
   Here, we could simply use x instead of x', but doing so would
   introduce an unnecessary indirection and tag check at runtime;
-  also we can attach an evaldUnfolding to x' to discard any
+  also we can attach an `EvaldUnfolding` to x' to discard any
   subsequent evals such as the `case x' of __DEFAULT`.
 
 (SEQ4)
@@ -779,11 +779,11 @@ This comes up in strictness analysis
 
 Historical Note [evaldUnfoldings]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
-We give an `evaldUnfolding` to `realWorldPrimId` and `proxyHashId`.  The
+We give an `EvaldUnfolding` to `realWorldPrimId` and `proxyHashId`.  The
 original idea was that doing so would make Simplify.interestingArg return True,
 which in turn makes INLINE things applied to said value likely to be inlined.
 Nowadays `interestingArg` returns `EvaldArg` for an argument with an
-`evaldUnfolding`; that attracts no argument discount, but can make a call to
+`EvaldUnfolding`; that attracts no argument discount, but can make a call to
 a small function count as having "some benefit".  See (IA2) in
 Note [Interesting arguments] in GHC.Core.Opt.Simplify.Utils.  So `realWorld#`
 is treated like any other evaluated argument; e.g. a state token bound by an
@@ -793,7 +793,7 @@ original motivation, in case anyone finds their way here in the future.
 
 realWorldPrimId :: Id   -- :: State# RealWorld
 realWorldPrimId = pcMiscPrelId realWorldName id_ty
-                     (noCafIdInfo `setUnfoldingInfo` evaldUnfolding    -- Note [evaldUnfoldings]
+                     (noCafIdInfo `setUnfoldingInfo` EvaldUnfolding    -- Note [evaldUnfoldings]
                                   `setOneShotInfo`   typeOneShot id_ty)
    where
      id_ty = realWorldStatePrimTy

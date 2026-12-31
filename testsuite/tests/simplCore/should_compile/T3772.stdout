@@ -6,7 +6,7 @@ Result size of Tidy Core
 Rec {
 -- RHS size: {terms: 10, types: 2, coercions: 0, joins: 0/0}
 $wxs :: GHC.Internal.Prim.Int# -> (# #)
-[GblId, Arity=1, Str=<1L>, Unf=OtherCon []]
+[GblId, Arity=1, Str=<1L>, Unf=Evald]
 $wxs
   = \ (ww :: GHC.Internal.Prim.Int#) ->
       case ww of wild1 {
@@ -17,7 +17,7 @@ end Rec }
 
 -- RHS size: {terms: 10, types: 2, coercions: 0, joins: 0/0}
 T3772.$wfoo [InlPrag=NOINLINE] :: GHC.Internal.Prim.Int# -> (# #)
-[GblId, Arity=1, Str=<L>, Unf=OtherCon []]
+[GblId, Arity=1, Str=<L>, Unf=Evald]
 T3772.$wfoo
   = \ (ww :: GHC.Internal.Prim.Int#) ->
       case GHC.Internal.Prim.<# 0# ww of {

@@ -115,6 +115,7 @@ callSiteInline env logger id lone_variable arg_infos cont_info
         NoUnfolding      -> Nothing
         BootUnfolding    -> Nothing
         OtherCon {}      -> Nothing
+        EvaldUnfolding   -> Nothing
         DFunUnfolding {} -> Nothing     -- Never unfold a DFun
   where
     uf_opts    = seUnfoldingOpts env

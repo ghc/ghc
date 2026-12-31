@@ -5,7 +5,7 @@ T15226b.Str [InlPrag=CONLIKE] :: forall a. a %1 -> T15226b.Str a
  Arity=1,
  Caf=NoCafRefs,
  Str=<SL>,
- Unf=OtherCon []] =
+ Unf=Evald] =
     {} \r [eta] case eta of eta { __DEFAULT -> T15226b.Str [eta]; };
 
 T15226b.bar1
@@ -14,13 +14,13 @@ T15226b.bar1
      -> GHC.Internal.Prim.State# GHC.Internal.Prim.RealWorld
      -> (# GHC.Internal.Prim.State# GHC.Internal.Prim.RealWorld,
            T15226b.Str (GHC.Internal.Maybe.Maybe a) #)
-[GblId, Arity=2, Str=<L><L>, Cpr=1(, 1), Unf=OtherCon []] =
+[GblId, Arity=2, Str=<L><L>, Cpr=1(, 1), Unf=Evald] =
     {} \r [x void]
         case x of bar1_sat {
         __DEFAULT ->
         let {
           bar1_sat [Occ=Once1] :: T15226b.Str (GHC.Internal.Maybe.Maybe a)
-          [LclId, Unf=OtherCon []] =
+          [LclId, Unf=Evald] =
               T15226b.Str! [bar1_sat];
         } in  GHC.Internal.Types.MkSolo# [bar1_sat];
         };
@@ -29,7 +29,7 @@ T15226b.bar
   :: forall a.
      GHC.Internal.Maybe.Maybe a
      -> GHC.Internal.Types.IO (T15226b.Str (GHC.Internal.Maybe.Maybe a))
-[GblId, Arity=2, Str=<L><L>, Cpr=1(, 1), Unf=OtherCon []] =
+[GblId, Arity=2, Str=<L><L>, Cpr=1(, 1), Unf=Evald] =
     {} \r [eta void] T15226b.bar1 eta GHC.Internal.Prim.void#;
 
 

@@ -945,13 +945,7 @@ zapFragileUnfolding :: Unfolding -> Unfolding
 zapFragileUnfolding unf
  -- N.B. isEvaldUnfolding catches *both* OtherCon [] *and* core unfoldings
  -- representing values.
- | isEvaldUnfolding unf = evaldUnfolding
- | otherwise            = noUnfolding
-
-trimUnfolding :: Unfolding -> Unfolding
--- Squash all unfolding info, preserving only evaluated-ness
-trimUnfolding unf | isEvaldUnfolding unf = evaldUnfolding
-                  | otherwise            = noUnfolding
+ = trimUnfolding unf
 
 zapTailCallInfo :: IdInfo -> Maybe IdInfo
 zapTailCallInfo info

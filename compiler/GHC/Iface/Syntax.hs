@@ -501,6 +501,7 @@ data IfaceUnfolding
                  IfGuidance
                  IfaceExpr
   | IfDFunUnfold [IfaceBndr] [IfaceExpr]
+  | IfEvaldUnfold      -- See Note [Case-local unfoldings] in GHC.Core
 
 type IfUnfoldingCache = UnfoldingCache
 
@@ -1921,6 +1922,7 @@ instance Outputable IfaceInfoItem where
 instance Outputable IfaceUnfolding where
   ppr (IfCoreUnfold src _ guide e)
     = sep [ text "Core:" <+> ppr src <+> ppr guide, ppr e ]
+  ppr IfEvaldUnfold = text "Evald"
   ppr (IfDFunUnfold bs es) = hang (text "DFun:" <+> sep (map ppr bs) <> dot)
                                 2 (sep (map pprParendIfaceExpr es))
 
@@ -2186,6 +2188,7 @@ freeNamesItem _                      = emptyNameSet
 freeNamesIfUnfold :: IfaceUnfolding -> NameSet
 freeNamesIfUnfold (IfCoreUnfold _ _ _ e) = freeNamesIfExpr e
 freeNamesIfUnfold (IfDFunUnfold bs es)   = freeNamesIfBndrs bs &&& fnList freeNamesIfExpr es
+freeNamesIfUnfold IfEvaldUnfold          = emptyNameSet
 
 freeNamesIfExpr :: IfaceExpr -> NameSet
 freeNamesIfExpr (IfaceExt v)          = unitNameSet v
@@ -2804,6 +2807,7 @@ instance Binary IfaceUnfolding where
         putByte bh 1
         put_ bh as
         put_ bh bs
+    put_ bh IfEvaldUnfold = putByte bh 2
     get bh = do
         h <- getByte bh
         case h of
@@ -2812,9 +2816,10 @@ instance Binary IfaceUnfolding where
                     g <- get bh
                     e <- get bh
                     return (IfCoreUnfold s c g e)
-            _ -> do as <- get bh
+            1 -> do as <- get bh
                     bs <- get bh
                     return (IfDFunUnfold as bs)
+            _ -> return IfEvaldUnfold
 
 instance Binary IfGuidance where
     put_ bh IfNoGuidance = putByte bh 0
@@ -3228,6 +3233,7 @@ instance NFData IfaceUnfolding where
   rnf = \case
     IfCoreUnfold src cache guidance expr -> rnf src `seq` seqUnfoldingCache cache `seq` rnf guidance `seq` rnf expr
     IfDFunUnfold bndrs exprs             -> rnf bndrs `seq` rnf exprs
+    IfEvaldUnfold                        -> ()
 
 instance NFData IfaceExpr where
   rnf = \case

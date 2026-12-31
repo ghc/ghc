@@ -5,7 +5,7 @@ Result size of Tidy Core
 
 -- RHS size: {terms: 1, types: 0, coercions: 0, joins: 0/0}
 lvl :: GHC.Internal.Prim.Addr#
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 lvl = "spec-inline.hs:(19,5)-(29,25)|function go"#
 
 -- RHS size: {terms: 2, types: 2, coercions: 0, joins: 0/0}
@@ -20,7 +20,7 @@ Rec {
 Roman.foo_$s$wgo [InlPrag=[2], Occ=LoopBreaker]
   :: GHC.Internal.Prim.Int#
      -> GHC.Internal.Prim.Int# -> GHC.Internal.Prim.Int#
-[GblId, Arity=2, Str=<L><A>, Unf=OtherCon []]
+[GblId, Arity=2, Str=<L><A>, Unf=Evald]
 Roman.foo_$s$wgo
   = \ (sc :: GHC.Internal.Prim.Int#)
       (sc1 :: GHC.Internal.Prim.Int#) ->

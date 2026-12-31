@@ -5,7 +5,7 @@ Result size of Tidy Core = {terms: 29, types: 13, coercions: 0, joins: 0/0}
 Rec {
 -- RHS size: {terms: 15, types: 3, coercions: 0, joins: 0/0}
 F3.$wfac [InlPrag=[2], Occ=LoopBreaker] :: GHC.Prim.Int# -> GHC.Prim.Int#
-[GblId, Arity=1, Str=<1L>, Unf=OtherCon []]
+[GblId, Arity=1, Str=<1L>, Unf=Evald]
 F3.$wfac
   = \ (ww :: GHC.Prim.Int#) ->
       case ww of wild {

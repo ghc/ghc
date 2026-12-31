@@ -4,7 +4,7 @@ Result size of Tidy Core = {terms: 74, types: 65, coercions: 0, joins: 0/4}
 
 -- RHS size: {terms: 39, types: 25, coercions: 0, joins: 0/4}
 T10694.$wpm [InlPrag=NOINLINE] :: Int -> Int -> (# Int, Int #)
-[GblId, Arity=2, Str=<L><L>, Unf=OtherCon []]
+[GblId, Arity=2, Str=<L><L>, Unf=Evald]
 T10694.$wpm
   = \ (x :: Int) (y :: Int) ->
       let {
@@ -17,11 +17,11 @@ T10694.$wpm
         l1 = case x of { GHC.Types.I# x1 -> case y of { GHC.Types.I# y1 -> GHC.Types.I# (GHC.Prim.-# x1 y1) } } } in
       let {
         l2 :: [Int]
-        [LclId, Unf=OtherCon []]
+        [LclId, Unf=Evald]
         l2 = GHC.Types.: @Int l1 (GHC.Types.[] @Int) } in
       let {
         l3 :: [Int]
-        [LclId, Unf=OtherCon []]
+        [LclId, Unf=Evald]
         l3 = GHC.Types.: @Int l l2 } in
       (# GHC.List.$w!! @Int l3 0#, GHC.List.$w!! @Int l3 1# #)
 

@@ -2377,10 +2377,12 @@ app_ok fun_ok primop_ok fun val_args
          -- See (U12) of Note [Implementing unsafeCoerce]
          | fun `hasKey` unsafeEqualityProofIdKey -> True
 
+         -- A variable that is bound to a value, throughout its scope
+         -- See Note [exprOkForSpeculation and evaluated variables]
+         | n_val_args == 0
+         , isScopedEvaldUnfolding (idUnfolding fun) -> True
+
          | otherwise -> False
-             -- NB: even in the nullary case, do /not/ check
-             --     for evaluated-ness of the fun;
-             --     see Note [exprOkForSpeculation and evaluated variables]
   where
     ok_for_spec = expr_ok fun_ok primop_ok   -- Used for recursive calls
 
@@ -2637,14 +2639,40 @@ And now the expression does not obey the let-can-float invariant!  Yikes!
 Moreover we really might float (dataToTagLarge# x) outside the case,
 and then it really, really doesn't obey the let-can-float invariant.
 
-The solution is simple: exprOkForSpeculation does not try to take
-advantage of the evaluated-ness of (lifted) variables.  And it returns
-False (always) for primops that perform evaluation.  We achieve the latter
-by marking the relevant primops as "ThrowsException" or
-"ReadWriteEffect"; see also Note [Classifying primop effects] in
-GHC.Builtin.PrimOps.
+The trouble is that the evaluated-ness of `x` is a /local modification/ of an
+/in-scope variable/: `x` is evaluated in the case alternative, but not
+throughout its scope.
 
-Note that exprIsHNF /can/ and does take advantage of evaluated-ness;
+The solution is simple: `exprOkForSpeculation` takes advantage of the
+evaluated-ness of a (lifted) variable only if the variable is evaluated
+throughout its scope.  See Note [Case-local unfoldings] in GHC.Core.
+Specifically (see `isScopedEvaldUnfolding`):
+
+* It trusts EvaldUnfolding, and a CoreUnfolding for a value (other than one
+  with source CaseAltSrc).  These arise from
+     - a let-binding whose RHS is a value:  let x = Just y in ...
+     - a pattern-bound variable for a strict field: case e of K a b -> ...
+  Neither is a local modification of an in-scope variable.
+
+* It does not trust OtherCon, nor a CoreUnfolding with source CaseAltSrc.
+  These are the unfoldings that the Simplifier gives to `x` and `y` in the
+  alternatives of  case x of y { ... }.
+
+And exprOkForSpeculation returns False (always) for primops that perform
+evaluation.  We achieve this by marking the relevant primops as
+"ThrowsException" or "ReadWriteEffect"; see also Note [Classifying primop
+effects] in GHC.Builtin.PrimOps.
+
+Why does this matter?  Consider (#28389)
+    type SP :: Type -> Type -> UnliftedType
+    data SP a b = SP !a !b
+    f = let a = I# 3#; b = I# 4# in
+        let u::SP Int Int = SP a b in ...
+The binding for `u` satisfies the let-can-float invariant only because `a`
+and `b` are evaluated. If we did not trust that, then ANF-ing the perfectly
+good binding (u = SP (I# 3#) (I# 4#)) would break the invariant.
+
+Note that exprIsHNF takes advantage of all forms of evaluated-ness;
 it doesn't have the trickiness of the let-can-float invariant to worry about.
 
 ************************************************************************
@@ -2903,7 +2931,7 @@ exprIsTopLevelBindable :: CoreExpr -> Type -> Bool
 -- Top-level literal strings can't even be wrapped in ticks
 --   see Note [Core top-level string literals] in "GHC.Core"
 exprIsTopLevelBindable expr ty
-  = not (mightBeUnliftedType ty)
+  = definitelyLiftedType ty
     -- Note that 'expr' may not have a fixed runtime representation here,
     -- consequently we must use 'mightBeUnliftedType' rather than 'isUnliftedType',
     -- as the latter would panic.
@@ -3010,7 +3038,7 @@ dataConInstPat fss uniqs mult con inst_tys
       -- Make value vars, instantiating types
     arg_ids = zipWith4 mk_id_var id_uniqs id_fss arg_tys arg_strs
     mk_id_var uniq fs (Scaled m ty) str
-      = setCaseBndrEvald str $  -- See Note [Mark evaluated arguments]
+      = setFieldBndrEvald str $  -- See Note [Mark evaluated arguments]
         mkUserLocalOrCoVar (mkVarOccFS fs) uniq
                            (mult `mkMultMul` m) (Type.substTy full_subst ty) noSrcSpan
 
@@ -3018,7 +3046,7 @@ dataConInstPat fss uniqs mult con inst_tys
 Note [Mark evaluated arguments]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 When pattern matching on a constructor with strict fields, the binder
-can have an 'evaldUnfolding'.  Moreover, it *should* have one, so that
+can have an 'EvaldUnfolding'.  Moreover, it *should* have one, so that
 when loading an interface file unfolding like:
   data T = MkT !Int
   f x = case x of { MkT y -> let v::Int# = case y of I# n -> n+1
@@ -3204,6 +3232,7 @@ diffIdInfo env bndr1 bndr2
 diffUnfold :: RnEnv2 -> Unfolding -> Unfolding -> [SDoc]
 diffUnfold _   NoUnfolding    NoUnfolding                 = []
 diffUnfold _   BootUnfolding  BootUnfolding               = []
+diffUnfold _   EvaldUnfolding EvaldUnfolding              = []
 diffUnfold _   (OtherCon cs1) (OtherCon cs2) | cs1 == cs2 = []
 diffUnfold env (DFunUnfolding bs1 c1 a1)
                (DFunUnfolding bs2 c2 a2)

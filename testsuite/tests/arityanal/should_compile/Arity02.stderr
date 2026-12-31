@@ -14,13 +14,13 @@ f2f = \ (@t) (@t1) (h :: t -> Integer -> t1) (x :: t) -> h x F2.f1
 
 -- RHS size: {terms: 2, types: 0, coercions: 0, joins: 0/0}
 lvl :: Integer
-[GblId, Unf=OtherCon []]
+[GblId, Unf=Evald]
 lvl = GHC.Num.Integer.IS 1#
 
 Rec {
 -- RHS size: {terms: 29, types: 7, coercions: 0, joins: 0/0}
 F2.f2_g [Occ=LoopBreaker] :: Integer -> Integer -> Integer
-[GblId, Arity=2, Str=<1L><SL>, Unf=OtherCon []]
+[GblId, Arity=2, Str=<1L><SL>, Unf=Evald]
 F2.f2_g
   = \ (x :: Integer) (y :: Integer) ->
       case x of x1 {

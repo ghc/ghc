@@ -729,7 +729,7 @@ cpeJoinPair env bndr rhs
                                       -- with a lambda
 
        ; let rhs'  = mkCoreLams bndrs' body'
-             bndr' = bndr `setIdUnfolding` evaldUnfolding
+             bndr' = bndr `setIdUnfolding` EvaldUnfolding  -- A join point is a value
                           `setIdArity` count isId bndrs
                             -- See Note [Arity and join points]
 
@@ -882,7 +882,7 @@ cpeBodyF env (Case scrut bndr _ [Alt (DataAlt dc) [token_out, res] rhs])
 cpeBodyF env (Case scrut bndr ty alts)
   = do { (floats, scrut') <- cpeBodyF env scrut
        ; (env', bndr2) <- cpCloneBndr env bndr
-       ; let bndr3 = bndr2 `setIdUnfolding` evaldUnfolding
+       ; let bndr3 = bndr2 `setIdUnfolding` caseAltEvaldUnfolding
        ; let alts'
                | cp_catchNonexhaustiveCases $ cpe_config env
                  -- Suppose the alternatives do not cover all the data constructors of the type.
@@ -1138,7 +1138,7 @@ cpeApp top_env expr
         -- allocating CaseBound Floats for token and thing as needed
         = do { (floats1, token) <- cpeArg env topDmd token
              ; (floats2, thing) <- cpeBodyF env thing
-             ; case_bndr <- (`setIdUnfolding` evaldUnfolding) <$> newVar env ty
+             ; case_bndr <- (`setIdUnfolding` caseAltEvaldUnfolding) <$> newVar env ty
              ; let tup = mkCoreUnboxedTuple [token, Var case_bndr]
              ; let float = mkCaseFloat case_bndr thing
              ; return (floats1 `appFloats` floats2 `snocFloat` float, tup) }
@@ -1890,7 +1890,7 @@ and the above footwork in cpsRhsE avoids generating a nested case.
 Note [Pin evaluatedness on floats]
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 When creating a new float `sat=e` in `mkNonRecFloat`, we propagate `sat` with an
-`evaldUnfolding` if `e` is a value.
+`EvaldUnfolding` if `e` is a value.
 
 To see why, consider a call to a CBV function, such as a DataCon worker with
 *strict* fields, in an argument context, such as
@@ -1915,7 +1915,7 @@ Note that Case (2) of Note [wantFloatLocal] is in effect. That is,
 
 Hence no thunk needs to be allocated! However, in order to recognise
 `Box sat` as a value, it is crucial that the newly created `sat` has an
-`evaldUnfolding`; otherwise the strict worker `Box` forces an eval on `sat`.
+`EvaldUnfolding`; otherwise the strict worker `Box` forces an eval on `sat`.
 and we would get the far worse code
 
   let sat2 =
@@ -2372,7 +2372,7 @@ mkNonRecFloat env lev bndr rhs
       -- See Note [Speculative evaluation], Very Nasty Wrinkle
 
     -- See Note [Pin evaluatedness on floats]
-    bndr' | is_hnf    = bndr `setIdUnfolding` evaldUnfolding
+    bndr' | is_hnf    = bndr `setIdUnfolding` EvaldUnfolding
           | otherwise = bndr
 
 -- | Wrap floats around an expression
