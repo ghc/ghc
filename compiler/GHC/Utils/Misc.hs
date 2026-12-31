@@ -435,6 +435,15 @@ leLength []     _      = True
 leLength (_:_)  []     = False
 leLength (_:xs) (_:ys) = leLength xs ys
 
+{-# NOINLINE [1] leLength #-}
+{-# RULES "leLength/nil" forall ys. leLength [] ys = True #-}
+  -- leLength is recursive, so it is not inlined; this RULE catches the
+  -- case where the first argument is visibly empty.  That happens when
+  -- a function that calls it (e.g. GHC.Core.Opt.Arity.trimArityTypeTy)
+  -- is inlined in a context where the list is known to be []
+  -- The NOINLINE [1] pragma changes nothing (a recursive function is not
+  -- inlined anyway); it just suppresses the -Winline-rule-shadowing warning
+
 ltLength :: [a] -> [b] -> Bool
 -- ^ True if length xs < length ys
 ltLength _      []     = False
@@ -679,6 +688,12 @@ takeList (_:as) bs =
    case bs of
      []      -> []
      (b:bs') -> b : takeList as bs'
+
+{-# NOINLINE [1] takeList #-}
+{-# RULES "takeList/nil" forall as. takeList as [] = [] #-}
+  -- takeList is recursive, so it is not inlined; this RULE catches the
+  -- case where the second argument is visibly empty; c.f. "leLength/nil",
+  -- which also explains the NOINLINE pragma
 
 dropList :: [b] -> [a] -> [a]
 dropList [] xs    = xs
