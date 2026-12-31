@@ -31,6 +31,7 @@ module GHC.Internal.Wasm.Prim.Imports (
 import GHC.Internal.Base
 import GHC.Internal.Exception
 import GHC.Internal.IO.Unsafe
+import GHC.Internal.MVar
 import GHC.Internal.Stable
 import GHC.Internal.Prim (
     RealWorld, State#, makeStablePtr#, newMVar#, readMVar#,
@@ -48,58 +49,53 @@ raiseJSException v = throw $ JSException v
 Note [stg_blockPromise]
 ~~~~~~~~~~~~~~~~~~~~~~~
 
-When desugaring a JSFFI async import, we first emit a sync import: it
-returns a JSVal that represents a Promise. Now we need to wrap it in a
-thunk with the same return type as the user written import, so that
-when the thunk is forced, the thread will be suspended and only
-resumed later when the Promise fulfills. This is done by
-stg_blockPromise.
+For an async JSFFI import returning IO r, the desugarer emits a
+synchronous call that returns a JavaScript Promise as a JSVal.
+stg_blockPromise attaches the Promise handlers and returns a thunk of
+type r without waiting for the Promise to settle. For a pure import
+returning r, the desugarer wraps the whole action in
+unsafeDupablePerformIO, so even the JavaScript call is deferred until
+the result is demanded.
 
-stg_blockPromise takes two arguments: the Promise, and a "message
-promise" function which is a JSFFI sync import that sends a message to
-the Promise via invoking promise.then(). When the Promise resolves
-with a result, the callback passed in .then() invokes RTS API which
-needs to box the JavaScript result with the correct rts_mk* function,
-so for each possible return type, we need to define a distinct
-"message promise" function. This is an implementation detail, not end
-user's concern, the desugar logic picks the right one to be passed to
-stg_blockPromise.
+stg_blockPromise allocates an empty MVar# and creates a stable pointer
+to it. It passes the Promise and the stable pointer to msg_p, a
+synchronous JSFFI import that calls promise.then(). We must register
+the handlers before returning the thunk. Otherwise, if the thunk is
+forced too late or never forced at all, the JavaScript host may report
+an unhandled rejection (#27334).
 
-Once the thunk is forced, we first check if we're inside a C FFI
-export's main thread and if so, throw WouldBlockException. Then we pin
-the current TSO via a stable pointer and call the "message promise"
-function. At this point, the Promise fulfill logic that resumes the
-thread in the future has been set up, we can drop the Promise eagerly,
-then arrange the current thread to block.
+The desugarer chooses msg_p based on the result type r. For example,
+stg_messagePromiseInt calls rts_promiseResolveInt on fulfillment so
+the RTS can box the result with rts_mkInt. All rejection handlers call
+rts_promiseReject, which builds a thunk that raises a JSException when
+evaluated. In either case the RTS puts the result in the MVar# and
+frees the stable pointer.
 
-Blocking is done by readMVar. stg_blockPromise allocates an empty MVar
-and pins it under a stable pointer, then finally blocks by readMVar.
-The stable pointer is captured in the promise.then callback. When the
-Promise is settled in the future, the promise.then callback writes the
-result (or exception) to the MVar and then resumes Haskell execution.
+unsafeDupableInterleaveIO defers the wait until the thunk is forced.
+We defer stg_jsffi_check too, since the thread that forces the thunk
+may differ from the one that started the import. If the forcing thread
+is bound to an InCall frame (as in a C FFI export or a synchronous
+JSFFI export), stg_jsffi_check raises WouldBlockException with err_msg
+even if the MVar# is already full. Otherwise, readMVar# blocks only if
+the MVar# is still empty. It leaves the result in place, so
+duplicating the read is safe.
 
 -}
 
-stg_blockPromise :: String -> JSVal -> (JSVal -> StablePtr Any -> IO ()) -> r
-stg_blockPromise err_msg p msg_p = unsafeDupablePerformIO $ IO $ \s0 ->
-  case stg_jsffi_check (unsafeCoerce# $ toException $ WouldBlockException err_msg) s0 of
-    (# s1 #) -> case newMVar# s1 of
-      (# s2, mv# #) -> case makeStablePtr# mv# s2 of
-        (# s3, sp #) ->
-          case unIO (msg_p p $ StablePtr $ unsafeCoerce# sp) s3 of
-            -- Since we eagerly free the Promise here, we must return
-            -- an updatable thunk in stg_blockPromise that can't be
-            -- evaluated more than once, regardless of optimization
-            -- level, otherwise runtime panic may happen. This
-            -- property holds because:
-            -- 1. We're using the single threaded RTS
-            -- 2. Once the thunk is evaluated the first time and that
-            --    thread is paused, lazy blackholing does happen
-            -- 3. unsafeDupablePerformIO applies lazy to the result
-            --    and prevents dmdanal from being naughty
-            (# s4, _ #) -> case unIO (freeJSVal p) s4 of
-              (# s5, _ #) ->
-                readMVar# mv# s5
+stg_blockPromise :: String -> JSVal -> (JSVal -> StablePtr Any -> IO ()) -> IO r
+stg_blockPromise err_msg p msg_p = do
+  (MVar mv#) <- IO $ \s0 ->
+    case newMVar# s0 of
+      (# s1, mv# #) -> case makeStablePtr# mv# s1 of
+        (# s2, sp #) -> case unIO (msg_p p $ StablePtr $ unsafeCoerce# sp) s2 of
+            -- Both handlers capture the stable pointer to the MVar#.
+            -- The result thunk only needs the MVar# and err_msg, so
+            -- we can release the Promise's JSVal now.
+            (# s3, _ #) -> case unIO (freeJSVal p) s3 of
+              (# s4, _ #) -> (# s4, MVar mv# #)
+  unsafeDupableInterleaveIO $ IO $ \s0 ->
+    case stg_jsffi_check (unsafeCoerce# $ toException $ WouldBlockException err_msg) s0 of
+      (# s1 #) -> readMVar# mv# s1
 
 foreign import prim "stg_jsffi_check"
   stg_jsffi_check :: Any -> State# RealWorld -> (# State# RealWorld #)

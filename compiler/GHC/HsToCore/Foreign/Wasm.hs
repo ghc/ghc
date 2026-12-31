@@ -15,7 +15,7 @@ import Data.List qualified
 import Data.Maybe
 import GHC.Builtin.Modules( mkGhcInternalModule )
 import GHC.Builtin.KnownKeys
-import GHC.Builtin.KnownOccs( bindIOIdOcc, returnIOIdOcc, ioDataConOcc )
+import GHC.Builtin.KnownOccs( bindIOIdOcc, ioDataConOcc )
 import GHC.Builtin.WiredIn.Types
 import GHC.Builtin.WiredIn.Prim
 import GHC.Core
@@ -298,11 +298,15 @@ subtle differences:
   post-linker will respect the async binder and allow await in the
   function body.
 
-Now we have the Promise JSVal, we apply stg_blockPromise to it to get
-a thunk with the desired return type. When the thunk is forced, it
-will block the forcing thread and wait for the Promise to resolve or
-reject. See Note [stg_blockPromise] for detailed explanation of how it
-works.
+For an import returning IO r, we generate the following action
+
+  (m_promise :: IO JSVal) >>= \p -> stg_blockPromise err_msg p msg_p
+
+This registers the Promise handlers before returning a thunk of type
+r. Deferring registration until the thunk is forced can lead to an
+unhandled rejection (#27334). For a pure import returning r, we wrap
+the entire action in unsafeDupablePerformIO. See Note [stg_blockPromise]
+in GHC.Internal.Wasm.Prim.Imports.
 
 -}
 
@@ -345,8 +349,7 @@ dsWasmJSStaticImport fn_id co js_src' unitId sync = do
       jsval_ty <-
         mkTyConTy
           <$> lookupGhcInternalTyCon "GHC.Internal.Wasm.Prim.Types" "JSVal"
-      bindIO_id   <- dsLookupKnownOccId bindIOIdOcc
-      returnIO_id <- dsLookupKnownOccId returnIOIdOcc
+      bindIO_id <- dsLookupKnownOccId bindIOIdOcc
       promise_id <- newSysLocalMDs jsval_ty
       blockPromise_id <-
         lookupGhcInternalVarId
@@ -360,6 +363,11 @@ dsWasmJSStaticImport fn_id co js_src' unitId sync = do
         lookupGhcInternalVarId
           "GHC.Internal.IO.Unsafe"
           "unsafeDupablePerformIO"
+      let on_promise =
+            Lam promise_id
+              $ mkApps
+                (Var blockPromise_id)
+                [Type res_ty, err_msg, Var promise_id, Var msgPromise_id]
       rhs <-
         importBindingRHS
           unitId
@@ -367,29 +375,14 @@ dsWasmJSStaticImport fn_id co js_src' unitId sync = do
           tvs
           arg_tys
           (mkTyConApp io_tycon [jsval_ty])
-          $ ( if is_io
-                then id
-                else \m_res ->
-                  mkApps (Var unsafeDupablePerformIO_id) [Type res_ty, m_res]
-            )
-          -- (m_promise :: IO JSVal) >>= (\promise -> return (stg_blockPromise promise msgPromise))
-          -- stg_blockPromise returns the thunk
-          . ( \m_promise ->
-                mkApps
-                  (Var bindIO_id)
-                  [ Type jsval_ty,
-                    Type res_ty,
-                    m_promise,
-                    Lam promise_id
-                      $ mkApps
-                        (Var returnIO_id)
-                        [ Type res_ty,
-                          mkApps
-                            (Var blockPromise_id)
-                            [Type res_ty, err_msg, Var promise_id, Var msgPromise_id]
-                        ]
-                  ]
-            )
+          $ \m_promise ->
+            let m_res =
+                  mkApps
+                    (Var bindIO_id)
+                    [Type jsval_ty, Type res_ty, m_promise, on_promise]
+             in if is_io
+                  then m_res
+                  else mkApps (Var unsafeDupablePerformIO_id) [Type res_ty, m_res]
       pure
         ( [(fn_id, Cast rhs co)],
           CHeader commonCDecls,
@@ -479,13 +472,9 @@ importBindingRHS unitId cfun_name tvs arg_tys orig_res_ty res_trans = do
         mkCoreLams (tvs ++ args_unevaled)
           $ foldr
             (\(arg_u, arg_e) acc -> mkDefaultCase (Var arg_u) arg_e acc)
-            -- res_trans transforms the result. When desugaring
-            -- JSFFI sync imports, the result is just (IO a) or a,
-            -- and res_trans is id; for async cases, the result is
-            -- always (IO JSVal), and res_trans will wrap it in a
-            -- thunk that has the original return type. This way, we
-            -- can reuse most of the RHS generation logic for both
-            -- sync/async imports.
+            -- For sync imports res_trans is id. For async imports it
+            -- passes the Promise to stg_blockPromise and recovers
+            -- the declared result type (IO r or r).
             (res_trans $ res_wrapper call_app)
             (zip args_unevaled args_evaled)
   pure rhs
