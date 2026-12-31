@@ -2729,8 +2729,8 @@ lintCoercion the_co@(LRCo _lr co)
                               2 (ppr the_co $$ ppr s $$ ppr t)) }
 
 
-lintCoercion orig_co@(InstCo co arg)
-  = go co [arg]
+lintCoercion orig_co@(InstCo {})
+  = go orig_co []
   where
     go (InstCo co arg) args = do { lintCoercion arg; go co (arg:args) }
     go co              args = do { lintCoercion co
