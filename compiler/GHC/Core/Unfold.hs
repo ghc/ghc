@@ -349,22 +349,23 @@ calcJoinUnfoldingGuidance
 -- Unfolding guidance for a join point
 -- See Note [Unfolding guidance for join points] in GHC.Core
 calcJoinUnfoldingGuidance opts inl_con_joins occ_info join_arity rhs
-  | is_exit            = UnfJoin exit_flavour
+  | isConAppJoin body  = UnfJoin con_app_flavour
+  | is_exit            = UnfJoin ExitJoin
   | uncondInlineJoin inl_con_joins body
-                       = UnfJoin TrivialJoin  -- (DJ2)
-  | is_con_app         = UnfJoin ConAppJoin
+                       = UnfJoin TrivialJoin  -- (DJ2)(a,b)
   | otherwise          = calcGuidance opts False True rhs
   where
-    body       = dropNBinders join_arity rhs
-    is_exit    = isExitJoinOcc occ_info
-    is_con_app = isConAppJoin body
+    body    = dropNBinders join_arity rhs
+    is_exit = isExitJoinOcc occ_info
 
-    -- An exit join point is never inlined.  But before worker/wrapper, if
-    -- its body is a constructor application (K a1 .. an), give it ConAppJoin
-    -- (which is not inlined either), so that (EIC4) in
-    -- Note [Eliminate Identity Case] can see it
-    exit_flavour | is_con_app, not inl_con_joins = ConAppJoin
-                 | otherwise                     = ExitJoin
+    -- The body is a constructor application (K a1 .. an), perhaps nullary
+    -- See (DJ2)(c) and (DJ3) in Note [Duplicating join points]
+    con_app_flavour
+      | not inl_con_joins = ConAppJoin   -- Before worker/wrapper: never inline, even if
+                                         --   it is an exit join point, so that (EIC4) in
+                                         --   Note [Eliminate Identity Case] can see it
+      | is_exit           = ExitJoin     -- After worker/wrapper
+      | otherwise         = TrivialJoin  --   ditto
 
 uncondInlineJoin :: Bool        -- True <=> inline data-constructor join points
                  -> CoreExpr    -- Body of the join point
@@ -374,9 +375,10 @@ uncondInlineJoin :: Bool        -- True <=> inline data-constructor join points
 -- Must be consistent with `calcJoinUnfoldingGuidance`:
 --     uncondInlineJoin is True <=> guidance is (UnfJoin TrivialJoin)
 uncondInlineJoin inl_con_joins body
-  | exprIsTrivial body = True           -- (DJ2)(a): nullary constructors, literals
-  | inl_con_joins
-  , isConAppJoin body  = True           -- (DJ2)(c): $j x = K x, but only after worker/wrapper (DJ3)
+  | isConAppJoin body  = inl_con_joins  -- (DJ2)(c): $j x = K x, and nullary $j = K,
+                                        --           but only after worker/wrapper (DJ3)
+                                        -- Test this first: a nullary K is also trivial
+  | exprIsTrivial body = True           -- (DJ2)(a): variables, literals
   | otherwise          = isIndirectionJoin body -- (DJ2)(b): $j1 x = $j2 y x |> co
 
 isIndirectionJoin :: CoreExpr -> Bool

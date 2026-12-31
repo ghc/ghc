@@ -4669,9 +4669,22 @@ To achieve this parsimonious inlining of join points, we do three things:
    (b) we don't do unconditional-inlining for join points (DJ1);
    (c) we inline small join points after worker/wrapper (DJ3)
 
-(DJ1) Do not postInlineUnconditionally a join point, ever. Doing
+(DJ1) Do not postInlineUnconditionally a join point. Doing
    `postInlineUnconditionally` is primarily to push allocation into cold
    branches; but a join point doesn't allocate, so that's a non-motivation.
+
+   Exception: we do postInlineUnconditionally a join point if `uncondInlineJoin`
+   says so; e.g. ($j = x), which is trivial.  But `uncondInlineJoin` says
+   "no" for a nullary data constructor ($j = K), before worker/wrapper, even
+   though it too is trivial: see (DJ2)(c).  It is important that
+   `postInlineUnconditionally` and `uncondInlineJoin` are consistent here;
+   otherwise `mkDupableAlt` makes a join point ($j = K) in one Simplifier
+   iteration, only for `postInlineUnconditionally` to inline it in the next.
+   That cost an entire extra iteration in perf test T26425.
+
+   (For a join point with arguments, the RHS is a lambda, and
+   `uncondInlineJoin` says "no"; then the call-site inliner does the job,
+   using the (UnfJoin TrivialJoin) guidance.)
 
 (DJ2) In `mkDupableAlt` and `mkDupableStrictBind`, generate an alternative for /all/
    alternatives, /except/ for ones that will definitely inline unconditionally
@@ -4681,14 +4694,21 @@ To achieve this parsimonious inlining of join points, we do three things:
 
    When exactly should `uncondInlineJoin` return True?
    (a) (exprIsTrivial rhs); this includes uses of unsafeEqualityProof etc; see
-     the defn of exprIsTrivial.  Also nullary constructors.
+     the defn of exprIsTrivial.  But /not/ nullary constructors: they are
+     data constructor applications, and fall under (c).
 
    (b) The RHS is a call ($j x y z), where the arguments are all trivial and $j
      is a join point: there is no point in creating an indirection.
 
    (c) The RHS is a data constructor application ($j x y = K x y), with trivial
      arguments, but /only/ if `sm_inline_con_joins` is on.  This is the
-     `inl_con_joins` argument of `uncondInlineJoin`.
+     `inl_con_joins` argument of `uncondInlineJoin`.  This includes a nullary
+     constructor ($j = K): the argument for keeping ($j x = K x) applies just
+     as well to ($j = K).
+
+   `uncondInlineJoin` must be consistent with `calcJoinUnfoldingGuidance`: if
+   the former returns True, the latter gives the join point the guidance
+   (UnfJoin TrivialJoin).
 
    This plan generates a lot of join points, but makes them much more
    case-of-case friendly.
