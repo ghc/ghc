@@ -40,7 +40,6 @@ module Control.Concurrent.MVar.Strict
 
 import Data.Functor
 import GHC.Base
-import GHC.Internal.Stack ()
 import GHC.Weak (Weak)
 import qualified Control.Concurrent.MVar as Lazy
 
