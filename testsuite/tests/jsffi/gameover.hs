@@ -19,4 +19,6 @@ foreign export javascript "testHSException"
   testHSException :: IO ()
 
 testHSException :: IO ()
-testHSException = fail "game over"
+testHSException = do
+  js_game_over
+  fail "game over"

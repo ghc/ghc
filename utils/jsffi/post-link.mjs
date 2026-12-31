@@ -15,7 +15,18 @@ export function parseRecord([name, binder, body]) {
   for (const src of [`${binder} => (${body})`, `${binder} => {${body}}`]) {
     try {
       new Function(`return ${src};`);
-      return src;
+
+      // binder of an async import is guaranteed to start with this,
+      // see GHC.HsToCore.Foreign.Wasm.importCStub
+      if (!binder.startsWith("async (")) {
+        return src;
+      }
+
+      // for an async import, make the js host shut up about unhandled
+      // promise rejection (#27334). the fallback .then() is fine here
+      // in case it's rejected; the haskell side would attach its own
+      // .then() that includes its own rejection catching logic.
+      return `(f => (...args) => { const p = f(...args); p.then(() => {}, () => {}); return p; })(${src})`;
     } catch (_) {}
   }
   throw new Error(`parseRecord ${name} ${binder} ${body}`);
@@ -29,7 +40,7 @@ export function parseSections(mod) {
   const importNames = new Set(
     WebAssembly.Module.imports(mod)
       .filter((i) => i.module === "ghc_wasm_jsffi")
-      .map((i) => i.name)
+      .map((i) => i.name),
   );
   for (const buf of WebAssembly.Module.customSections(mod, "ghc_wasm_jsffi")) {
     const ba = new Uint8Array(buf);
@@ -141,7 +152,7 @@ async function main() {
 
   await fs.writeFile(
     output,
-    await postLink(await WebAssembly.compile(await fs.readFile(input)))
+    await postLink(await WebAssembly.compile(await fs.readFile(input))),
   );
 }
 

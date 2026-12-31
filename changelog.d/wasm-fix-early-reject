@@ -1,0 +1,5 @@
+section: wasm-backend
+synopsis: Prevent unhandled promise rejections when the result of an
+  asynchronous JSFFI import is forced late or never forced.
+issues: #27334
+mrs: !17282
