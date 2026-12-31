@@ -1114,7 +1114,7 @@ dmdAnalRhsSig top_lvl rec_flag env let_sd id rhs
     body_sd | isJoinId id = let_sd
             | otherwise   = topSubDmd
       -- See Note [Demand analysis for join points] (DAJ2)
-      -- See Note [Invariants on join points] invariant 2b, in GHC.Core
+      -- See (JP2b) in Note [Invariants on join points] in GHC.Core
       --     ww_arity matches the join arity of the join point
 
     adjusted_body_sd = unboxedWhenSmall env rec_flag (resultType_maybe id) body_sd

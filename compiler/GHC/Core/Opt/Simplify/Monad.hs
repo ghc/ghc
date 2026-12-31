@@ -211,7 +211,7 @@ newJoinId bndrs body_ty
        ; let name       = mkSystemVarName uniq (fsLit "$j")
              join_id_ty = mkLamTypes bndrs body_ty  -- Note [Funky mkLamTypes]
              arity      = count isId bndrs
-             -- arity: See Note [Invariants on join points] invariant 2b, in GHC.Core
+             -- arity: See (JP2b) in Note [Invariants on join points] in GHC.Core
              join_arity = length bndrs
              details    = JoinId join_arity Nothing
              id_info    = vanillaIdInfo `setArityInfo` arity

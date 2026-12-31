@@ -202,7 +202,7 @@ different types, called bad coercions. Following coercions are forbidden:
 Note [Join points]
 ~~~~~~~~~~~~~~~~~~
 We check the rules listed in Note [Invariants on join points] in GHC.Core. The
-only one that causes any difficulty is the first: All occurrences must be tail
+only one that causes any difficulty is (JP1): All occurrences must be tail
 calls. To this end, along with the in-scope set, we remember in le_joins the
 subset of in-scope Ids that are valid join ids. For example:
 

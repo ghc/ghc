@@ -1251,7 +1251,7 @@ findRhsArity opts is_rec bndr rhs
     -- False: see Note [Do not eta-expand join points]
     -- But do return the correct arity and bottom-ness, because
     -- these are used to set the bndr's IdInfo (#15517)
-    -- Note [Invariants on join points] invariant 2b, in GHC.Core
+    -- (JP2b) in Note [Invariants on join points] in GHC.Core
     -- Apart from that, join points are treated just like other bindings;
     -- see Note [Arity for recursive join bindings]
 
@@ -1684,7 +1684,7 @@ Obviously `f` should get arity 4.  But it's a bit tricky:
 
 3. All this, even though j's /join-arity/ (stored in the JoinId) is 1.
    This is is the Main Reason that we want the idArity to sometimes be
-   larger than the join-arity c.f. Note [Invariants on join points] item 2b
+   larger than the join-arity c.f. (JP2b) in Note [Invariants on join points]
    in GHC.Core.
 
 4. Be very careful of things like this (#21755):
@@ -3444,7 +3444,7 @@ And here are a few more technical criteria for when it is *not* sound to
 eta-reduce that are specific to Core and GHC:
 
 (EtaJ) We may not undersaturate join points.
-    See Note [Invariants on join points] in GHC.Core, and #20599.
+    See (JP1) in Note [Invariants on join points] in GHC.Core, and #20599.
 
 (EtaB) We may not undersaturate functions with no binding.
     See Note [Eta expanding primops].

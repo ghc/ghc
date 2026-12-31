@@ -3478,7 +3478,7 @@ to be supplied by the context.  Specifically:
   arity is short lived: see Note [Zapping call arity] in GHC.Core.Opt.CallArity
 
 * Arity (`idArity`).  The arity of a join point may exceed its join arity
-  (invariant 2b of Note [Invariants on join points] in GHC.Core); here `j`
+  ((JP2b) in Note [Invariants on join points] in GHC.Core); here `j`
   might have arity 2, for `x` and `y`.  After pushing in (ApplyTo arg) the
   arity 2 would cover `x` and `z`, which is wrong because of the expensive
   `case` before \z.

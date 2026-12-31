@@ -4165,13 +4165,14 @@ setBinderOcc occ_info bndr
 decideRecJoinPointHood :: TopLevelFlag -> UsageDetails
                        -> [CoreBndr] -> Bool
 decideRecJoinPointHood lvl usage bndrs
-  = all ok bndrs  -- Invariant 3: Either all are join points or none are
+  = all ok bndrs  -- Invariant (JP3): Either all are join points or none are
   where
     ok bndr = okForJoinPoint lvl bndr (lookupTailCallInfo usage bndr)
 
 okForJoinPoint :: TopLevelFlag -> Id -> TailCallInfo -> Bool
-    -- See Note [Invariants on join points]; invariants cited by number below.
-    -- Invariant 2 is always satisfiable by the simplifier by eta expansion.
+    -- See Note [Invariants on join points] in GHC.Core; invariants cited by
+    -- name below.
+    -- Invariant (JP2) is always satisfiable by the simplifier by eta expansion.
 okForJoinPoint lvl bndr tail_call_info
   -- A current join point should still be one!
   --
@@ -4187,14 +4188,14 @@ okForJoinPoint lvl bndr tail_call_info
     valid_join | NotTopLevel <- lvl
                , AlwaysTailCalled arity <- tail_call_info
 
-               , -- Invariant 1 as applied to LHSes of rules
+               , -- Invariant (JP1) as applied to LHSes of rules
                  all (ok_rule arity) (idCoreRules bndr)
 
-                 -- Invariant 2a: stable unfoldings
+                 -- Invariant (JP2a): stable unfoldings
                   -- See Note [Join points and INLINE pragmas]
                , ok_unfolding arity (realIdUnfolding bndr)
 
-                 -- Invariant 4: Satisfies polymorphism rule
+                 -- Invariant (JP4): Satisfies polymorphism rule
                , isValidJoinPointType arity (idType bndr)
                = True
                | otherwise
@@ -4210,7 +4211,7 @@ okForJoinPoint lvl bndr tail_call_info
     ok_rule _ BuiltinRule{} = False -- only possible with plugin shenanigans
     ok_rule join_arity (Rule { ru_args = args })
       = args `lengthIs` join_arity
-        -- Invariant 1 as applied to LHSes of rules
+        -- Invariant (JP1) as applied to LHSes of rules
 
     -- ok_unfolding returns False if we should /not/ convert a non-join-id
     -- into a join-id, even though it is AlwaysTailCalled
@@ -4245,8 +4246,8 @@ Here 'g' is always tail-called applied to 2 args, but the stable
 unfolding captured by the INLINE pragma has arity 1.  If we try to
 convert g to be a join point, its unfolding will still have arity 1
 (since it is stable, and we don't meddle with stable unfoldings), and
-Lint will complain (see Note [Invariants on join points], (2a), in
-GHC.Core.  #13413.
+Lint will complain (see (JP2a) in Note [Invariants on join points] in
+GHC.Core).  #13413.
 
 Moreover, since g is going to be inlined anyway, there is no benefit
 from making it a join point.
@@ -4258,7 +4259,7 @@ GHC.Tc.TyCl.Instance) we mark recursive things as INLINE but the recursion
 unravels; so ignoring INLINE pragmas on recursive things isn't good
 either.
 
-See Invariant 2a of Note [Invariants on join points] in GHC.Core
+See (JP2a) in Note [Invariants on join points] in GHC.Core
 
 
 ************************************************************************

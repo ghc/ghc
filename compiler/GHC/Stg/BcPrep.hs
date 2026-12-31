@@ -165,7 +165,7 @@ in tail position. See Note [Join points] and Note [Invariants on join points],
 both in GHC.Core. Because join points do not compile to true, red-blooded
 variables (with, e.g., registers allocated to them), they are allowed
 to be representation-polymorphic.
-(See invariant #6 in Note [Invariants on join points] in GHC.Core.)
+(See invariant (JP6) in Note [Invariants on join points] in GHC.Core.)
 
 However, in this byte-code generator, join points *are* treated just as
 ordinary variables. There is no check whether a binding is for a join point
@@ -175,7 +175,7 @@ opportunity here, but that is beyond the scope of my (Richard E's) Thursday.)
 We thus must have *some* strategy for dealing with representation-polymorphic
 and unlifted join points. Representation-polymorphic variables are generally
 not allowed (though representation-polymorphic join points *are*; see
-Note [Invariants on join points] in GHC.Core, point 6), and we don't wish to
+Note [Invariants on join points] in GHC.Core, (JP6)), and we don't wish to
 evaluate unlifted join points eagerly.
 The questionable join points are *not-necessarily-lifted join points*
 (NNLJPs). (Not having such a strategy led to #16509, which panicked in the

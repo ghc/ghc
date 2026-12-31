@@ -2409,7 +2409,7 @@ cantEtaReduceFun fun
 
     || isJoinId fun    -- (J)
        -- Don't undersaturate join points.
-       -- See Note [Invariants on join points] in GHC.Core, and #20599
+       -- See (JP1) in Note [Invariants on join points] in GHC.Core, and #20599
 
     || isJust (idCbvMarks_maybe fun) -- (W)
        -- Don't undersaturate StrictWorkerIds.
