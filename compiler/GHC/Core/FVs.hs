@@ -49,7 +49,8 @@ module GHC.Core.FVs (
         freeVars,               -- CoreExpr -> CoreExprWithFVs
         freeVarsBind,           -- CoreBind -> DVarSet -> (DVarSet, CoreBindWithFVs)
         freeVarsOf,             -- CoreExprWithFVs -> DIdSet
-        freeVarsOfAnn
+        freeVarsOfAnn,
+        delBinderFV, delBindersFV, dBndrTypeTyCoVars
     ) where
 
 import GHC.Prelude

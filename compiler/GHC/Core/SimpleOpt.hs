@@ -16,6 +16,9 @@ module GHC.Core.SimpleOpt (
         -- ** Predicates on expressions
         exprIsConApp_maybe, exprIsLiteral_maybe, exprIsLambda_maybe,
 
+        -- ** De-shadowing
+        freeVarsDeShadow,
+
     ) where
 
 import GHC.Prelude
@@ -35,12 +38,13 @@ import GHC.Core.Type hiding ( substTy, extendTvSubst, extendCvSubst, extendTvSub
                             , isInScope, substTyVarBndr, cloneTyVarBndr )
 import GHC.Core.Predicate( isCoVarType )
 import GHC.Core.Coercion hiding ( substCo, substCoVarBndr )
+import GHC.Core.TyCo.FVs
 
 import GHC.Types.Literal
 import GHC.Types.Id
 import GHC.Types.Id.Info  ( realUnfoldingInfo, setUnfoldingInfo, setRuleInfo, IdInfo (..) )
 import GHC.Types.InlinePragma ( isAlwaysActive )
-import GHC.Types.Var      ( isNonCoVarId )
+import GHC.Types.Var      ( isNonCoVarId, isLocalVar )
 import GHC.Types.Var.Set
 import GHC.Types.Var.Env
 import GHC.Types.Demand( etaConvertDmdSig, topSubDmd )
@@ -1543,11 +1547,10 @@ exprIsConApp_maybe :: HasDebugCallStack
                    => InScopeEnv -> CoreExpr
                    -> Maybe (InScopeSet, FloatBinds, DataCon, [Type], [CoreExpr])
 exprIsConApp_maybe ise@(ISE in_scope id_unf) expr
-  = go (Left in_scope) emptyFloatBinds expr (CC [] MRefl)
+  = go (EmptySubst in_scope) emptyFloatBinds expr (CC [] MRefl)
   where
-    go :: Either InScopeSet Subst
-             -- Left in-scope  means "empty substitution"
-             -- Right subst    means "apply this substitution to the CoreExpr"
+    go :: SmallSubst
+             -- The substitution is usually empty: see Note [SmallSubst]
              -- NB: in the call (go subst floats expr cont)
              --     the substitution applies to 'expr', but /not/ to 'floats' or 'cont'
        -> FloatBinds -> CoreExpr -> ConCont
@@ -1557,7 +1560,7 @@ exprIsConApp_maybe ise@(ISE in_scope id_unf) expr
        | not (tickishIsCode t) = go subst floats expr cont
 
     go subst floats (Cast expr co1) (CC args m_co2)
-       | Just (args', m_co1') <- pushCoArgs (subst_co subst co1) args
+       | Just (args', m_co1') <- pushCoArgs (smallSubstCo subst co1) args
             -- See Note [Push coercions in exprIsConApp_maybe]
        = go subst floats expr (CC args' (m_co1' `mkTransMCo` m_co2))
 
@@ -1583,44 +1586,44 @@ exprIsConApp_maybe ise@(ISE in_scope id_unf) expr
        , (subst', float, bndr) <- case_bind subst arg arg_type
        = go subst' (floats `snocOL` float) fun (CC (Var bndr : args) mco)
        | otherwise
-       = go subst floats fun (CC (subst_expr subst arg : args) mco)
+       = go subst floats fun (CC (smallSubstExpr subst arg : args) mco)
 
     go subst floats (Lam bndr body) (CC (arg:args) mco)
        | do_beta_by_substitution bndr arg
-       = go (extend subst bndr arg) floats body (CC args mco)
+       = go (extendSmallSubst subst bndr arg) floats body (CC args mco)
        | otherwise
-       = let (subst', bndr') = subst_bndr subst bndr
+       = let (subst', bndr') = smallSubstBndr subst bndr
              float           = FloatLet (NonRec bndr' arg)
          in go subst' (floats `snocOL` float) body (CC args mco)
 
     go subst floats (Let (NonRec bndr rhs) expr) cont
        | not (isJoinId bndr)
          -- Crucial guard! See Note [Don't float join points]
-       = let rhs'            = subst_expr subst rhs
-             (subst', bndr') = subst_bndr subst bndr
+       = let rhs'            = smallSubstExpr subst rhs
+             (subst', bndr') = smallSubstBndr subst bndr
              float           = FloatLet (NonRec bndr' rhs')
          in go subst' (floats `snocOL` float) expr cont
 
     go subst floats (Case scrut b _ [Alt con vars expr]) cont
        | do_case_elim scrut' b vars  -- See Note [Case elim in exprIsConApp_maybe]
-       = go (extend subst b scrut') floats expr cont
+       = go (extendSmallSubst subst b scrut') floats expr cont
        | otherwise
        = let
-          (subst', b')     = subst_bndr subst b
-          (subst'', vars') = subst_bndrs subst' vars
+          (subst', b')     = smallSubstBndr subst b
+          (subst'', vars') = smallSubstBndrs subst' vars
           float            = FloatCase scrut' b' con vars'
          in
            go subst'' (floats `snocOL` float) expr cont
        where
-          scrut'           = subst_expr subst scrut
+          scrut'           = smallSubstExpr subst scrut
 
-    go (Right sub) floats (Var v) cont
-       = go (Left (substInScopeSet sub))
+    go (NonEmptySubst sub) floats (Var v) cont
+       = go (EmptySubst (substInScopeSet sub))
             floats
             (lookupIdSubst sub v)
             cont
 
-    go (Left in_scope) floats (Var fun) cont@(CC args mco)
+    go (EmptySubst in_scope) floats (Var fun) cont@(CC args mco)
 
         | Just con <- isDataConWorkId_maybe fun
         , count isValArg args == idArity fun
@@ -1634,7 +1637,7 @@ exprIsConApp_maybe ise@(ISE in_scope id_unf) expr
         -- case-of-known-constructor optimisation eagerly (see Note
         -- [exprIsConApp_maybe on data constructors with wrappers]).
         | Just rhs <- dataConWrapUnfolding_maybe fun
-        = go (Left in_scope) floats rhs cont
+        = go (EmptySubst in_scope) floats rhs cont
 
         -- Look through dictionary functions; see Note [Unfolding DFuns]
         | DFunUnfolding { df_bndrs = bndrs, df_con = con, df_args = dfun_args } <- unfolding
@@ -1656,7 +1659,7 @@ exprIsConApp_maybe ise@(ISE in_scope id_unf) expr
         | idArity fun == 0
         , Just rhs <- expandUnfolding_maybe unfolding
         , let in_scope' = extend_in_scope (exprFreeVars rhs)
-        = go (Left in_scope') floats rhs cont
+        = go (EmptySubst in_scope') floats rhs cont
 
         -- See Note [exprIsConApp_maybe on literal strings]
         | (fun `hasKey` unpackCStringIdKey) ||
@@ -1682,44 +1685,15 @@ exprIsConApp_maybe ise@(ISE in_scope id_unf) expr
       = do { (con, tys, args) <- x
            ; return (in_scope, floats, con, tys, args) }
 
-    ----------------------------
-    -- Operations on the (Either InScopeSet GHC.Core.Subst)
-    -- The Left case is wildly dominant
-
-    subst_in_scope (Left in_scope) = in_scope
-    subst_in_scope (Right s) = substInScopeSet s
-
-    subst_extend_in_scope (Left in_scope) v = Left (in_scope `extendInScopeSet` v)
-    subst_extend_in_scope (Right s) v = Right (s `extendSubstInScope` v)
-
-    subst_co (Left {}) co = co
-    subst_co (Right s) co = GHC.Core.Subst.substCo s co
-
-    subst_expr (Left {}) e = e
-    subst_expr (Right s) e = substExpr s e
-
-    subst_bndr msubst bndr
-      = (Right subst', bndr')
-      where
-        (subst', bndr') = substBndr subst bndr
-        subst = case msubst of
-                  Left in_scope -> mkEmptySubst in_scope
-                  Right subst   -> subst
-
-    subst_bndrs subst bs = mapAccumL subst_bndr subst bs
-
-    extend (Left in_scope) v e = Right (extendSubst (mkEmptySubst in_scope) v e)
-    extend (Right s)       v e = Right (extendSubst s v e)
-
-    case_bind :: Either InScopeSet Subst -> CoreExpr -> Type
-              -> (Either InScopeSet Subst, FloatBind, Id)
+    case_bind :: SmallSubst -> CoreExpr -> Type
+              -> (SmallSubst, FloatBind, Id)
     case_bind subst expr expr_ty = (subst', float, bndr)
       where
         bndr   = setCaseBndrEvald MarkedStrict $
-                 uniqAway (subst_in_scope subst) $
+                 uniqAway (smallSubstInScope subst) $
                  mkWildValBinder ManyTy expr_ty
-        subst' = subst_extend_in_scope subst bndr
-        expr'  = subst_expr subst expr
+        subst' = smallSubstExtendInScope subst bndr
+        expr'  = smallSubstExpr subst expr
         float  = FloatCase expr' bndr DEFAULT []
 
     mkFieldSeqFloats :: InScopeSet -> DataCon -> [CoreExpr] -> (InScopeSet, FloatBinds, [CoreExpr])
@@ -1742,9 +1716,258 @@ exprIsConApp_maybe ise@(ISE in_scope id_unf) expr
           where
             no_seq = (in_scope, floats, arg:args)
             (in_scope', float, bndr) =
-               case case_bind (Left in_scope) arg (exprType arg) of
-                 (Left in_scope', float, bndr) -> (in_scope', float, bndr)
-                 (right, _, _) -> pprPanic "case_bind did not preserve Left" (ppr in_scope $$ ppr arg $$ ppr right)
+               case case_bind (EmptySubst in_scope) arg (exprType arg) of
+                 (EmptySubst in_scope', float, bndr) -> (in_scope', float, bndr)
+                 (NonEmptySubst s, _, _) -> pprPanic "case_bind did not preserve EmptySubst"
+                                                     (ppr in_scope $$ ppr arg $$ ppr s)
+
+{- *********************************************************************
+*                                                                      *
+            SmallSubst
+*                                                                      *
+********************************************************************* -}
+
+{- Note [SmallSubst]
+~~~~~~~~~~~~~~~~~~~~
+A `SmallSubst` is a substitution that is optimised for the case where the
+substitution is empty, which is wildly the most common case in its two clients:
+
+* `exprIsConApp_maybe`
+* `freeVarsDeShadow`
+
+When the substitution is empty (EmptySubst) we carry just the InScopeSet, and
+  - substituting in an expression, type or coercion is a no-op
+  - at a binder that does not shadow anything, we just add the binder
+    to the InScopeSet, and leave the binder completely untouched.
+    See `smallSubstBndr`.
+
+Only when we find a binder that is already in scope, or when we want to extend
+the substitution (`extendSmallSubst`), do we move to `NonEmptySubst`, which
+carries a regular `Subst`.  We never move back, but that is fine: the
+substitution only applies to the scope of the binder that caused the move.
+
+Note that, even with an empty substitution, `substBndr` is not a no-op on an
+Id: for example it discards the Id's unstable unfolding (see `substIdInfo`),
+allocating a new Id. `smallSubstBndr` avoids that cost in the EmptySubst case.
+-}
+
+-- | A substitution, optimised for the case where it is empty.
+-- See Note [SmallSubst]
+data SmallSubst
+  = EmptySubst    InScopeSet   -- ^ The empty substitution
+  | NonEmptySubst Subst        -- ^ May or may not actually be empty
+
+smallSubstInScope :: SmallSubst -> InScopeSet
+smallSubstInScope (EmptySubst in_scope) = in_scope
+smallSubstInScope (NonEmptySubst s)     = substInScopeSet s
+
+smallSubstExtendInScope :: SmallSubst -> Var -> SmallSubst
+smallSubstExtendInScope (EmptySubst in_scope) v = EmptySubst (in_scope `extendInScopeSet` v)
+smallSubstExtendInScope (NonEmptySubst s)     v = NonEmptySubst (s `extendSubstInScope` v)
+
+extendSmallSubst :: SmallSubst -> Var -> CoreExpr -> SmallSubst
+extendSmallSubst (EmptySubst in_scope) v e = NonEmptySubst (extendSubst (mkEmptySubst in_scope) v e)
+extendSmallSubst (NonEmptySubst s)     v e = NonEmptySubst (extendSubst s v e)
+
+smallSubstExpr :: HasDebugCallStack => SmallSubst -> CoreExpr -> CoreExpr
+smallSubstExpr (EmptySubst {})   e = e
+smallSubstExpr (NonEmptySubst s) e = substExpr s e
+
+smallSubstTy :: SmallSubst -> Type -> Type
+smallSubstTy (EmptySubst {})   ty = ty
+smallSubstTy (NonEmptySubst s) ty = GHC.Core.Subst.substTyUnchecked s ty
+
+smallSubstCo :: SmallSubst -> Coercion -> Coercion
+smallSubstCo (EmptySubst {})   co = co
+smallSubstCo (NonEmptySubst s) co = GHC.Core.Subst.substCo s co
+
+smallSubstTickish :: SmallSubst -> CoreTickish -> CoreTickish
+smallSubstTickish (EmptySubst {})   t = t
+smallSubstTickish (NonEmptySubst s) t = substTickish s t
+
+smallSubstBndr :: SmallSubst -> Var -> (SmallSubst, Var)
+-- ^ Like `substBndr`, but with a fast path for the case when the
+-- substitution is empty and the binder does not shadow anything.
+-- See Note [SmallSubst]
+smallSubstBndr (EmptySubst in_scope) bndr
+  | bndr `elemInScopeSet` in_scope   -- Shadowing! Move to NonEmptySubst
+  = case substBndr (mkEmptySubst in_scope) bndr of
+      (s', bndr') -> (NonEmptySubst s', bndr')
+  | otherwise                        -- The fast path
+  = let !in_scope' = in_scope `extendInScopeSet` bndr
+    in (EmptySubst in_scope', bndr)
+smallSubstBndr (NonEmptySubst s) bndr
+  = case substBndr s bndr of
+      (s', bndr') -> (NonEmptySubst s', bndr')
+
+smallSubstBndrs :: SmallSubst -> [Var] -> (SmallSubst, [Var])
+-- ^ Like `substBndrs`, but with a fast path for the case when the
+-- substitution is empty and none of the binders shadows anything.
+-- See Note [SmallSubst]
+smallSubstBndrs (EmptySubst in_scope) bndrs
+  | Just in_scope' <- go in_scope bndrs   -- The fast path
+  = (EmptySubst in_scope', bndrs)         -- Return the binders untouched
+  | otherwise                             -- Shadowing! Move to NonEmptySubst
+  = case substBndrs (mkEmptySubst in_scope) bndrs of
+      (s', bndrs') -> (NonEmptySubst s', bndrs')
+  where
+    -- Add the binders to the in-scope set one by one, so that we also
+    -- spot a binder that shadows an earlier binder in the same list.
+    -- Return Nothing if any binder shadows something
+    go :: InScopeSet -> [Var] -> Maybe InScopeSet
+    go !in_scope []     = Just in_scope
+    go  in_scope (b:bs) | b `elemInScopeSet` in_scope = Nothing
+                        | otherwise = go (in_scope `extendInScopeSet` b) bs
+smallSubstBndrs (NonEmptySubst s) bndrs
+  = case substBndrs s bndrs of
+      (s', bndrs') -> (NonEmptySubst s', bndrs')
+
+smallSubstRecBndrs :: SmallSubst -> [Id] -> (SmallSubst, [Id])
+-- ^ Like `substRecBndrs`, but see `smallSubstBndr`
+smallSubstRecBndrs (EmptySubst in_scope) bndrs
+  | any (`elemInScopeSet` in_scope) bndrs
+  = case substRecBndrs (mkEmptySubst in_scope) bndrs of
+      (s', bndrs') -> (NonEmptySubst s', bndrs')
+  | otherwise
+  = let !in_scope' = in_scope `extendInScopeSetList` bndrs
+    in (EmptySubst in_scope', bndrs)
+smallSubstRecBndrs (NonEmptySubst s) bndrs
+  = case substRecBndrs s bndrs of
+      (s', bndrs') -> (NonEmptySubst s', bndrs')
+
+{- *********************************************************************
+*                                                                      *
+            freeVarsDeShadow
+*                                                                      *
+********************************************************************* -}
+
+{- Note [De-shadowing with freeVarsDeShadow]
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+`freeVarsDeShadow` does two things in a single pass:
+
+* Like `GHC.Core.FVs.freeVars`, it annotates every node of the expression
+  with its free variables.
+
+* Like `substExpr` with an empty substitution, it de-shadows the expression,
+  so that in the result no binder shadows a variable that is already in scope.
+  (Caveat: just as with `substExpr`, there may still be shadowing /within/ a
+  type, because substitution over types is a no-op for an empty substitution.)
+
+The main client is FloatIn: see Note [Shadowing and name capture] in
+GHC.Core.Opt.FloatIn.
+
+It is not difficult, but here are some things to bear in mind:
+
+(DS1) The incoming InScopeSet must include all the free variables of the
+  expression.  In particular, when de-shadowing the RHS of a top-level binding,
+  the InScopeSet must include /all/ the top-level binders of the module, not
+  just the ones that precede the binding: see Note [Glomming] in
+  GHC.Core.Opt.OccurAnal.
+
+(DS2) Shadowing is rare, so the substitution is almost always empty. In a sample
+  of 79 modules from testsuite/tests/perf/compiler, not one of 300,000 binders
+  needed renaming.  So we use a `SmallSubst`, to make the common path as fast as
+  possible: see Note [SmallSubst].  The remaining cost over plain `freeVars`
+  is that of adding each binder to the InScopeSet.
+
+(DS3) We compute the free variables of the /result/ expression, after renaming.
+-}
+
+freeVarsDeShadow :: InScopeSet -> CoreExpr -> CoreExprWithFVs
+-- ^ Just like 'freeVars', but also de-shadows the expression as it goes.
+-- The incoming InScopeSet must include all the free variables of the expression.
+-- See Note [De-shadowing with freeVarsDeShadow]
+freeVarsDeShadow in_scope = go (EmptySubst in_scope)
+  where
+    go :: SmallSubst -> CoreExpr -> CoreExprWithFVs
+    go subst (Var v)
+      | isLocalVar v = case subst of
+          EmptySubst {}   -> fv_var v
+          NonEmptySubst s -> case lookupIdSubst s v of
+                               Var v' -> fv_var v'
+                               e      -> freeVars e  -- Can't happen: we only rename
+      | otherwise    = (emptyDVarSet, AnnVar v)
+
+    go _ (Lit lit) = (emptyDVarSet, AnnLit lit)
+
+    go subst (Lam b body)
+      = case smallSubstBndr subst b of { (subst', b') ->
+        let body' = go subst' body
+        in ( b' `delBinderFV` freeVarsOf body', AnnLam b' body' ) }
+
+    go subst (App fun arg)
+      = ( freeVarsOf fun' `unionDVarSet` freeVarsOf arg', AnnApp fun' arg' )
+      where
+        fun' = go subst fun
+        arg' = go subst arg
+
+    go subst (Case scrut bndr ty alts)
+      = case smallSubstBndr subst bndr of { (subst1, bndr') ->
+        let scrut2 = go subst scrut
+            ty'    = smallSubstTy subst ty
+
+            (alts_fvs_s, alts2) = mapAndUnzip fv_alt alts
+            alts_fvs            = unionDVarSets alts_fvs_s
+
+            fv_alt (Alt con args rhs)
+              = case smallSubstBndrs subst1 args of { (subst2, args') ->
+                let rhs2 = go subst2 rhs
+                in (delBindersFV args' (freeVarsOf rhs2), AnnAlt con args' rhs2) }
+
+        in ( (bndr' `delBinderFV` alts_fvs)
+               `unionDVarSet` freeVarsOf scrut2
+               `unionDVarSet` tyCoVarsOfTypeDSet ty'
+               -- Don't need to look at (idType bndr)
+               -- because that's redundant with scrut
+           , AnnCase scrut2 bndr' ty' alts2 ) }
+
+    go subst (Let (NonRec bndr rhs) body)
+      = case smallSubstBndr subst bndr of { (subst', bndr') ->
+        let rhs2  = go subst  rhs
+            body2 = go subst' body
+        in ( freeVarsOf rhs2 `unionDVarSet` (bndr' `delBinderFV` freeVarsOf body2)
+                             `unionDVarSet` bndrRuleAndUnfoldingVarsDSet bndr'
+           , AnnLet (AnnNonRec bndr' rhs2) body2 ) }
+
+    go subst (Let (Rec prs) body)
+      = case smallSubstRecBndrs subst bndrs of { (subst', bndrs') ->
+        let rhss2   = map (go subst') rhss
+            body2   = go subst' body
+            all_fvs = foldr (unionDVarSet . freeVarsOf) (freeVarsOf body2) rhss2
+                      `unionDVarSet` mapUnionDVarSet bndrRuleAndUnfoldingVarsDSet bndrs'
+                      -- The "delBindersFV" happens after adding the rule and
+                      -- unfolding vars, since the latter may mention the binders
+        in ( delBindersFV bndrs' all_fvs
+           , AnnLet (AnnRec (bndrs' `zip` rhss2)) body2 ) }
+      where
+        (bndrs, rhss) = unzip prs
+
+    go subst (Cast expr co)
+      = ( freeVarsOf expr2 `unionDVarSet` cfvs, AnnCast expr2 (cfvs, co') )
+      where
+        expr2 = go subst expr
+        co'   = smallSubstCo subst co
+        cfvs  = tyCoVarsOfCoDSet co'
+
+    go subst (Tick tickish expr)
+      = ( tickish_fvs `unionDVarSet` freeVarsOf expr2, AnnTick tickish' expr2 )
+      where
+        expr2       = go subst expr
+        tickish'    = smallSubstTickish subst tickish
+        tickish_fvs = case tickish' of
+                        Breakpoint _ _ ids -> mapUnionDVarSet (freeVarsOf . fv_var)
+                                                              (filter isLocalVar ids)
+                           -- fv_var: include the free vars of the Ids' types
+                        _                  -> emptyDVarSet
+
+    go subst (Type ty)     = (tyCoVarsOfTypeDSet ty', AnnType ty')
+                           where ty' = smallSubstTy subst ty
+    go subst (Coercion co) = (tyCoVarsOfCoDSet co', AnnCoercion co')
+                           where co' = smallSubstCo subst co
+
+    fv_var :: Var -> CoreExprWithFVs
+    -- See Note [The FVAnn invariant] in GHC.Core.FVs
+    fv_var v = (unitDVarSet v `unionDVarSet` dBndrTypeTyCoVars v, AnnVar v)
 
 -- See Note [exprIsConApp_maybe on literal strings]
 dealWithStringLiteral :: Var -> BS.ByteString -> MCoercion

@@ -26,6 +26,7 @@ import GHC.Core.Opt.Arity( isOneShotBndr )
 import GHC.Core.Make hiding ( wrapFloats )
 import GHC.Core.Utils
 import GHC.Core.FVs
+import GHC.Core.SimpleOpt( freeVarsDeShadow )
 import GHC.Core.Type
 
 import GHC.Types.Basic      ( RecFlag(..), isRec )
@@ -33,6 +34,7 @@ import GHC.Types.Id         ( idType, isJoinId, idJoinPointHood )
 import GHC.Types.Tickish
 import GHC.Types.Var
 import GHC.Types.Var.Set
+import GHC.Types.Var.Env( mkInScopeSetList )
 
 import GHC.Utils.Misc
 import GHC.Utils.Panic
@@ -47,12 +49,18 @@ actually float any bindings downwards from the top-level.
 -}
 
 floatInwards :: Platform -> CoreProgram -> CoreProgram
-floatInwards platform binds = map (fi_top_bind platform) binds
+floatInwards platform binds = map fi_top_bind binds
   where
-    fi_top_bind platform (NonRec binder rhs)
-      = NonRec binder (fiExpr platform [] (freeVars rhs))
-    fi_top_bind platform (Rec pairs)
-      = Rec [ (b, fiExpr platform [] (freeVars rhs)) | (b, rhs) <- pairs ]
+    fi_top_bind (NonRec binder rhs) = NonRec binder (fi_rhs rhs)
+    fi_top_bind (Rec pairs)         = Rec [ (b, fi_rhs rhs) | (b, rhs) <- pairs ]
+
+    -- freeVarsDeShadow: annotate with free variables, and de-shadow
+    -- See Note [Shadowing and name capture]
+    fi_rhs rhs = fiExpr platform [] (freeVarsDeShadow top_in_scope rhs)
+
+    -- top_in_scope: bring /all/ the top-level binders into scope
+    -- See (SNC1) in Note [Shadowing and name capture]
+    top_in_scope = mkInScopeSetList (bindersOfBinds binds)
 
 
 {-
@@ -322,31 +330,71 @@ Note [Shadowing and name capture]
 Suppose we have
     let x = y+1 in
     case p of
-       (y:ys) -> ...x...
-       [] -> blah
+       Just y -> ...x...
 It is obviously bogus for FloatIn to transform to
     case p of
-       (y:ys) -> ...(let x = y+1 in x)...
-       [] -> blah
-because the y is captured.  This doesn't happen much, because shadowing is
-rare (see Note [Shadowing in Core]), but it did happen in #22662.
+       Just y -> ...(let x = y+1 in x)...
+because the y is captured.  Shadowing is rare (see Note [Shadowing in Core]),
+but it does happen: see #22662 and #28346.  In the latter, Exitification (which
+runs just before FloatIn) made a join point `exit_X1ag` which had the same
+unique as the case-binder `wild_X1ag` of a case expression in its scope.
 
-One solution would be to clone as we go.  But a simpler one is this:
+Our solution is simple: FloatIn starts by de-shadowing the program (see (SNC1)), so
+that no binder shadows a variable that is in scope.  Then no capture can happen.
+Specifically, when floating a binding inwards past a binder `b`:
+  * The binding cannot mention a free variable `b` (which would be captured)
+  * The binding cannot bind `b` (which would then capture occurrences of `b`)
+because either would mean that `b` shadows a variable that is already in scope.
 
-  at a binding site (like that for (y:ys) above), abandon float-in for
-  any floating bindings that mention the binders (y, ys in this case)
+Wrinkles
 
-We achieve that by calling sepBindsByDropPoint with the binders in
-the "used-here" set:
+(SNC1) We de-shadow using `freeVarsDeShadow`, which de-shadows at the same time as
+  annotating the expression with its free variables; we need the latter anyway.
+  Because of Note [Glomming] in GHC.Core.Opt.OccurAnal, we must start with /all/
+  the top-level binders in scope.  We do not rename the top-level binders.
 
-* In fiExpr (AnnLam ...).  For the body there is no need to delete
-  the lambda-binders from the body_fvs, because any bindings that
-  mention these binders will be dropped here anyway.
+(SNC2) Because there is no shadowing we do not need to delete binders from
+  free-variable sets.  For example, in fiExpr (AnnCase ...) we don't delete
+  the case binder and the pattern-bound variables from the free variables
+  of the alternatives.  No floating binding can bind them.
 
-* In fiExpr (AnnCase ...). Remember to include the case_bndr in the
-  binders.  Again, no need to delete the alt binders from the rhs
-  free vars, because any bindings mentioning them will be dropped
-  here unconditionally.
+(SNC3) You might worry about this:
+      let a = Int in \(x::a). body
+  ==>
+      \(x::a). let a = Int in body
+  which would obviously be wrong.  We could use the `here_fvs` argument of
+  `sepBindsByDropPoint` to prevent this, but there is no need:
+    * By the time FloatIn runs we have no type-lets or coercion-lets.
+    * A floating /case/ can bind a type or coercion variable (an existential
+      of an unlifted data constructor; or see Note [Floating coercions]).
+      But we never float a case inside a lambda: see (FP2) in
+      Note [Floating primops].
+
+(SNC4) FloatIn may itself introduce shadowing.  For example, if both z's have
+  the same unique
+      let x = \z. z in \z{os}. x z   ==>   \z{os}. let x = \z. z in x z
+  De-shadowing does not rename either z, because their scopes are disjoint.
+  But this is harmless:
+    * The outer z cannot be free in x's RHS; if it were, de-shadowing would
+      have renamed the binder of the outer lambda.  So nothing is captured.
+    * We do not look at the RHS of a floating binding again in this pass.
+  Later passes must cope with shadowing anyway: see Note [Shadowing in Core].
+
+Historical note: an alternative, used until #28346, is to leave the shadowing in
+place, and instead, at a binding site (like that for (Just y) above), abandon
+float-in for any floating bindings that bind, or mention, the binders (y in
+this case).  But
+    - This is easy to get wrong. The implementation checked only for floating
+      bindings that /bind/ one of the binders, not for ones that /mention/ one;
+      hence #28346.
+    - It prevents perfectly legitimate float-in, in a way that depends
+      unpredictably on the choice of uniques.
+De-shadowing costs a little: about 0.1% in compiler allocation on average
+over testsuite/tests/perf/compiler, 1.3% in the worst case (T9675, which has
+a huge number of pattern-bound variables).  The cost is that of maintaining
+the in-scope set; the substitution itself is almost always empty.
+See Note [De-shadowing with freeVarsDeShadow] in GHC.Core.SimpleOpt.
+End of historical note.
 -}
 
 fiExpr platform to_drop lam@(_, AnnLam _ _)
@@ -362,10 +410,13 @@ fiExpr platform to_drop lam@(_, AnnLam _ _)
     (bndrs, body) = collectAnnBndrs lam
     body_fvs      = freeVarsOf body
 
-    -- Why sepBindsByDropPoint? Because of potential capture
-    -- See Note [Shadowing and name capture]
+    -- Why sepBindsByDropPoint? Because it drops any floating cases right
+    -- here, rather than floating them inside the lambda: see (FP2) and (FP3)
+    -- in Note [Floating primops].
+    -- We pass emptyDVarSet because of (SNC3) in
+    -- Note [Shadowing and name capture]
     (drop_here, [body_drop]) = sepBindsByDropPoint platform False to_drop
-                                  (mkDVarSet bndrs) [body_fvs]
+                                  emptyDVarSet [body_fvs]
 
 {-
 We don't float lets inwards past an SCC.
@@ -478,7 +529,7 @@ floating in cases with a single alternative that may bind values.
 
 But there are wrinkles
 
-* Which unlifted cases do we float?
+(FP1) Which unlifted cases do we float?
   See Note [Transformations affected by primop effects] in GHC.Builtin.PrimOps
   which explains:
    - We can float in or discard CanFail primops, but we can't float them out.
@@ -489,8 +540,8 @@ But there are wrinkles
      'raiseIO#'.
      See Note [Precise exceptions and strictness analysis] in GHC.Types.Demand.
 
-* Because we can float can-fail primops (array indexing, division) inwards
-  but not outwards, we must be careful not to transform
+(FP2) By (FP1), we can float can-fail primops (array indexing, division)
+  inwards, but we must be careful not to transform
      case a /# b of r -> f (F# r)
   ===>
     f (case a /# b of r -> F# r)
@@ -499,12 +550,13 @@ But there are wrinkles
   there.  Disaster!  (This happened in nofib 'simple' and 'scs'.)
 
   Solution: only float cases into the branches of other cases, and
-  not into the arguments of an application, or the RHS of a let. This
-  is somewhat conservative, but it's simple.  And it still hits the
-  cases like #5658.   This is implemented in sepBindsByJoinPoint;
-  if is_case is False we dump all floating cases right here.
+  not into the arguments of an application, or the RHS of a let, or the
+  body of a lambda. This is somewhat conservative, but it's simple.  And
+  it still hits the cases like #5658.   This is implemented in
+  sepBindsByDropPoint; if is_case is False we dump all floating cases
+  right here.
 
-* #14511 is another example of why we want to restrict float-in
+(FP3) #14511 is another example of why we want to restrict float-in
   of case-expressions.  Consider
      case indexArray# a n of (# r #) -> writeArray# ma i (f r)
   Now, floating that indexing operation into the (f r) thunk will
@@ -512,9 +564,16 @@ But there are wrinkles
   for much longer than the programmer expected.
 
   So again, not floating a case into a let or argument seems like
-  the Right Thing
+  the Right Thing.
 
-For @Case@, the possible drop points for the 'to_drop'
+  The same goes for a lambda, even a one-shot one:
+     case indexArray# a n of (# r #) -> \s{os}. ...r...
+  Floating the indexing operation inside the lambda would make the
+  function closure capture 'a' and 'n' rather than 'r', again keeping
+  the array 'a' alive.  So fiExpr (AnnLam ...) uses sepBindsByDropPoint,
+  with is_case = False, to drop all floating cases outside the lambda.
+
+For `case`, the possible drop points for the 'to_drop'
 bindings are:
   (a) inside the scrutinee
   (b) inside one of the alternatives/default (default FVs always /first/!).
@@ -525,20 +584,20 @@ fiExpr platform to_drop (_, AnnCase scrut case_bndr _ [AnnAlt con alt_bndrs rhs]
   | isUnliftedType (idType case_bndr)
      -- binders have a fixed RuntimeRep so it's OK to call isUnliftedType
   , exprOkToDiscard (deAnnotate scrut)
-      -- See Note [Floating primops]
+      -- See (FP1) in Note [Floating primops]
   = wrapFloats shared_binds $
     fiExpr platform (case_float : rhs_binds) rhs
   where
     case_float = FB all_bndrs scrut_fvs
                     (FloatCase scrut' case_bndr con alt_bndrs)
     scrut'     = fiExpr platform scrut_binds scrut
-    rhs_fvs    = freeVarsOf rhs    -- No need to delete alt_bndrs
-    scrut_fvs  = freeVarsOf scrut  -- See Note [Shadowing and name capture]
+    rhs_fvs    = freeVarsOf rhs    -- No need to delete alt_bndrs: see (SNC2)
+    scrut_fvs  = freeVarsOf scrut  -- in Note [Shadowing and name capture]
     all_bndrs  = mkDVarSet alt_bndrs `extendDVarSet` case_bndr
 
     (shared_binds, [scrut_binds, rhs_binds])
        = sepBindsByDropPoint platform False to_drop
-                     all_bndrs [scrut_fvs, rhs_fvs]
+                     emptyDVarSet [scrut_fvs, rhs_fvs]
 
 fiExpr platform to_drop (_, AnnCase scrut case_bndr ty alts)
   = wrapFloats drop_here1 $
@@ -550,8 +609,7 @@ fiExpr platform to_drop (_, AnnCase scrut case_bndr ty alts)
         -- Float into the scrut and alts-considered-together just like App
     (drop_here1, [scrut_drops, alts_drops])
        = sepBindsByDropPoint platform False to_drop
-             all_alt_bndrs [scrut_fvs, all_alt_fvs]
-             -- all_alt_bndrs: see Note [Shadowing and name capture]
+             emptyDVarSet [scrut_fvs, all_alt_fvs]
 
         -- Float into the alts with the is_case flag set
     (drop_here2, alts_drops_s)
@@ -559,13 +617,10 @@ fiExpr platform to_drop (_, AnnCase scrut case_bndr ty alts)
 
     scrut_fvs = freeVarsOf scrut
 
-    all_alt_bndrs = foldr (unionDVarSet . ann_alt_bndrs) (unitDVarSet case_bndr) alts
-    ann_alt_bndrs (AnnAlt _ bndrs _) = mkDVarSet bndrs
-
     alts_fvs :: [DVarSet]
     alts_fvs = [freeVarsOf rhs | AnnAlt _ _ rhs <- alts]
                -- No need to delete binders
-               -- See Note [Shadowing and name capture]
+               -- See (SNC2) in Note [Shadowing and name capture]
 
     all_alt_fvs :: DVarSet
     all_alt_fvs = foldr unionDVarSet (unitDVarSet case_bndr) alts_fvs
@@ -763,9 +818,8 @@ sepBindsByDropPoint
 -- a binding (let x = E in B) might have a specialised version of
 -- x (say x') stored inside x, but x' isn't free in E or B.
 --
--- The here_fvs argument is used for two things:
--- * Avoid shadowing bugs: see Note [Shadowing and name capture]
--- * Drop some of the bindings at the top, e.g. of an application
+-- The here_fvs argument is used to drop some of the bindings at the top,
+-- e.g. of an application
 
 type DropBox = (FreeVarSet, FloatInBinds)
 
@@ -820,7 +874,8 @@ sepBindsByDropPoint platform is_case floaters here_fvs fork_fvs
                              -- floatIsDupable: see Note [Duplicating floats]
 
             | otherwise = floatIsCase bind || n_used_alts > 1
-                             -- floatIsCase: see Note [Floating primops]
+                             -- floatIsCase: see (FP2) and (FP3) in
+                             -- Note [Floating primops]
 
           new_fork_boxes = zipWithEqual insert_maybe
                                         fork_boxes used_in_flags

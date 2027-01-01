@@ -1,0 +1,14 @@
+section: compiler
+synopsis: Fix a name-capture bug in the float-inwards pass
+issues: #28346
+mrs: !17283
+description: {
+  The float-inwards pass could move a binding inside a ``case`` or lambda whose
+  binder shadowed one of the binding's free variables, so that the variable was
+  captured. The result was a Core Lint error, and potentially incorrect code.
+  The bug is hard to trigger, so the fix is unlikely to affect many users.
+
+  As a side benefit, ``exprIsConApp_maybe`` no longer substitutes needlessly when
+  it looks through ``let`` and ``case`` bindings, which reduces compiler
+  allocation substantially on some programs with deeply nested case expressions.
+  }
