@@ -1,0 +1,15 @@
+section: rts
+synopsis: Avoid an extra copy of explicitly finalized weak pointers
+issues: #27734
+mrs: !17284
+description: {
+  Previously, the weak pointer list could cause an explicitly finalized
+  weak pointer to be copied once more when its generation was next
+  collected, even after the program had dropped its last reference.
+  The garbage collector now unlinks such entries without copying them.
+
+  This can shorten GC pauses in programs that allocates and explicitly
+  finalizes a lot of weak pointers, or uses a lot of
+  ``GHC.Wasm.Prim.freeJSVal`` on wasm32. It also fixes an edge case
+  where a weak pointer itself is the key of another weak pointer.
+}

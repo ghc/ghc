@@ -361,6 +361,8 @@ test('T10017', [ when(opsys('mingw32'), skip)
 
 test('T11108', normal, compile_and_run, [''])
 
+test('T27734', req_c_rts, compile_and_run, [''])
+
 test('GcStaticPointers', [ when(doing_ghci()
                          , extra_hc_opts('-fobject-code'))
                          , js_broken(22261)

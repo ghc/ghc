@@ -487,25 +487,26 @@ markWeakPtrList ( void )
 
     for (g = 0; g <= N; g++) {
         generation *gen = &generations[g];
-        StgWeak *w, **last_w;
+        StgWeak **last_w = &gen->weak_ptr_list;
+        StgWeak *w = *last_w;
 
-        last_w = &gen->weak_ptr_list;
-        for (w = gen->weak_ptr_list; w != NULL; w = RELAXED_LOAD(&w->link)) {
-            // w might be WEAK, EVACUATED, or DEAD_WEAK (actually CON_STATIC) here
+        while (w != NULL) {
+            // Use the same snapshot of the header for both checks.
+            const StgInfoTable *info = RELAXED_LOAD(&w->header.info);
+            ASSERT(IS_FORWARDING_PTR(info)
+                   || info == &stg_DEAD_WEAK_info
+                   || INFO_PTR_TO_STRUCT(info)->type == WEAK);
 
-#if defined(ASSERTS_ENABLED)
-            {   // careful to do this assertion only reading the info ptr
-                // once, because during parallel GC it might change under our feet.
-                const StgInfoTable *info = RELAXED_LOAD(&w->header.info);
-                ASSERT(IS_FORWARDING_PTR(info)
-                       || info == &stg_DEAD_WEAK_info
-                       || INFO_PTR_TO_STRUCT(info)->type == WEAK);
+            // Advance w while *last_w still points to the current weak.
+            w = RELAXED_LOAD(&w->link);
+
+            // Don't evacuate an already dead weak (#27734).
+            if (info == &stg_DEAD_WEAK_info) {
+                *last_w = w;
+            } else {
+                evacuate((StgClosure **)last_w);
+                last_w = &(*last_w)->link;
             }
-#endif
-
-            evacuate((StgClosure **)last_w);
-            w = *last_w;
-            last_w = &(w->link);
         }
     }
 }
