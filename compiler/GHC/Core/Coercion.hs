@@ -455,7 +455,7 @@ decomposePiCosK orig_co (Pair orig_k1 orig_k2) orig_args
       | not (isEmptyTCvSubst subst1) || not (isEmptyTCvSubst subst2)
       = go acc_arg_cos (zapSubst subst1, substTy subst1 k1)
                        co
-                       (zapSubst subst2, substTy subst1 k2)
+                       (zapSubst subst2, substTy subst2 k2)
                        (ty:tys)
 
       -- tys might not be empty, if the left-hand type of the original coercion
