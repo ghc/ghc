@@ -1,0 +1,5 @@
+section: packaging
+synopsis: On Windows, ``configure`` now prefers Python from MSYS2's CLANG64
+  environment instead of MINGW64.
+issues: #28392
+mrs: !17285

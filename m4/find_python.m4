@@ -7,12 +7,12 @@
 #   - PythonVersion: Detected Python version (X.Y.Z)
 #
 AC_DEFUN([FIND_PYTHON],[
-    dnl Prefer the mingw64 distribution on Windows due to #17483.
-    AC_PATH_PROG([PYTHON], [python3], [], [/mingw64/bin $PATH])
+    dnl Prefer the msys2 clang64 distribution on Windows due to #17483.
+    AC_PATH_PROG([PYTHON], [python3], [], [/clang64/bin $PATH])
 
     dnl Fall back to "python" if python3 isn’t found (version checked below)
     AS_IF([test -z "$PYTHON"], [
-        AC_PATH_PROG([PYTHON], [python], [], [/mingw64/bin $PATH])
+        AC_PATH_PROG([PYTHON], [python], [], [/clang64/bin $PATH])
     ])
 
     dnl If still not found, hard error: we require Python >= 3.7

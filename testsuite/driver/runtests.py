@@ -371,8 +371,8 @@ else:
 
     # opts.testdir should be quoted when used, to make sure the testsuite
     # keeps working when it contains backward slashes, for example from
-    # using os.path.join. Windows native and mingw* python
-    # (/mingw64/bin/python) set `os.path.sep = '\\'`, while msys2 python
+    # using os.path.join. Windows native and msys2 clang64 python
+    # (/clang64/bin/python) set `os.path.sep = '\\'`, while msys2 python
     # (/bin/python, /usr/bin/python or /usr/local/bin/python) sets
     # `os.path.sep = '/'`.
     # To catch usage of unquoted opts.testdir early, insert some spaces into

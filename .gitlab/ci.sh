@@ -161,10 +161,10 @@ function mingw_init() {
   MINGW_MOUNT_POINT="${MINGW_PREFIX}"
   PATH="$MINGW_MOUNT_POINT/bin:$PATH"
 
-  # We always use mingw64 Python to avoid path length issues like #17483.
-  export PYTHON="/mingw64/bin/python3"
+  # We always use msys2 clang64 Python to avoid path length issues like #17483.
+  export PYTHON="/clang64/bin/python3"
   # And need to use sphinx-build from the environment
-  export SPHINXBUILD="/mingw64/bin/sphinx-build.exe"
+  export SPHINXBUILD="/clang64/bin/sphinx-build.exe"
 }
 
 # This will contain GHC's local native toolchain
@@ -825,7 +825,7 @@ function test_hadrian() {
       if [ $test_compiler_backend != "\"$BIGNUM_BACKEND\"" ]; then
         fail "Test compiler has a different BIGNUM_BACKEND ($test_compiler_backend) than requested ($BIGNUM_BACKEND)"
       fi
-    else 
+    else
       info "CROSS_TARGET=$CROSS_TARGET"
     fi
 
