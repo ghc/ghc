@@ -1047,7 +1047,7 @@ scSubstId env v = lookupIdSubst (sc_subst env) v
 scSubstTy :: ScEnv -> InType -> Solo OutType
 scSubstTy env ty =
   let !subst = sc_subst env
-  in MkSolo (substTyUnchecked subst ty)
+  in MkSolo (substTy subst ty)
 
 scSubstCo :: ScEnv -> Coercion -> Coercion
 scSubstCo env co = substCo (sc_subst env) co

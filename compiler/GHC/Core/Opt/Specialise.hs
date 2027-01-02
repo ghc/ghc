@@ -3700,7 +3700,7 @@ zapSubst env@(SE { se_subst = subst })
   = env { se_subst = Core.zapSubst subst }
 
 substTy :: SpecEnv -> Type -> Type
-substTy env ty = substTyUnchecked (se_subst env) ty
+substTy env ty = Core.substTy (se_subst env) ty
 
 substCo :: SpecEnv -> Coercion -> Coercion
 substCo env co = Core.substCo (se_subst env) co

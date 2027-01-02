@@ -1140,7 +1140,7 @@ piResultTys ty orig_args@(arg:args)
     init_subst = mkEmptySubst $ mkInScopeSet (tyCoVarsOfTypes (ty:orig_args))
 
     go :: Subst -> Type -> [Type] -> Type
-    go subst ty [] = substTyUnchecked subst ty
+    go subst ty [] = substTy subst ty
 
     go subst ty all_args@(arg:args)
       | FunTy { ft_res = res } <- ty

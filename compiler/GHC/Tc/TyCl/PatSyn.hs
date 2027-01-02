@@ -496,7 +496,7 @@ skolemiseTvBndrsX skol_info orig_subst tvs
              mk_skol_tv_x subst (Bndr tv flag)
                = (subst', Bndr new_tv flag)
                where
-                 new_kind = substTyUnchecked subst (tyVarKind tv)
+                 new_kind = substTy subst (tyVarKind tv)
                  new_tv   = mkTcTyVar (tyVarName tv) new_kind details
                  subst'   = extendTvSubstWithClone subst tv new_tv
 

@@ -1423,7 +1423,7 @@ substIdType (SimplEnv { seInScope = in_scope, seTvSubst = tv_env, seCvSubst = cv
   | (isEmptyVarEnv tv_env && isEmptyVarEnv cv_env)
     || no_free_vars
   = id
-  | otherwise = Id.updateIdTypeAndMult (Type.substTyUnchecked subst) id
+  | otherwise = Id.updateIdTypeAndMult (Type.substTy subst) id
                 -- The tyCoVarsOfType is cheaper than it looks
                 -- because we cache the free tyvars of the type
                 -- in a Note in the id's type itself

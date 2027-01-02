@@ -2787,7 +2787,7 @@ etaInfoApp in_scope expr eis
       where
         (subst1, b1) = Core.substBndr subst b
         alts' = map subst_alt alts
-        ty'   = etaInfoAppTy (substTyUnchecked subst ty) eis
+        ty'   = etaInfoAppTy (Core.substTy subst ty) eis
         subst_alt (Alt con bs rhs) = Alt con bs' (go subst2 rhs eis)
                  where
                   (subst2,bs') = Core.substBndrs subst1 bs

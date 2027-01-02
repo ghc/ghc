@@ -498,7 +498,7 @@ tcATDefault loc inst_subst defined_ats (ATI fam_tc defs)
    -- Then we want to generate the decl:   type F [x] b = ()
   | Just (rhs_ty, _loc) <- defs
   = do { let (subst', pat_tys') = substATBndrs inst_subst (tyConTyVars fam_tc)
-             rhs'     = substTyUnchecked subst' rhs_ty
+             rhs'     = substTy subst' rhs_ty
              tcv' = tyCoVarsOfTypesList pat_tys'
              (tv', cv') = partition isTyVar tcv'
              tvs'     = scopedSort tv'

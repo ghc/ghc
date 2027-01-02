@@ -716,7 +716,7 @@ can_eq_nc_forall ev eq_rel s1 s2
             -- Done: unify phi1 ~ phi2
             go uenv [] subst2 bndrs1 bndrs2
               = assert (null bndrs1 && null bndrs2) $
-                uType uenv phi1' (substTyUnchecked subst2 phi2)
+                uType uenv phi1' (substTy subst2 phi2)
 
             go _ _ _ _ _ = panic "can_eq_nc_forall"  -- case (s:ss) []
 

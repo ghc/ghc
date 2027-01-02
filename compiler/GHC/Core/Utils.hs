@@ -2949,7 +2949,7 @@ dataConInstPat fss uniqs mult con inst_tys
                = mkTyVar (mkSysTvName uniq fs) kind
                | otherwise
                = mkCoVar (mkSystemVarName uniq fs) kind
-        kind   = Type.substTyUnchecked subst (varType tv)
+        kind   = Type.substTy subst (varType tv)
 
       -- Make value vars, instantiating types
     arg_ids = zipWith4 mk_id_var id_uniqs id_fss arg_tys arg_strs
